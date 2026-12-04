@@ -625,8 +625,31 @@ fn hidden_cmd(bin: &str, args: &[&str]) -> Command {
         for a in args {
             c.arg(a);
         }
+        #[cfg(target_os = "macos")]
+        {
+            c.env("PATH", macos_augmented_path());
+        }
         c
     }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_augmented_path() -> String {
+    let cur = std::env::var("PATH").unwrap_or_default();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut parts: Vec<String> = Vec::new();
+    if !home.is_empty() {
+        for rel in [".local/bin", ".agy/bin", ".npm-global/bin", ".cargo/bin"] {
+            parts.push(format!("{home}/{rel}"));
+        }
+    }
+    for sys in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+        parts.push(sys.to_string());
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    parts.join(":")
 }
 
 fn run_short(bin: &str, args: &[&str]) -> Option<(bool, String)> {
@@ -659,6 +682,22 @@ fn resolve_agy_bin() -> String {
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            for rel in [".local/bin/agy", ".agy/bin/agy"] {
+                let candidate = PathBuf::from(&home).join(rel);
+                if candidate.is_file() {
+                    return candidate.to_string_lossy().to_string();
+                }
+            }
+        }
+        for p in ["/opt/homebrew/bin/agy", "/usr/local/bin/agy"] {
+            if PathBuf::from(p).is_file() {
+                return p.to_string();
+            }
+        }
+    }
     "agy".to_string()
 }
 
@@ -667,6 +706,10 @@ fn direct_cmd(bin: &str, args: &[&str]) -> Command {
     let mut c = Command::new(bin);
     for a in args {
         c.arg(a);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        c.env("PATH", macos_augmented_path());
     }
     #[cfg(target_os = "windows")]
     {

@@ -1,0 +1,166 @@
+name: Release Packpilot
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to attach assets to (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+      macos_only:
+        description: 'Build and upload macOS Universal package only'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS (Universal Apple Silicon + Intel)
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Run tests on macOS
+        run: cargo test
+
+      - name: Build Apple Silicon (arm64) release
+        run: cargo build --release --target aarch64-apple-darwin
+
+      - name: Build Intel (x86_64) release
+        run: cargo build --release --target x86_64-apple-darwin
+
+      - name: Package Packpilot.app (Universal) + DMG + ZIP
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          APP="dist/Packpilot.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+
+          lipo -create \
+            target/aarch64-apple-darwin/release/packpilot \
+            target/x86_64-apple-darwin/release/packpilot \
+            -output "$APP/Contents/MacOS/packpilot"
+          chmod +x "$APP/Contents/MacOS/packpilot"
+
+          # Generate Packpilot.icns from assets/icon.png
+          ICONSET="dist/Packpilot.iconset"
+          mkdir -p "$ICONSET"
+          for sz in 16 32 128 256 512; do
+            sips -z $sz $sz assets/icon.png --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
+            sz2=$((sz * 2))
+            sips -z $sz2 $sz2 assets/icon.png --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
+          done
+          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Packpilot.icns"
+
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>Packpilot</string>
+            <key>CFBundleDisplayName</key>
+            <string>Packpilot</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.kirwsy.packpilot</string>
+            <key>CFBundleVersion</key>
+            <string>${VERSION}</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VERSION}</string>
+            <key>CFBundleExecutable</key>
+            <string>packpilot</string>
+            <key>CFBundleIconFile</key>
+            <string>Packpilot</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>12.0</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+
+          codesign --force --deep --sign - "$APP"
+
+          ZIP_PATH="dist/Packpilot-${TAG}-macos-universal.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP_PATH"
+
+          DMG_STAGE="dist/dmg-stage"
+          mkdir -p "$DMG_STAGE"
+          cp -R "$APP" "$DMG_STAGE/"
+          ln -s /Applications "$DMG_STAGE/Applications"
+          DMG_PATH="dist/Packpilot-${TAG}-macos-universal.dmg"
+          hdiutil create -volname "Packpilot ${TAG}" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
+
+          shasum -a 256 "$DMG_PATH" "$ZIP_PATH" > "dist/SHA256SUMS-macos.txt"
+          ls -lh dist/
+
+      - name: Upload macOS assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Packpilot $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" \
+            "dist/Packpilot-${TAG}-macos-universal.dmg" \
+            "dist/Packpilot-${TAG}-macos-universal.zip" \
+            "dist/SHA256SUMS-macos.txt" \
+            --clobber
+
+  build-windows:
+    name: Build Windows (x64)
+    if: ${{ github.event_name == 'push' || inputs.macos_only != true }}
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run tests on Windows
+        run: cargo test
+
+      - name: Build Windows release
+        run: cargo build --release
+
+      - name: Package Windows executable + ZIP
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $exe = "dist/Packpilot-$env:TAG-windows-x64.exe"
+          $zip = "dist/Packpilot-$env:TAG-windows-x64.zip"
+          Copy-Item "target/release/packpilot.exe" $exe -Force
+          Compress-Archive -Path $exe, "README.md" -DestinationPath $zip -Force
+
+      - name: Upload Windows assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Packpilot $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" \
+            "dist/Packpilot-${TAG}-windows-x64.exe" \
+            "dist/Packpilot-${TAG}-windows-x64.zip" \
+            --clobber

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kirwsy/packpilot/releases/latest"><strong>Baixar última versão (Windows x64)</strong></a>
+  <a href="https://github.com/kirwsy/packpilot/releases/latest"><strong>Baixar última versão (Windows e macOS)</strong></a>
   ·
   <a href="#funcionalidades">Funcionalidades</a>
   ·
@@ -85,10 +85,18 @@ Você escolhe o provedor e o modelo direto no seletor do chat ou em **Configura�
 
 ## Como usar
 
+### Windows
 1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.1.0-windows-x64.exe`** (ou o `.zip`).
 2. Abra o executável diretamente — não precisa instalar.
-3. Clique no seletor de IA no canto inferior direito do chat (ou em **Configurações**) para conectar sua IA preferida.
-4. Digite o que deseja instalar ou abra as abas **Instalados**, **Portar**, **Servidor** ou **Missões**.
+
+### macOS (Apple Silicon M1–M4 e Intel)
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.1.0-macos-universal.dmg`** (ou o `.zip`).
+2. Abra o `.dmg` e arraste o **Packpilot.app** para a pasta **Aplicativos** (*Applications*).
+3. Na primeira vez que abrir, se o macOS avisar sobre desenvolvedor não identificado, clique com o botão direito em **Packpilot.app** → **Abrir** → **Abrir** (ou em *Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim*).
+
+### Primeiros passos
+- Clique no seletor de IA no canto inferior direito do chat (ou em **Configurações**) para conectar sua IA preferida.
+- Digite o que deseja instalar ou abra as abas **Instalados**, **Portar**, **Servidor** ou **Missões**.
 
 ---
 

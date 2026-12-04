@@ -1,0 +1,42 @@
+[package]
+name = "packpilot"
+version = "0.1.0"
+edition = "2021"
+description = "Minecraft mod installer chat that uses your own AI (your key or a local model)."
+
+[[bin]]
+name = "packpilot"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
+egui = "=0.31.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sha1_smol = "1"
+sha2 = "0.10"
+image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg"] }
+dirs = "5"
+flate2 = "1"
+# Read-only look at the Modrinth App's own database (pack version and loader live there).
+rusqlite = { version = "0.32", features = ["bundled"] }
+# UPnP router search: send the multicast out of the home network card (not a VPN's).
+socket2 = { version = "0.5", features = ["all"] }
+# Unpack the Java runtime for the server on macOS/Linux (.tar.gz).
+tar = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+# Keep the PC awake while a server runs; read total memory for the RAM suggestion.
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_SystemInformation"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = "0.30"
+
+# Native "choose folder" window for picking a modpack (Linux uses the typed path instead).
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+rfd = "0.15"
+
+[profile.release]
+opt-level = 2

@@ -1,5 +1,7 @@
 /target/
 /shots/
+.env
+.env.*
 *.log
 *.tmp
 .DS_Store

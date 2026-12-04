@@ -21,6 +21,10 @@
   <a href="#como-compilar">Compilar do código-fonte</a>
 </p>
 
+<p align="center">
+  <img src="assets/screenshots/chat.png" alt="Tela inicial do Packpilot" width="100%" />
+</p>
+
 ---
 
 ## Por que o Packpilot?
@@ -39,12 +43,20 @@ Descreva o que você quer em português (ou inglês) e o Packpilot executa as et
 - **Diagnóstico de crashes**: anexe ou arraste logs de crash (`latest.log`, `crash-reports`) direto para a janela do chat para a IA analisar o problema e propor ou aplicar a correção.
 - **Modos dedicados**: alterne entre *Auto*, *Mods*, *Modpack*, *Pack personalizado*, *Shaders*, *Pacotes de textura*, *Configurações* e *Corrigir crash*.
 
+<p align="center">
+  <img src="assets/screenshots/ai-picker.png" alt="Seletor de provedor, modelo e esforço de IA" width="100%" />
+</p>
+
 ### 2. Aba **Instalados** — gerenciamento com um clique
 Detecta automaticamente suas instalações do **Launcher oficial do Minecraft**, **Prism Launcher**, **Modrinth App** e **CurseForge App** (ou qualquer pasta escolhida manualmente):
 - **Ativar / desativar mods sem apagar** (alternando `.jar` ↔ `.jar.disabled`) e remover arquivos com confirmação.
 - **Atualização em lote com 1 clique** via Modrinth, verificando versões compatíveis com o seu loader e pulando downgrades.
 - **Saúde do modpack e FPS**: verifica duplicatas, dependências faltando, conflitos conhecidos e sugere melhorias de desempenho.
 - **Pontos de restauração (backups)**: salva snapshots de mods e configs (até 8 por perfil, com backup automático antes de atualizar) para voltar atrás quando quiser.
+
+<p align="center">
+  <img src="assets/screenshots/installed.png" alt="Aba Instalados do Packpilot" width="100%" />
+</p>
 
 ### 3. Aba **Missões** — criação e visualizador de Questlines
 Crie progressões completas para o seu modpack apenas descrevendo o tema ou o ritmo que você quer:
@@ -58,6 +70,10 @@ Crie progressões completas para o seu modpack apenas descrevendo o tema ou o ri
 - **Montar pacote de servidor**: separa automaticamente mods exclusivos de cliente (shaders, minimapa, HUD) para gerar uma pasta pronta de servidor.
 - **Compartilhar mundo singleplayer**: prepara um `.zip` seguro para enviar a amigos, separando o inventário/personagem do dono para `playerdata/<uuid>.dat`, ignorando arquivos de lock e incluindo um guia passo a passo (`COMO USAR - LEIA PRIMEIRO.txt`).
 
+<p align="center">
+  <img src="assets/screenshots/port.png" alt="Aba Portar, Exportar e Compartilhar do Packpilot" width="100%" />
+</p>
+
 ### 5. Aba **Servidor** — hospede no seu PC ou jogue sem servidor
 - **Meus servidores**: crie servidores dedicados a partir de um modpack instalado, do Modrinth, de um `.mrpack` ou do zero — rodando **direto no computador** (baixa o Java certo automaticamente e impede o PC de dormir enquanto ligado) ou via **Docker**. Inclui console ao vivo, comandos rápidos, lista de jogadores, configurações de `server.properties`, auto-restart em caso de queda e início automático com o sistema.
 - **Jogar sem servidor (LAN pela internet)**: instala o mod gratuito **e4mc** com um clique para abrir seu mundo singleplayer para amigos sem mexer no roteador.
@@ -69,6 +85,10 @@ Crie progressões completas para o seu modpack apenas descrevendo o tema ou o ri
   - **Teste de fora da rede**: verifica se o servidor está ouvindo localmente e consulta serviços externos de status do Minecraft para confirmar se amigos conseguem entrar.
   - **Playit integrado**: orienta e instala o túnel gratuito **Playit** quando a operadora usa CGNAT.
   - **Log técnico completo**: registra placa usada, respostas SSDP, URL do `rootDesc` e códigos HTTP/SOAP na interface e em `logs/rede.log`.
+
+<p align="center">
+  <img src="assets/screenshots/server.png" alt="Painel de servidor dedicado do Packpilot" width="100%" />
+</p>
 
 ---
 

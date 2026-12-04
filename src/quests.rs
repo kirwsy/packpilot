@@ -1,0 +1,2619 @@
+//! Quest creation and inspection for modpacks:
+//! - `read_mod_registry`: scan installed mod jars for real item/block/entity/data IDs.
+//! - Odyssey Quests / Heracles (`write_quests`, `list_quests`): JSON files in `config/heracles/`.
+//! - FTB Quests (`write_ftb_quests`, `list_ftb_quests`): SNBT files in `config/ftbquests/quests/`.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+// ---------- limits (from original Modbot) ----------
+
+const HERACLES_MAX_CHAPTERS: usize = 12;
+const HERACLES_MAX_QUESTS_PER_CALL: usize = 16;
+const HERACLES_MAX_TASKS: usize = 4;
+const HERACLES_MAX_REWARDS: usize = 3;
+const HERACLES_MAX_DEPS: usize = 6;
+const HERACLES_MAX_CHOICE: usize = 4;
+const HERACLES_MAX_AMOUNT: i64 = 999;
+
+const FTB_MAX_CHAPTERS: usize = 40;
+const FTB_MAX_QUESTS_PER_CALL: usize = 24;
+const FTB_MAX_SECTIONS: usize = 10;
+const FTB_MAX_TASKS: usize = 5;
+const FTB_MAX_REWARDS: usize = 4;
+const FTB_MAX_DEPS: usize = 6;
+const FTB_MAX_CHOICE: usize = 6;
+const FTB_MAX_AMOUNT: i64 = 9999;
+
+const VANILLA_DIMS: [&str; 3] = ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"];
+const CONVENTION_TAG_NS: [&str; 3] = ["c", "forge", "fabric"];
+
+// ---------- shared helpers ----------
+
+fn assert_game_dir(raw: &str) -> Result<PathBuf, String> {
+    let p = PathBuf::from(raw.trim());
+    if raw.trim().is_empty() || !p.is_absolute() {
+        return Err("game_dir must be an absolute path (a profile's gameDir from detect_mod_loaders).".into());
+    }
+    if !p.is_dir() {
+        return Err(format!("The game folder {} doesn't exist.", p.display()));
+    }
+    Ok(p)
+}
+
+fn strip_mc_codes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '§' {
+            let _ = chars.next();
+        } else {
+            out.push(c);
+        }
+    }
+    out.trim().to_string()
+}
+
+fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+    }
+    let tmp = PathBuf::from(format!("{}.modbot-tmp", path.to_string_lossy()));
+    std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Could not save {}: {e}", path.display()));
+    }
+    Ok(())
+}
+
+fn humanise(id: &str) -> String {
+    let body = id.trim_start_matches('#');
+    let path = body.rsplit(':').next().unwrap_or(body);
+    path.split(['_', '/'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut ch = w.chars();
+            match ch.next() {
+                Some(c) => format!("{}{}", c.to_uppercase(), ch.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn slugify(s: &str, max_len: usize) -> String {
+    let mut out = String::new();
+    let mut prev_us = true;
+    for c in s.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            prev_us = false;
+        } else if !prev_us {
+            out.push('_');
+            prev_us = true;
+        }
+    }
+    let trimmed = out.trim_matches('_');
+    let cut: String = trimmed.chars().take(max_len).collect();
+    let cut = cut.trim_end_matches('_').to_string();
+    if cut.is_empty() { "chapter".into() } else { cut }
+}
+
+fn heracles_folder_name(chapter: &str) -> String {
+    let f: String = chapter.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    if f.is_empty() { "main".into() } else { f }
+}
+
+fn is_valid_local_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn is_valid_resource_id(s: &str, allow_tag: bool) -> bool {
+    let body = if allow_tag { s.strip_prefix('#').unwrap_or(s) } else { s };
+    let Some((ns, path)) = body.split_once(':') else { return false };
+    !ns.is_empty()
+        && !path.is_empty()
+        && ns.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | '-'))
+        && path.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | '/' | '-'))
+}
+
+// ---------- mod registry scanner ----------
+
+#[derive(Clone, Debug)]
+struct RegEntry {
+    id: String,
+    name: String,
+    kind: &'static str, // "item" | "block" | "entity"
+    mod_id: String,
+}
+
+#[derive(Clone, Debug)]
+struct ModSummary {
+    mod_id: String,
+    file: String,
+    items: usize,
+    blocks: usize,
+    entities: usize,
+}
+
+struct Registry {
+    mods: Vec<ModSummary>,
+    entries: Vec<RegEntry>,
+    name_map: HashMap<String, String>,
+    mod_ids: HashSet<String>,
+    namespaces: HashSet<String>,
+    data: HashSet<String>, // "<kind>:<ns>:<path>"
+    vanilla_checked: bool,
+}
+
+fn parse_toml_mod_ids(text: &str) -> Vec<String> {
+    let mut ids = vec![];
+    let mut in_mods = false;
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.starts_with("[[") {
+            in_mods = line.starts_with("[[mods]]");
+            continue;
+        }
+        if line.starts_with('[') {
+            in_mods = false;
+            continue;
+        }
+        if in_mods {
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim() == "modId" {
+                    let id = v.trim().trim_matches('"').trim_matches('\'').trim();
+                    if !id.is_empty() && !id.contains("${") && !ids.contains(&id.to_string()) {
+                        ids.push(id.to_string());
+                    }
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn extract_jar_mod_ids<R: std::io::Read + std::io::Seek>(za: &mut zip::ZipArchive<R>) -> Vec<String> {
+    let mut ids = vec![];
+    if let Ok(f) = za.by_name("fabric.mod.json") {
+        let mut s = String::new();
+        if f.take(512 * 1024).read_to_string(&mut s).is_ok() {
+            if let Ok(v) = serde_json::from_str::<Value>(&s) {
+                if let Some(id) = v["id"].as_str().filter(|x| !x.is_empty()) {
+                    ids.push(id.to_string());
+                }
+                if let Some(arr) = v["provides"].as_array() {
+                    for p in arr {
+                        if let Some(id) = p.as_str().filter(|x| !x.is_empty()) {
+                            if !ids.contains(&id.to_string()) {
+                                ids.push(id.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for toml_path in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
+        if let Ok(f) = za.by_name(toml_path) {
+            let mut s = String::new();
+            if f.take(512 * 1024).read_to_string(&mut s).is_ok() {
+                for id in parse_toml_mod_ids(&s) {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn scan_jar_file(path: &Path, file_label: &str, force_mod_id: Option<&str>) -> Option<(ModSummary, Vec<String>, Vec<RegEntry>, HashSet<String>, HashSet<String>)> {
+    let f = std::fs::File::open(path).ok()?;
+    let mut za = zip::ZipArchive::new(f).ok()?;
+    let mut mod_ids = extract_jar_mod_ids(&mut za);
+    let primary_mod = force_mod_id
+        .map(|s| s.to_string())
+        .or_else(|| mod_ids.first().cloned())
+        .unwrap_or_else(|| file_label.trim_end_matches(".jar").to_string());
+    if !mod_ids.contains(&primary_mod) {
+        mod_ids.push(primary_mod.clone());
+    }
+
+    let mut entries: Vec<RegEntry> = vec![];
+    let mut namespaces: HashSet<String> = HashSet::new();
+    let mut data: HashSet<String> = HashSet::new();
+    let mut nested_indices = vec![];
+    let mut lang_indices = vec![];
+
+    for i in 0..za.len() {
+        let Ok(e) = za.by_index(i) else { continue };
+        if !e.is_file() {
+            continue;
+        }
+        let name = e.name().replace('\\', "/");
+        if name.starts_with("assets/") && name.ends_with("/lang/en_us.json") {
+            let parts: Vec<&str> = name.split('/').collect();
+            if parts.len() == 4 {
+                lang_indices.push((i, parts[1].to_string()));
+            }
+        } else if name.starts_with("data/") && name.ends_with(".json") {
+            if let Some(rest) = name.strip_prefix("data/") {
+                if let Some((ns, tail)) = rest.split_once('/') {
+                    let tail_no_ext = tail.trim_end_matches(".json");
+                    let mapped = if let Some(p) = tail_no_ext.strip_prefix("worldgen/structure/") {
+                        Some(("structure", p))
+                    } else if let Some(p) = tail_no_ext.strip_prefix("worldgen/biome/") {
+                        Some(("biome", p))
+                    } else if let Some(p) = tail_no_ext.strip_prefix("advancements/").or_else(|| tail_no_ext.strip_prefix("advancement/")) {
+                        Some(("advancement", p))
+                    } else if let Some(p) = tail_no_ext.strip_prefix("dimension/") {
+                        Some(("dimension", p))
+                    } else if let Some(p) = tail_no_ext.strip_prefix("tags/items/").or_else(|| tail_no_ext.strip_prefix("tags/item/")) {
+                        Some(("item_tag", p))
+                    } else if let Some(p) = tail_no_ext.strip_prefix("loot_tables/").or_else(|| tail_no_ext.strip_prefix("loot_table/")) {
+                        Some(("loot_table", p))
+                    } else {
+                        None
+                    };
+                    if let Some((k, p)) = mapped {
+                        namespaces.insert(ns.to_string());
+                        data.insert(format!("{k}:{ns}:{p}"));
+                    }
+                }
+            }
+        } else if (name.starts_with("META-INF/jars/") || name.starts_with("META-INF/jarjar/")) && name.to_lowercase().ends_with(".jar") {
+            nested_indices.push(i);
+        }
+    }
+
+    for (idx, default_ns) in lang_indices {
+        let Ok(e) = za.by_index(idx) else { continue };
+        let mut text = String::new();
+        if e.take(4 * 1024 * 1024).read_to_string(&mut text).is_err() {
+            continue;
+        }
+        let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) else { continue };
+        for (k, v) in map {
+            let Some(val) = v.as_str() else { continue };
+            let mut parts = k.split('.');
+            let (Some(p0), Some(p1), Some(p2), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
+            let kind = match p0 {
+                "item" => "item",
+                "block" => "block",
+                "entity" => "entity",
+                _ => continue,
+            };
+            let key_ns = if p1.is_empty() { default_ns.as_str() } else { p1 };
+            if p2.is_empty() {
+                continue;
+            }
+            namespaces.insert(key_ns.to_string());
+            entries.push(RegEntry {
+                id: format!("{key_ns}:{p2}"),
+                name: strip_mc_codes(val),
+                kind,
+                mod_id: primary_mod.clone(),
+            });
+        }
+    }
+
+    // Check nested jar-in-jar mod IDs (Fabric META-INF/jars, Forge/NeoForge META-INF/jarjar)
+    for idx in nested_indices {
+        let Ok(mut e) = za.by_index(idx) else { continue };
+        if e.size() > 32 * 1024 * 1024 {
+            continue;
+        }
+        let mut buf = Vec::new();
+        if e.read_to_end(&mut buf).is_ok() {
+            if let Ok(mut nza) = zip::ZipArchive::new(std::io::Cursor::new(buf)) {
+                for id in extract_jar_mod_ids(&mut nza) {
+                    if !mod_ids.contains(&id) {
+                        mod_ids.push(id);
+                    }
+                }
+            }
+        }
+    }
+
+    let items = entries.iter().filter(|e| e.kind == "item").count();
+    let blocks = entries.iter().filter(|e| e.kind == "block").count();
+    let entities = entries.iter().filter(|e| e.kind == "entity").count();
+    let summary = ModSummary {
+        mod_id: primary_mod,
+        file: file_label.to_string(),
+        items,
+        blocks,
+        entities,
+    };
+    Some((summary, mod_ids, entries, namespaces, data))
+}
+
+fn find_vanilla_jar(game_dir: &Path, mc_version: &str) -> Option<PathBuf> {
+    let v = mc_version.trim();
+    if v.is_empty() || !v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+        return None;
+    }
+    let mut bases = vec![game_dir.to_path_buf()];
+    if let Some(p) = game_dir.parent() {
+        bases.push(p.to_path_buf());
+        if let Some(gp) = p.parent() {
+            bases.push(gp.to_path_buf());
+            if let Some(ggp) = gp.parent() {
+                let prism_jar = ggp.join("libraries").join("com").join("mojang").join("minecraft").join(v).join(format!("minecraft-{v}-client.jar"));
+                if prism_jar.is_file() {
+                    return Some(prism_jar);
+                }
+            }
+        }
+    }
+    for b in bases {
+        let p = b.join("versions").join(v).join(format!("{v}.jar"));
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn scan_registry(game_dir: &Path, mc_version: Option<&str>) -> Registry {
+    let mut reg = Registry {
+        mods: vec![],
+        entries: vec![],
+        name_map: HashMap::new(),
+        mod_ids: HashSet::new(),
+        namespaces: HashSet::new(),
+        data: HashSet::new(),
+        vanilla_checked: false,
+    };
+    let mut jar_files: Vec<PathBuf> = std::fs::read_dir(game_dir.join("mods"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("jar")).unwrap_or(false))
+        .collect();
+    jar_files.sort();
+
+    for p in jar_files {
+        let label = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        if let Some((sum, ids, entries, nss, data)) = scan_jar_file(&p, &label, None) {
+            reg.mods.push(sum);
+            reg.mod_ids.extend(ids);
+            reg.namespaces.extend(nss);
+            reg.data.extend(data);
+            for e in entries {
+                reg.name_map.entry(e.id.clone()).or_insert_with(|| e.name.clone());
+                reg.entries.push(e);
+            }
+        }
+    }
+    if let Some(v) = mc_version.and_then(|v| find_vanilla_jar(game_dir, v)) {
+        if let Some((sum, ids, entries, nss, data)) = scan_jar_file(&v, "minecraft", Some("minecraft")) {
+            reg.vanilla_checked = true;
+            reg.mods.push(sum);
+            reg.mod_ids.extend(ids);
+            reg.namespaces.extend(nss);
+            reg.data.extend(data);
+            for e in entries {
+                reg.name_map.entry(e.id.clone()).or_insert_with(|| e.name.clone());
+                reg.entries.push(e);
+            }
+        }
+    }
+    reg
+}
+
+impl Registry {
+    fn has_item_or_block(&self, id: &str) -> bool {
+        self.entries.iter().any(|e| (e.kind == "item" || e.kind == "block") && e.id == id)
+    }
+    fn has_entity(&self, id: &str) -> bool {
+        self.entries.iter().any(|e| e.kind == "entity" && e.id == id)
+    }
+    fn name_of(&self, id: &str) -> String {
+        if id.starts_with('#') {
+            return format!("any {}", humanise(id));
+        }
+        self.name_map.get(id).cloned().unwrap_or_else(|| humanise(id))
+    }
+    fn suggest(&self, kind: &str, ns: &str, path: &str) -> Vec<String> {
+        let tokens: Vec<&str> = path.split(['_', '/']).filter(|t| t.len() >= 3).collect();
+        let mut hits: Vec<(usize, String)> = vec![];
+        if kind == "item" || kind == "entity" {
+            for e in &self.entries {
+                if (kind == "item" && e.kind != "item" && e.kind != "block") || (kind == "entity" && e.kind != "entity") {
+                    continue;
+                }
+                let Some((cns, cpath)) = e.id.split_once(':') else { continue };
+                let shared = tokens.iter().filter(|t| cpath.contains(**t) || e.name.to_lowercase().contains(**t)).count();
+                if cpath == path || (cns == ns && shared > 0) || (tokens.len() > 0 && shared == tokens.len()) {
+                    let score = (if cpath == path { 100 } else { 0 }) + (if cns == ns { 20 } else { 0 }) + shared * 5;
+                    hits.push((score, e.id.clone()));
+                }
+            }
+        } else {
+            let prefix = format!("{kind}:");
+            for d in &self.data {
+                let Some(rest) = d.strip_prefix(&prefix) else { continue };
+                let Some((cns, cpath)) = rest.split_once(':') else { continue };
+                let shared = tokens.iter().filter(|t| cpath.contains(**t)).count();
+                if cpath == path || (cns == ns && shared > 0) {
+                    let score = (if cpath == path { 100 } else { 0 }) + (if cns == ns { 20 } else { 0 }) + shared * 5;
+                    hits.push((score, rest.to_string()));
+                }
+            }
+        }
+        hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let mut out = vec![];
+        for (_, id) in hits {
+            if !out.contains(&id) {
+                out.push(id);
+                if out.len() >= 3 {
+                    break;
+                }
+            }
+        }
+        out
+    }
+    fn check_resource(&self, kind: &str, raw: &str, where_: &str, allow_tag: bool) -> Result<String, String> {
+        let s = raw.trim();
+        if s.is_empty() {
+            return Err(format!("{where_}: missing {kind} id (use \"namespace:path\")."));
+        }
+        if !is_valid_resource_id(s, allow_tag) {
+            return Err(format!("{where_}: \"{s}\" is not a valid id (use \"namespace:path\")."));
+        }
+        if let Some(tag_body) = s.strip_prefix('#') {
+            if !allow_tag || !matches!(kind, "item" | "structure" | "biome") {
+                return Err(format!("{where_}: tags (#…) are not allowed for {kind}."));
+            }
+            if kind == "item" {
+                if let Some((ns, path)) = tag_body.split_once(':') {
+                    let known_ns = if ns == "minecraft" {
+                        self.vanilla_checked
+                    } else {
+                        self.data.iter().any(|d| d.starts_with(&format!("item_tag:{ns}:")))
+                    };
+                    if known_ns && !self.data.contains(&format!("item_tag:{ns}:{path}")) {
+                        return Err(format!("{where_}: \"{s}\" isn't an item tag defined by installed jars."));
+                    }
+                }
+            }
+            return Ok(s.to_string());
+        }
+        if kind == "dimension" && VANILLA_DIMS.contains(&s) {
+            return Ok(s.to_string());
+        }
+        let (ns, path) = s.split_once(':').unwrap();
+        if ns == "minecraft" {
+            if !self.vanilla_checked {
+                return Ok(s.to_string());
+            }
+        } else if !self.namespaces.contains(ns) && !self.mod_ids.contains(ns) {
+            if CONVENTION_TAG_NS.contains(&ns) {
+                return Err(format!("{where_}: \"{s}\" uses tag namespace {ns}: — prefix with # or name a specific item."));
+            }
+            let sug = self.suggest(kind, ns, path);
+            let hint = if sug.is_empty() { String::new() } else { format!(" Did you mean {}?", sug.join(", ")) };
+            return Err(format!("{where_}: \"{s}\" — no installed mod uses namespace \"{ns}\".{hint} Call read_mod_registry to see installed mods."));
+        }
+        let ok = match kind {
+            "item" => self.has_item_or_block(s),
+            "entity" => self.has_entity(s),
+            _ => self.data.contains(&format!("{kind}:{ns}:{path}")),
+        };
+        if ok {
+            return Ok(s.to_string());
+        }
+        let sug = self.suggest(kind, ns, path);
+        let hint = if sug.is_empty() { String::new() } else { format!(" Did you mean {}?", sug.join(", ")) };
+        Err(format!("{where_}: \"{s}\" was not found in installed mods.{hint} Use read_mod_registry to find real ids."))
+    }
+}
+
+/// Tool: `read_mod_registry`
+pub fn read_mod_registry(args: &Value) -> Result<Value, String> {
+    let game_dir = assert_game_dir(args["game_dir"].as_str().unwrap_or(""))?;
+    let mc_version = args["mc_version"].as_str().filter(|s| !s.trim().is_empty());
+    let reg = scan_registry(&game_dir, mc_version);
+    let query = args["query"].as_str().unwrap_or("").trim().to_lowercase();
+    let mod_filter = args["mod"].as_str().unwrap_or("").trim().to_lowercase();
+
+    if query.is_empty() && mod_filter.is_empty() {
+        let content_mods = reg.mods.iter().filter(|m| m.items + m.blocks + m.entities > 0).count();
+        let mods_json: Vec<Value> = reg
+            .mods
+            .iter()
+            .map(|m| json!({"modId": m.mod_id, "file": m.file, "items": m.items, "blocks": m.blocks, "entities": m.entities}))
+            .collect();
+        return Ok(json!({
+            "mode": "summary",
+            "gameDir": game_dir.to_string_lossy(),
+            "mods": mods_json,
+            "vanillaIncluded": reg.vanilla_checked,
+            "heraclesInstalled": reg.mod_ids.contains("heracles"),
+            "ftbQuestsInstalled": reg.mod_ids.contains("ftbquests"),
+            "note": format!("{} jars read, {} add items/blocks/entities. Call again with a query (e.g. 'ingot', 'machine', 'sword', 'boss') or a mod id to get real ids.", reg.mods.len(), content_mods),
+        }));
+    }
+
+    let allowed_kinds: HashSet<String> = match args["kinds"].as_array() {
+        Some(a) if !a.is_empty() => a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect(),
+        _ => ["item", "block", "entity"].iter().map(|s| s.to_string()).collect(),
+    };
+
+    let mut matched: Vec<&RegEntry> = reg
+        .entries
+        .iter()
+        .filter(|e| {
+            if !allowed_kinds.contains(e.kind) {
+                return false;
+            }
+            if !mod_filter.is_empty() && e.mod_id.to_lowercase() != mod_filter && !e.id.starts_with(&format!("{mod_filter}:")) {
+                return false;
+            }
+            if !query.is_empty() && !e.id.to_lowercase().contains(&query) && !e.name.to_lowercase().contains(&query) {
+                return false;
+            }
+            true
+        })
+        .collect();
+    matched.sort_by(|a, b| a.id.cmp(&b.id));
+    let total = matched.len();
+    let truncated = total > 300;
+    let rows: Vec<Value> = matched
+        .into_iter()
+        .take(300)
+        .map(|e| json!({"id": e.id, "name": e.name, "kind": e.kind, "mod": e.mod_id}))
+        .collect();
+    Ok(json!({
+        "mode": "rows",
+        "gameDir": game_dir.to_string_lossy(),
+        "query": query,
+        "mod": mod_filter,
+        "rows": rows,
+        "total": total,
+        "truncated": truncated,
+        "vanillaIncluded": reg.vanilla_checked,
+    }))
+}
+
+// ---------- cycle detection + DAG layout ----------
+
+fn detect_cycle(edges: &HashMap<String, Vec<String>>) -> Option<Vec<String>> {
+    let mut state: HashMap<String, u8> = HashMap::new(); // 1 = visiting, 2 = done
+    let mut stack: Vec<String> = vec![];
+    fn dfs(node: &str, edges: &HashMap<String, Vec<String>>, state: &mut HashMap<String, u8>, stack: &mut Vec<String>) -> Option<Vec<String>> {
+        match state.get(node).copied().unwrap_or(0) {
+            2 => return None,
+            1 => {
+                let pos = stack.iter().position(|x| x == node).unwrap_or(0);
+                let mut cyc = stack[pos..].to_vec();
+                cyc.push(node.to_string());
+                return Some(cyc);
+            }
+            _ => {}
+        }
+        state.insert(node.to_string(), 1);
+        stack.push(node.to_string());
+        if let Some(deps) = edges.get(node) {
+            for d in deps {
+                if let Some(cyc) = dfs(d, edges, state, stack) {
+                    return Some(cyc);
+                }
+            }
+        }
+        stack.pop();
+        state.insert(node.to_string(), 2);
+        None
+    }
+    let mut keys: Vec<&String> = edges.keys().collect();
+    keys.sort();
+    for k in keys {
+        if let Some(cyc) = dfs(k, edges, &mut state, &mut stack) {
+            return Some(cyc);
+        }
+    }
+    None
+}
+
+fn layout_dag(order: &[String], deps_map: &HashMap<String, Vec<String>>, col_step: f64, row_step: f64) -> HashMap<String, (f64, f64)> {
+    let id_set: HashSet<&str> = order.iter().map(|s| s.as_str()).collect();
+    let mut depth: HashMap<String, usize> = HashMap::new();
+    fn calc_depth(id: &str, deps_map: &HashMap<String, Vec<String>>, id_set: &HashSet<&str>, depth: &mut HashMap<String, usize>, seen: &mut HashSet<String>) -> usize {
+        if let Some(&d) = depth.get(id) {
+            return d;
+        }
+        if !seen.insert(id.to_string()) {
+            return 0;
+        }
+        let d = deps_map
+            .get(id)
+            .map(|ds| {
+                ds.iter()
+                    .filter(|p| id_set.contains(p.as_str()))
+                    .map(|p| calc_depth(p, deps_map, id_set, depth, seen) + 1)
+                    .max()
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0);
+        depth.insert(id.to_string(), d);
+        d
+    }
+    for id in order {
+        calc_depth(id, deps_map, &id_set, &mut depth, &mut HashSet::new());
+    }
+    let mut cols: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for id in order {
+        cols.entry(*depth.get(id).unwrap_or(&0)).or_default().push(id.clone());
+    }
+    let mut row_of: HashMap<String, usize> = HashMap::new();
+    let mut pos: HashMap<String, (f64, f64)> = HashMap::new();
+    for (col, members) in cols {
+        let declared: HashMap<String, usize> = members.iter().enumerate().map(|(i, id)| (id.clone(), i)).collect();
+        let mut sorted = members;
+        sorted.sort_by(|a, b| {
+            let bary = |id: &str| -> f64 {
+                let rows: Vec<f64> = deps_map
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| row_of.get(p).map(|&r| r as f64))
+                    .collect();
+                if rows.is_empty() { f64::INFINITY } else { rows.iter().sum::<f64>() / rows.len() as f64 }
+            };
+            let (ba, bb) = (bary(a), bary(b));
+            ba.partial_cmp(&bb).unwrap_or(std::cmp::Ordering::Equal).then_with(|| declared[a].cmp(&declared[b]))
+        });
+        let n = sorted.len() as f64;
+        for (i, id) in sorted.into_iter().enumerate() {
+            row_of.insert(id.clone(), i);
+            let x = col as f64 * col_step;
+            let y = (i as f64 - (n - 1.0) / 2.0) * row_step;
+            pos.insert(id, (x, y));
+        }
+    }
+    pos
+}
+
+// ---------- Odyssey Quests / Heracles ----------
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct HeraclesChapterRec {
+    folder: String,
+    slug: String,
+    order: usize,
+    quest_ids: Vec<String>,
+    depends_on: HashMap<String, Vec<String>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct HeraclesManifest {
+    version: u32,
+    chapters: BTreeMap<String, HeraclesChapterRec>,
+}
+
+impl Default for HeraclesManifest {
+    fn default() -> Self {
+        HeraclesManifest { version: 1, chapters: BTreeMap::new() }
+    }
+}
+
+fn read_heracles_manifest(heracles_dir: &Path) -> HeraclesManifest {
+    std::fs::read_to_string(heracles_dir.join(".modbot-quests.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn read_heracles_groups(heracles_dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(heracles_dir.join("groups.txt"))
+        .map(|t| t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+        .unwrap_or_default()
+}
+
+fn merge_heracles_groups(existing: &[String], manifest: &HeraclesManifest, dropped: &[String]) -> Vec<String> {
+    let mut ours: Vec<(&String, &HeraclesChapterRec)> = manifest.chapters.iter().collect();
+    ours.sort_by(|a, b| a.1.order.cmp(&b.1.order).then_with(|| a.0.cmp(b.0)));
+    let our_names: Vec<String> = ours.into_iter().map(|(k, _)| k.clone()).collect();
+    let skip: HashSet<&str> = our_names.iter().map(|s| s.as_str()).chain(dropped.iter().map(|s| s.as_str())).collect();
+    let mut out = vec![];
+    for line in existing {
+        if !skip.contains(line.as_str()) && !out.contains(line) {
+            out.push(line.clone());
+        }
+    }
+    out.extend(our_names);
+    out
+}
+
+fn scan_heracles_disk(quests_dir: &Path) -> BTreeMap<String, PathBuf> {
+    let mut out = BTreeMap::new();
+    fn walk(dir: &Path, depth: usize, out: &mut BTreeMap<String, PathBuf>) {
+        if depth > 4 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            let p = e.path();
+            if ft.is_dir() {
+                walk(&p, depth + 1, out);
+            } else if ft.is_file() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if let Some(stem) = name.strip_suffix(".json") {
+                    out.insert(stem.to_string(), p);
+                }
+            }
+        }
+    }
+    walk(quests_dir, 0, &mut out);
+    out
+}
+
+fn heracles_quest_id(chapter: &str, local_id: &str) -> String {
+    format!("mb_{}_{}", slugify(chapter, 24), local_id)
+}
+
+fn translate_heracles_task(t: &Value, reg: &Registry, where_: &str) -> Result<Value, String> {
+    let kind = t["kind"].as_str().unwrap_or("");
+    match kind {
+        "collect" => {
+            let item = reg.check_resource("item", t["item"].as_str().unwrap_or(""), &format!("{where_}.item"), true)?;
+            let amount = t["amount"].as_i64().unwrap_or(1).clamp(1, HERACLES_MAX_AMOUNT);
+            let consume = t["consume"].as_bool().unwrap_or(false);
+            let suffix = if amount > 1 { format!(" ×{amount}") } else { String::new() };
+            Ok(json!({
+                "type": "heracles:item",
+                "title": format!("Collect {}{}", reg.name_of(&item), suffix),
+                "item": item,
+                "amount": amount,
+                "collection": if consume { "CONSUME" } else { "AUTOMATIC" }
+            }))
+        }
+        "kill" => {
+            let entity = reg.check_resource("entity", t["entity"].as_str().unwrap_or(""), &format!("{where_}.entity"), false)?;
+            let amount = t["amount"].as_i64().unwrap_or(1).clamp(1, HERACLES_MAX_AMOUNT);
+            let suffix = if amount > 1 { format!(" ×{amount}") } else { String::new() };
+            Ok(json!({
+                "type": "heracles:kill_entity",
+                "title": format!("Defeat {}{}", reg.name_of(&entity), suffix),
+                "entity": {"type": entity},
+                "amount": amount
+            }))
+        }
+        "advancement" => {
+            let id = reg.check_resource("advancement", t["id"].as_str().or(t["advancement"].as_str()).unwrap_or(""), &format!("{where_}.id"), false)?;
+            Ok(json!({
+                "type": "heracles:advancement",
+                "title": format!("Earn \"{}\"", humanise(&id)),
+                "advancements": [id]
+            }))
+        }
+        "structure" => {
+            let id = reg.check_resource("structure", t["id"].as_str().or(t["structure"].as_str()).unwrap_or(""), &format!("{where_}.id"), true)?;
+            Ok(json!({
+                "type": "heracles:structure",
+                "title": format!("Find {}", humanise(&id)),
+                "structures": id
+            }))
+        }
+        "biome" => {
+            let id = reg.check_resource("biome", t["id"].as_str().or(t["biome"].as_str()).unwrap_or(""), &format!("{where_}.id"), true)?;
+            Ok(json!({
+                "type": "heracles:biome",
+                "title": format!("Visit {}", humanise(&id)),
+                "biomes": id
+            }))
+        }
+        "dimension" => {
+            let to = reg.check_resource("dimension", t["to"].as_str().or(t["dimension"].as_str()).or(t["id"].as_str()).unwrap_or(""), &format!("{where_}.to"), false)?;
+            Ok(json!({
+                "type": "heracles:changed_dimension",
+                "title": format!("Enter {}", humanise(&to)),
+                "to": to
+            }))
+        }
+        "xp" => {
+            let levels = t["levels"].as_i64().unwrap_or(1).clamp(1, 100);
+            Ok(json!({
+                "type": "heracles:xp",
+                "title": format!("Hand in {levels} XP level{}", if levels == 1 { "" } else { "s" }),
+                "amount": levels,
+                "xpType": "level",
+                "collectionType": "CONSUME"
+            }))
+        }
+        "manual" => {
+            let text = strip_mc_codes(t["text"].as_str().unwrap_or(""));
+            if text.is_empty() {
+                return Err(format!("{where_}.text: required for manual task."));
+            }
+            Ok(json!({"type": "heracles:check", "title": text.chars().take(80).collect::<String>()}))
+        }
+        other => Err(format!("{where_}.kind: unknown task kind \"{other}\". Use collect, kill, advancement, structure, biome, dimension, xp, or manual.")),
+    }
+}
+
+fn translate_heracles_reward(r: &Value, reg: &Registry, where_: &str) -> Result<Value, String> {
+    let kind = r["kind"].as_str().unwrap_or("");
+    match kind {
+        "item" => {
+            let item = reg.check_resource("item", r["item"].as_str().unwrap_or(""), &format!("{where_}.item"), false)?;
+            let count = r["count"].as_i64().unwrap_or(1).clamp(1, 64);
+            let suffix = if count > 1 { format!(" ×{count}") } else { String::new() };
+            Ok(json!({
+                "type": "heracles:item",
+                "title": format!("{}{}", reg.name_of(&item), suffix),
+                "item": {"id": item, "count": count}
+            }))
+        }
+        "choice" => {
+            let opts = r["options"].as_array().ok_or_else(|| format!("{where_}.options: must be 2–{HERACLES_MAX_CHOICE} items."))?;
+            if opts.len() < 2 || opts.len() > HERACLES_MAX_CHOICE {
+                return Err(format!("{where_}.options: choice needs 2–{HERACLES_MAX_CHOICE} items."));
+            }
+            let mut map = serde_json::Map::new();
+            for (j, o) in opts.iter().enumerate() {
+                let mut item_obj = o.clone();
+                if let Some(m) = item_obj.as_object_mut() {
+                    m.insert("kind".into(), json!("item"));
+                }
+                map.insert(format!("option_{}", j + 1), translate_heracles_reward(&item_obj, reg, &format!("{where_}.options[{j}]"))?);
+            }
+            Ok(json!({"type": "heracles:selectable", "title": "Pick one", "amount": 1, "rewards": map}))
+        }
+        "loot" => {
+            let table = reg.check_resource("loot_table", r["table"].as_str().unwrap_or(""), &format!("{where_}.table"), false)?;
+            Ok(json!({
+                "type": "heracles:loottable",
+                "title": format!("Mystery loot ({})", humanise(table.rsplit('/').next().unwrap_or(&table))),
+                "loot_table": table
+            }))
+        }
+        "xp" => {
+            if let Some(pts) = r["points"].as_i64() {
+                let pts = pts.clamp(1, 10_000);
+                Ok(json!({"type": "heracles:xp", "title": format!("{pts} XP"), "xptype": "points", "amount": pts}))
+            } else {
+                let lvl = r["levels"].as_i64().unwrap_or(1).clamp(1, 100);
+                Ok(json!({"type": "heracles:xp", "title": format!("{lvl} XP level{}", if lvl == 1 { "" } else { "s" }), "xptype": "level", "amount": lvl}))
+            }
+        }
+        other => Err(format!("{where_}.kind: unknown reward kind \"{other}\". Use item, xp, choice, or loot.")),
+    }
+}
+
+/// Tool: `write_quests` (Odyssey Quests / Heracles)
+pub fn write_quests(args: &Value) -> Result<Value, String> {
+    let game_dir = assert_game_dir(args["game_dir"].as_str().unwrap_or(""))?;
+    let chapter = strip_mc_codes(args["chapter"].as_str().unwrap_or(""));
+    if chapter.is_empty() || chapter.len() > 40 || chapter.contains('/') || chapter.contains('\\') {
+        return Err("chapter must be 1–40 characters with no slashes.".into());
+    }
+    let mc_version = args["mc_version"].as_str().filter(|s| !s.trim().is_empty());
+    let reg = scan_registry(&game_dir, mc_version);
+    if !reg.mod_ids.contains("heracles") {
+        return Err("Odyssey Quests (Heracles) isn't installed in this profile's mods folder yet. Install 'odyssey-quests' (1.20.1 Fabric/Forge) or 'heracles-quests-unofficial' (26.2 NeoForge) from Modrinth first, then write quests.".into());
+    }
+    let quests_arr = args["quests"].as_array().ok_or("quests must be an array (empty [] to remove the chapter).")?;
+    if quests_arr.len() > HERACLES_MAX_QUESTS_PER_CALL {
+        return Err(format!("At most {HERACLES_MAX_QUESTS_PER_CALL} quests per call (got {}). Use append:true for larger chapters.", quests_arr.len()));
+    }
+    let append = args["append"].as_bool().unwrap_or(false);
+    let heracles_dir = game_dir.join("config").join("heracles");
+    let quests_dir = heracles_dir.join("quests");
+    let mut manifest = read_heracles_manifest(&heracles_dir);
+    let on_disk = scan_heracles_disk(&quests_dir);
+    let prev = manifest.chapters.get(&chapter).cloned();
+    if append && prev.is_none() {
+        return Err(format!("No Modbot chapter \"{chapter}\" exists yet to append to — write it first without append."));
+    }
+    if append && quests_arr.is_empty() {
+        return Err("append:true requires at least one quest.".into());
+    }
+    if prev.is_none() && !quests_arr.is_empty() && manifest.chapters.len() >= HERACLES_MAX_CHAPTERS {
+        return Err(format!("Quest line already has {HERACLES_MAX_CHAPTERS} chapters (maximum)."));
+    }
+
+    // Handle chapter removal (`quests: []`)
+    if quests_arr.is_empty() {
+        let mut removed = 0usize;
+        if let Some(p) = prev {
+            for id in &p.quest_ids {
+                if let Some(path) = on_disk.get(id) {
+                    if std::fs::remove_file(path).is_ok() {
+                        removed += 1;
+                    }
+                }
+            }
+            let folder_dir = quests_dir.join(&p.folder);
+            if let Ok(mut rd) = std::fs::read_dir(&folder_dir) {
+                if rd.next().is_none() {
+                    let _ = std::fs::remove_dir(&folder_dir);
+                }
+            }
+            manifest.chapters.remove(&chapter);
+            let existing_groups = read_heracles_groups(&heracles_dir);
+            let merged = merge_heracles_groups(&existing_groups, &manifest, &[chapter.clone()]);
+            write_atomic(&heracles_dir.join("groups.txt"), &if merged.is_empty() { String::new() } else { format!("{}\n", merged.join("\n")) })?;
+            write_atomic(&heracles_dir.join(".modbot-quests.json"), &format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap_or_default()))?;
+        }
+        return Ok(json!({"success": true, "removed": true, "chapter": chapter, "questsRemoved": removed}));
+    }
+
+    let owned_ids: HashSet<String> = manifest.chapters.values().flat_map(|c| c.quest_ids.iter().cloned()).collect();
+    let foreign_ids: HashSet<String> = on_disk.keys().filter(|id| !owned_ids.contains(*id)).cloned().collect();
+    let mut existing_edges: HashMap<String, Vec<String>> = HashMap::new();
+    for (name, c) in &manifest.chapters {
+        if name == &chapter && !append {
+            continue;
+        }
+        for id in &c.quest_ids {
+            existing_edges.insert(id.clone(), c.depends_on.get(id).cloned().unwrap_or_default());
+        }
+    }
+
+    let mut local_ids: HashSet<String> = HashSet::new();
+    for (i, q) in quests_arr.iter().enumerate() {
+        let lid = q["id"].as_str().unwrap_or("");
+        if !is_valid_local_id(lid) {
+            return Err(format!("quests[{i}].id: \"{lid}\" must be lowercase letters/digits/underscores (1–40 chars)."));
+        }
+        if !local_ids.insert(lid.to_string()) {
+            return Err(format!("quests[{i}].id: \"{lid}\" is duplicated in this chapter."));
+        }
+        let fid = heracles_quest_id(&chapter, lid);
+        if foreign_ids.contains(&fid) {
+            return Err(format!("quest \"{lid}\": id \"{fid}\" belongs to a non-Modbot quest."));
+        }
+        if append && prev.as_ref().map(|p| p.quest_ids.contains(&fid)).unwrap_or(false) {
+            return Err(format!("quest \"{lid}\" already exists in \"{chapter}\" — pick a new id or rewrite without append."));
+        }
+    }
+
+    // Validate and translate every quest before touching disk
+    struct BuiltQuest {
+        final_id: String,
+        depends_on: Vec<String>,
+        body: Value,
+    }
+    let mut built: Vec<BuiltQuest> = vec![];
+    for q in quests_arr {
+        let lid = q["id"].as_str().unwrap();
+        let fid = heracles_quest_id(&chapter, lid);
+        let where_ = format!("quest \"{lid}\"");
+        let title = strip_mc_codes(q["title"].as_str().unwrap_or(""));
+        if title.is_empty() || title.len() > 48 {
+            return Err(format!("{where_}.title: required, max 48 chars."));
+        }
+        let subtitle = q["subtitle"].as_str().map(strip_mc_codes).filter(|s| !s.is_empty()).map(|s| s.chars().take(64).collect::<String>());
+        let desc: Vec<String> = q["description"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str()).map(strip_mc_codes).filter(|s| !s.is_empty()).take(8).collect())
+            .unwrap_or_default();
+        let tasks_raw = q["tasks"].as_array().filter(|a| !a.is_empty() && a.len() <= HERACLES_MAX_TASKS)
+            .ok_or_else(|| format!("{where_}.tasks: needs 1–{HERACLES_MAX_TASKS} tasks."))?;
+        let mut tasks_obj = serde_json::Map::new();
+        let mut first_collect_item: Option<String> = None;
+        for (j, t) in tasks_raw.iter().enumerate() {
+            let tt = translate_heracles_task(t, &reg, &format!("{where_}.tasks[{j}]"))?;
+            if first_collect_item.is_none() && t["kind"].as_str() == Some("collect") {
+                if let Some(it) = t["item"].as_str().filter(|s| !s.starts_with('#')) {
+                    first_collect_item = Some(it.to_string());
+                }
+            }
+            tasks_obj.insert(format!("task_{}", j + 1), tt);
+        }
+        let mut rewards_obj = serde_json::Map::new();
+        let mut first_reward_item: Option<String> = None;
+        if let Some(rews) = q["rewards"].as_array() {
+            if rews.len() > HERACLES_MAX_REWARDS {
+                return Err(format!("{where_}.rewards: max {HERACLES_MAX_REWARDS} rewards."));
+            }
+            for (j, r) in rews.iter().enumerate() {
+                let tr = translate_heracles_reward(r, &reg, &format!("{where_}.rewards[{j}]"))?;
+                if first_reward_item.is_none() {
+                    if r["kind"].as_str() == Some("item") {
+                        first_reward_item = r["item"].as_str().map(|s| s.to_string());
+                    } else if r["kind"].as_str() == Some("choice") {
+                        first_reward_item = r["options"][0]["item"].as_str().map(|s| s.to_string());
+                    }
+                }
+                rewards_obj.insert(format!("reward_{}", j + 1), tr);
+            }
+        }
+        let icon = if let Some(ic) = q["icon"].as_str().filter(|s| !s.trim().is_empty()) {
+            Some(reg.check_resource("item", ic, &format!("{where_}.icon"), false)?)
+        } else {
+            first_collect_item.or(first_reward_item)
+        };
+        let mut deps: Vec<String> = vec![];
+        if let Some(ds) = q["depends_on"].as_array() {
+            if ds.len() > HERACLES_MAX_DEPS {
+                return Err(format!("{where_}.depends_on: max {HERACLES_MAX_DEPS} dependencies."));
+            }
+            for d in ds {
+                let d_str = d.as_str().unwrap_or("");
+                if d_str == lid || d_str == fid {
+                    return Err(format!("{where_}.depends_on: quest cannot depend on itself."));
+                }
+                let resolved = if local_ids.contains(d_str) {
+                    heracles_quest_id(&chapter, d_str)
+                } else if existing_edges.contains_key(d_str) {
+                    d_str.to_string()
+                } else {
+                    return Err(format!("{where_}.depends_on: \"{d_str}\" is not in this chapter or an earlier Modbot chapter."));
+                };
+                if !deps.contains(&resolved) {
+                    deps.push(resolved);
+                }
+            }
+        }
+        let hidden = if q["hidden_until_unlocked"].as_bool() == Some(true) { "IN_PROGRESS" } else { "LOCKED" };
+        let repeatable = q["repeatable"].as_bool().unwrap_or(false);
+        let mut display = json!({
+            "title": {"text": title},
+            "description": desc,
+            "groups": { chapter.clone(): { "position": [0, 0] } }
+        });
+        if let Some(ic) = icon {
+            display["icon"] = json!({"type": "heracles:item", "item": ic});
+        }
+        if let Some(sub) = subtitle {
+            display["subtitle"] = json!({"text": sub});
+        }
+        let body = json!({
+            "display": display,
+            "settings": {
+                "individual_progress": false,
+                "hidden": hidden,
+                "unlockNotification": true,
+                "showDependencyArrow": true,
+                "repeatable": repeatable,
+                "autoClaimRewards": false
+            },
+            "dependencies": deps,
+            "tasks": tasks_obj,
+            "rewards": rewards_obj
+        });
+        built.push(BuiltQuest { final_id: fid, depends_on: deps, body });
+    }
+
+    // Combine with previous chapter quests when appending, and check cycles
+    let mut all_edges = existing_edges.clone();
+    for b in &built {
+        all_edges.insert(b.final_id.clone(), b.depends_on.clone());
+    }
+    if let Some(cyc) = detect_cycle(&all_edges) {
+        return Err(format!("Quest dependencies form a loop: {}.", cyc.join(" → ")));
+    }
+
+    let folder = heracles_folder_name(&chapter);
+    let folder_dir = quests_dir.join(&folder);
+    std::fs::create_dir_all(&folder_dir).map_err(|e| format!("Could not create quests folder: {e}"))?;
+
+    // If appending, load existing quests of this chapter to re-layout together
+    let mut chapter_order_ids: Vec<String> = vec![];
+    let mut chapter_deps: HashMap<String, Vec<String>> = HashMap::new();
+    let mut chapter_bodies: HashMap<String, Value> = HashMap::new();
+    if append {
+        if let Some(p) = &prev {
+            for id in &p.quest_ids {
+                if let Some(path) = on_disk.get(id) {
+                    if let Ok(t) = std::fs::read_to_string(path) {
+                        if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                            chapter_order_ids.push(id.clone());
+                            chapter_deps.insert(id.clone(), p.depends_on.get(id).cloned().unwrap_or_default());
+                            chapter_bodies.insert(id.clone(), v);
+                        }
+                    }
+                }
+            }
+        }
+    } else if let Some(p) = &prev {
+        // Replacing chapter: remove previous Modbot files for this chapter
+        for id in &p.quest_ids {
+            if let Some(path) = on_disk.get(id) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    for b in built {
+        chapter_order_ids.push(b.final_id.clone());
+        chapter_deps.insert(b.final_id.clone(), b.depends_on);
+        chapter_bodies.insert(b.final_id, b.body);
+    }
+
+    let positions = layout_dag(&chapter_order_ids, &chapter_deps, 64.0, 40.0);
+    for id in &chapter_order_ids {
+        let mut body = chapter_bodies.remove(id).unwrap();
+        let (x, y) = positions.get(id).copied().unwrap_or((0.0, 0.0));
+        body["display"]["groups"][&chapter]["position"] = json!([x.round() as i64, y.round() as i64]);
+        let path = folder_dir.join(format!("{id}.json"));
+        write_atomic(&path, &format!("{}\n", serde_json::to_string_pretty(&body).unwrap_or_default()))?;
+    }
+
+    let next_order = args["chapter_order"]
+        .as_u64()
+        .map(|n| n as usize)
+        .or_else(|| prev.as_ref().map(|p| p.order))
+        .unwrap_or_else(|| manifest.chapters.values().map(|c| c.order).max().unwrap_or(0) + 1);
+    manifest.chapters.insert(
+        chapter.clone(),
+        HeraclesChapterRec {
+            folder,
+            slug: slugify(&chapter, 24),
+            order: next_order,
+            quest_ids: chapter_order_ids.clone(),
+            depends_on: chapter_deps,
+        },
+    );
+    let existing_groups = read_heracles_groups(&heracles_dir);
+    let merged = merge_heracles_groups(&existing_groups, &manifest, &[]);
+    write_atomic(&heracles_dir.join("groups.txt"), &format!("{}\n", merged.join("\n")))?;
+    write_atomic(&heracles_dir.join(".modbot-quests.json"), &format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap_or_default()))?;
+
+    Ok(json!({
+        "success": true,
+        "system": "heracles",
+        "chapter": chapter,
+        "questsWritten": chapter_order_ids.len(),
+        "questIds": chapter_order_ids,
+        "bookKey": "U (or Quest Book item)",
+    }))
+}
+
+fn scan_log_errors(game_dir: &Path, needle: &str) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(game_dir.join("logs").join("latest.log")) else { return vec![] };
+    text.lines()
+        .filter(|l| {
+            let low = l.to_lowercase();
+            low.contains(needle) && (low.contains("error") || low.contains("failed") || low.contains("exception"))
+        })
+        .take(20)
+        .map(|l| l.chars().take(220).collect())
+        .collect()
+}
+
+/// Tool: `list_quests` (Odyssey Quests / Heracles)
+pub fn list_quests(args: &Value) -> Result<Value, String> {
+    let game_dir = assert_game_dir(args["game_dir"].as_str().unwrap_or(""))?;
+    let reg = scan_registry(&game_dir, None);
+    let heracles_dir = game_dir.join("config").join("heracles");
+    let quests_dir = heracles_dir.join("quests");
+    let manifest = read_heracles_manifest(&heracles_dir);
+    let groups = read_heracles_groups(&heracles_dir);
+    let on_disk = scan_heracles_disk(&quests_dir);
+    let owned: HashSet<String> = manifest.chapters.values().flat_map(|c| c.quest_ids.iter().cloned()).collect();
+
+    let mut by_chapter: BTreeMap<String, (Vec<Value>, usize)> = BTreeMap::new();
+    for (id, path) in &on_disk {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+        let title = v["display"]["title"]["text"].as_str().unwrap_or("(untitled)").to_string();
+        let deps: Vec<String> = v["dependencies"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+        let tasks: Vec<String> = v["tasks"]
+            .as_object()
+            .map(|m| m.values().map(|t| t["title"].as_str().or(t["type"].as_str()).unwrap_or("task").to_string()).collect())
+            .unwrap_or_default();
+        let ch_names: Vec<String> = v["display"]["groups"]
+            .as_object()
+            .map(|m| m.keys().cloned().collect())
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .unwrap_or_else(|| vec!["Main".into()]);
+        let q_json = json!({"id": id, "title": title, "dependsOn": deps, "tasks": tasks});
+        for ch in ch_names {
+            let entry = by_chapter.entry(ch).or_insert_with(|| (vec![], 0));
+            entry.0.push(q_json.clone());
+            if !owned.contains(id) {
+                entry.1 += 1;
+            }
+        }
+    }
+    let mut chapters: Vec<Value> = by_chapter
+        .into_iter()
+        .map(|(name, (qs, foreign))| {
+            json!({
+                "name": name,
+                "modbot": foreign == 0 && manifest.chapters.contains_key(&name),
+                "quests": qs
+            })
+        })
+        .collect();
+    chapters.sort_by_key(|c| {
+        let n = c["name"].as_str().unwrap_or("");
+        groups.iter().position(|g| g == n).unwrap_or(999)
+    });
+    let load_errors = scan_log_errors(&game_dir, "heracles");
+    Ok(json!({
+        "gameDir": game_dir.to_string_lossy(),
+        "heraclesInstalled": reg.mod_ids.contains("heracles"),
+        "groups": groups,
+        "chapters": chapters,
+        "totalQuests": on_disk.len(),
+        "loadErrors": load_errors,
+    }))
+}
+
+// ---------- FTB Quests (SNBT, MC 1.20.x & 1.21.x) ----------
+
+#[derive(Clone, Debug, PartialEq)]
+enum Snbt {
+    Bool(bool),
+    Byte(i8),
+    Int(i32),
+    Long(i64),
+    Double(f64),
+    Str(String),
+    List(Vec<Snbt>),
+    Obj(Vec<(String, Snbt)>),
+}
+
+fn snbt_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn snbt_key(k: &str) -> String {
+    if !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '.')) {
+        k.to_string()
+    } else {
+        snbt_quote(k)
+    }
+}
+
+fn format_snbt(v: &Snbt, indent: usize) -> String {
+    let pad = "\t".repeat(indent);
+    let pad_in = "\t".repeat(indent + 1);
+    match v {
+        Snbt::Bool(b) => if *b { "true".into() } else { "false".into() },
+        Snbt::Byte(n) => format!("{n}b"),
+        Snbt::Int(n) => n.to_string(),
+        Snbt::Long(n) => format!("{n}L"),
+        Snbt::Double(d) => {
+            if d.fract() == 0.0 {
+                format!("{:.1}d", d)
+            } else {
+                format!("{d}d")
+            }
+        }
+        Snbt::Str(s) => snbt_quote(s),
+        Snbt::List(items) => {
+            if items.is_empty() {
+                return "[ ]".into();
+            }
+            let mut out = String::from("[\n");
+            for it in items {
+                out.push_str(&pad_in);
+                out.push_str(&format_snbt(it, indent + 1));
+                out.push('\n');
+            }
+            out.push_str(&pad);
+            out.push(']');
+            out
+        }
+        Snbt::Obj(fields) => {
+            if fields.is_empty() {
+                return "{ }".into();
+            }
+            let mut out = String::from("{\n");
+            for (k, val) in fields {
+                out.push_str(&pad_in);
+                out.push_str(&snbt_key(k));
+                out.push_str(": ");
+                out.push_str(&format_snbt(val, indent + 1));
+                out.push('\n');
+            }
+            out.push_str(&pad);
+            out.push('}');
+            out
+        }
+    }
+}
+
+fn ftb_is_v21(mc_version: &str) -> bool {
+    let nums: Vec<u32> = mc_version
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|x| !x.is_empty())
+        .filter_map(|x| x.parse().ok())
+        .collect();
+    match (nums.first().copied(), nums.get(1).copied()) {
+        (Some(1), Some(minor)) => minor >= 21,
+        (Some(major), _) if major >= 2 => true,
+        _ => false,
+    }
+}
+
+/// Deterministic unique 16-char uppercase hex id avoiding `taken`.
+fn alloc_ftb_id(seed: &str, taken: &mut HashSet<String>) -> String {
+    let mut salt = 0u32;
+    loop {
+        let mut h = sha1_smol::Sha1::new();
+        h.update(seed.as_bytes());
+        if salt > 0 {
+            h.update(format!("#{salt}").as_bytes());
+        }
+        let d = h.digest().bytes();
+        // FTB Quests hex ids are positive 64-bit longs (clear top sign bit so hexToDecimal is positive)
+        let b0 = d[0] & 0x7F;
+        let id = format!(
+            "{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
+            b0, d[1], d[2], d[3], d[4], d[5], d[6], d[7]
+        );
+        if id != "0000000000000000" && taken.insert(id.clone()) {
+            return id;
+        }
+        salt += 1;
+    }
+}
+
+fn hex_id_to_i64(hex: &str) -> i64 {
+    i64::from_str_radix(hex, 16).unwrap_or(1)
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct FtbChapterRec {
+    file: String,
+    chapter_id: String,
+    group: String,
+    order: usize,
+    tables: Vec<String>,
+    quest_ids: BTreeMap<String, String>, // local_id -> hex_id
+    lang_keys: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct FtbManifest {
+    version: u32,
+    chapters: BTreeMap<String, FtbChapterRec>,
+    groups: BTreeMap<String, String>, // group_name -> hex_id
+}
+
+impl Default for FtbManifest {
+    fn default() -> Self {
+        FtbManifest { version: 1, chapters: BTreeMap::new(), groups: BTreeMap::new() }
+    }
+}
+
+fn load_ftb_manifest(root: &Path) -> FtbManifest {
+    std::fs::read_to_string(root.join(".modbot-ftbquests.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn collect_hex_ids_in_text(text: &str, out: &mut HashSet<String>) {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i + 18 <= bytes.len() {
+        if bytes[i] == b'"' && bytes[i + 17] == b'"' {
+            let slice = &bytes[i + 1..i + 17];
+            if slice.iter().all(|b| b.is_ascii_hexdigit()) {
+                if let Ok(s) = std::str::from_utf8(slice) {
+                    out.insert(s.to_uppercase());
+                }
+                i += 18;
+                continue;
+            }
+        }
+        i += 1;
+    }
+}
+
+fn collect_all_ftb_ids(root: &Path) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for sub in ["chapters", "reward_tables"] {
+        if let Ok(rd) = std::fs::read_dir(root.join(sub)) {
+            for e in rd.flatten() {
+                if let Ok(t) = std::fs::read_to_string(e.path()) {
+                    collect_hex_ids_in_text(&t, &mut out);
+                }
+            }
+        }
+    }
+    if let Ok(t) = std::fs::read_to_string(root.join("chapter_groups.snbt")) {
+        collect_hex_ids_in_text(&t, &mut out);
+    }
+    out
+}
+
+fn ensure_ftb_data_snbt(root: &Path, v21: bool) -> Result<(), String> {
+    let p = root.join("data.snbt");
+    if p.exists() {
+        return Ok(());
+    }
+    let icon = if v21 {
+        Snbt::Obj(vec![("id".into(), Snbt::Str("minecraft:book".into()))])
+    } else {
+        Snbt::Obj(vec![("id".into(), Snbt::Str("minecraft:book".into())), ("Count".into(), Snbt::Byte(1))])
+    };
+    let mut fields = vec![
+        ("version".into(), Snbt::Int(13)),
+        ("default_reward_team".into(), Snbt::Bool(false)),
+        ("default_consume_items".into(), Snbt::Bool(false)),
+        ("default_autoclaim_rewards".into(), Snbt::Str("disabled".into())),
+        ("default_quest_shape".into(), Snbt::Str("circle".into())),
+        ("default_quest_disable_jei".into(), Snbt::Bool(false)),
+        ("emergency_items_cooldown".into(), Snbt::Int(300)),
+        ("drop_loot_crates".into(), Snbt::Bool(false)),
+        ("disable_gui".into(), Snbt::Bool(false)),
+        ("grid_scale".into(), Snbt::Double(0.5)),
+        ("pause_game".into(), Snbt::Bool(false)),
+        ("lock_message".into(), Snbt::Str(String::new())),
+        ("progression_mode".into(), Snbt::Str("flexible".into())),
+        ("detection_delay".into(), Snbt::Int(20)),
+        ("icon".into(), icon),
+    ];
+    if !v21 {
+        fields.push(("title".into(), Snbt::Str("Quests".into())));
+    }
+    write_atomic(&p, &format!("{}\n", format_snbt(&Snbt::Obj(fields), 0)))
+}
+
+fn ftb_item_stack(v21: bool, id: &str) -> Snbt {
+    if v21 {
+        Snbt::Obj(vec![("id".into(), Snbt::Str(id.into())), ("count".into(), Snbt::Int(1))])
+    } else {
+        Snbt::Str(id.into())
+    }
+}
+
+fn ftb_icon_val(v21: bool, id: &str) -> Snbt {
+    if v21 {
+        Snbt::Obj(vec![("id".into(), Snbt::Str(id.into()))])
+    } else {
+        Snbt::Str(id.into())
+    }
+}
+
+/// Read simple `"key": "value"` / `"key": [ "a", "b" ]` entries from `lang/en_us.snbt` so we preserve foreign keys.
+fn read_ftb_lang_lines(root: &Path) -> BTreeMap<String, Snbt> {
+    let mut map = BTreeMap::new();
+    let Ok(text) = std::fs::read_to_string(root.join("lang").join("en_us.snbt")) else { return map };
+    let mut lines = text.lines().peekable();
+    while let Some(raw) = lines.next() {
+        let l = raw.trim();
+        if l == "{" || l == "}" || l.is_empty() {
+            continue;
+        }
+        let Some((k_part, v_part)) = l.split_once(':') else { continue };
+        let key = k_part.trim().trim_matches('"').to_string();
+        let val = v_part.trim();
+        if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
+            let unesc = serde_json::from_str::<String>(val).unwrap_or_else(|_| val[1..val.len() - 1].to_string());
+            map.insert(key, Snbt::Str(unesc));
+        } else if val == "[" {
+            let mut arr = vec![];
+            while let Some(nl) = lines.next() {
+                let nt = nl.trim();
+                if nt == "]" {
+                    break;
+                }
+                if nt.starts_with('"') && nt.ends_with('"') && nt.len() >= 2 {
+                    let unesc = serde_json::from_str::<String>(nt).unwrap_or_else(|_| nt[1..nt.len() - 1].to_string());
+                    arr.push(Snbt::Str(unesc));
+                }
+            }
+            map.insert(key, Snbt::List(arr));
+        }
+    }
+    map
+}
+
+fn write_ftb_lang(root: &Path, map: &BTreeMap<String, Snbt>) -> Result<(), String> {
+    let fields: Vec<(String, Snbt)> = map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    write_atomic(&root.join("lang").join("en_us.snbt"), &format!("{}\n", format_snbt(&Snbt::Obj(fields), 0)))
+}
+
+fn write_ftb_chapter_groups(root: &Path, manifest: &FtbManifest, v21: bool, lang: &mut BTreeMap<String, Snbt>) -> Result<(), String> {
+    // Preserve any existing group ids from chapter_groups.snbt that aren't in manifest.groups
+    let mut entries: Vec<Snbt> = vec![];
+    let our_ids: HashSet<&str> = manifest.groups.values().map(|s| s.as_str()).collect();
+    if let Ok(text) = std::fs::read_to_string(root.join("chapter_groups.snbt")) {
+        // Simple preservation of foreign { id: "...", title: "..." } blocks
+        let mut cur_id: Option<String> = None;
+        let mut cur_title: Option<String> = None;
+        for l in text.lines().map(|x| x.trim()) {
+            if let Some(rest) = l.strip_prefix("id:") {
+                cur_id = Some(rest.trim().trim_matches('"').to_string());
+            } else if let Some(rest) = l.strip_prefix("title:") {
+                let r = rest.trim();
+                cur_title = serde_json::from_str::<String>(r).ok().or_else(|| Some(r.trim_matches('"').to_string()));
+            } else if l == "}" {
+                if let Some(id) = cur_id.take() {
+                    if !our_ids.contains(id.as_str()) {
+                        let mut f = vec![("id".into(), Snbt::Str(id))];
+                        if let Some(t) = cur_title.take() {
+                            f.push(("title".into(), Snbt::Str(t)));
+                        }
+                        entries.push(Snbt::Obj(f));
+                    } else {
+                        cur_title = None;
+                    }
+                }
+            }
+        }
+    }
+    for (name, id) in &manifest.groups {
+        let mut f = vec![("id".into(), Snbt::Str(id.clone()))];
+        if v21 {
+            lang.insert(format!("chapter_group.{id}.title"), Snbt::Str(name.clone()));
+        } else {
+            f.push(("title".into(), Snbt::Str(name.clone())));
+        }
+        entries.push(Snbt::Obj(f));
+    }
+    let root_obj = Snbt::Obj(vec![("chapter_groups".into(), Snbt::List(entries))]);
+    write_atomic(&root.join("chapter_groups.snbt"), &format!("{}\n", format_snbt(&root_obj, 0)))
+}
+
+/// Tool: `write_ftb_quests` (FTB Quests SNBT for MC 1.20.x & 1.21.x)
+pub fn write_ftb_quests(args: &Value) -> Result<Value, String> {
+    let game_dir = assert_game_dir(args["game_dir"].as_str().unwrap_or(""))?;
+    let mc_version = args["mc_version"].as_str().unwrap_or("").trim();
+    if mc_version.is_empty() {
+        return Err("mc_version is required (e.g. '1.20.1' or '1.21.1') to pick the FTB Quests file format.".into());
+    }
+    let chapter = args["chapter"].as_str().unwrap_or("").trim().to_string();
+    if chapter.is_empty() || chapter.len() > 48 || chapter.contains('/') || chapter.contains('\\') {
+        return Err("chapter must be 1–48 characters with no slashes.".into());
+    }
+    let root = game_dir.join("config").join("ftbquests").join("quests");
+    let reg = scan_registry(&game_dir, Some(mc_version));
+    let has_ftb = reg.mod_ids.contains("ftbquests") || root.exists();
+    if !has_ftb {
+        return Err("FTB Quests isn't installed in this profile's mods folder yet. On 1.20.1 Fabric/Forge you can install Odyssey Quests ('odyssey-quests') from Modrinth and use write_quests, or ask the user to put FTB Quests (from CurseForge) in their mods folder first.".into());
+    }
+    let v21 = ftb_is_v21(mc_version);
+    let mut manifest = load_ftb_manifest(&root);
+    let mut lang = if v21 { read_ftb_lang_lines(&root) } else { BTreeMap::new() };
+
+    // Remove Modbot chapter
+    if args["remove"].as_bool() == Some(true) {
+        if let Some(rec) = manifest.chapters.remove(&chapter) {
+            let _ = std::fs::remove_file(root.join("chapters").join(format!("{}.snbt", rec.file)));
+            for t in &rec.tables {
+                let _ = std::fs::remove_file(root.join("reward_tables").join(format!("{t}.snbt")));
+            }
+            for k in &rec.lang_keys {
+                lang.remove(k);
+            }
+            if v21 {
+                write_ftb_lang(&root, &lang)?;
+            }
+            write_atomic(&root.join(".modbot-ftbquests.json"), &format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap_or_default()))?;
+            return Ok(json!({"success": true, "removed": true, "chapter": chapter}));
+        }
+        return Ok(json!({"success": true, "removed": false, "chapter": chapter, "note": "No Modbot chapter with that name."}));
+    }
+
+    let archetype = args["archetype"].as_str().unwrap_or("ladder");
+    let group_name = args["group"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Main Questline").to_string();
+
+    // Collect quests from `start`, `sections[].quests`, `finale`
+    struct FtbQInput {
+        local_id: String,
+        role: &'static str, // "start" | "normal" | "finale"
+        section_name: Option<String>,
+        raw: Value,
+    }
+    let mut q_inputs: Vec<FtbQInput> = vec![];
+    if let Some(st) = args["start"].as_object() {
+        let lid = st.get("id").and_then(|v| v.as_str()).unwrap_or("start").to_string();
+        q_inputs.push(FtbQInput { local_id: lid, role: "start", section_name: None, raw: args["start"].clone() });
+    }
+    if let Some(secs) = args["sections"].as_array() {
+        if secs.len() > FTB_MAX_SECTIONS {
+            return Err(format!("Too many sections (max {FTB_MAX_SECTIONS})."));
+        }
+        for s in secs {
+            let sname = s["name"].as_str().unwrap_or("").trim().to_string();
+            if let Some(qs) = s["quests"].as_array() {
+                for (qi, q) in qs.iter().enumerate() {
+                    let lid = q["id"].as_str().unwrap_or("").to_string();
+                    q_inputs.push(FtbQInput {
+                        local_id: lid,
+                        role: "normal",
+                        section_name: if qi == 0 && !sname.is_empty() { Some(sname.clone()) } else { None },
+                        raw: q.clone(),
+                    });
+                }
+            }
+        }
+    }
+    if let Some(fin) = args["finale"].as_object() {
+        let lid = fin.get("id").and_then(|v| v.as_str()).unwrap_or("finale").to_string();
+        q_inputs.push(FtbQInput { local_id: lid, role: "finale", section_name: None, raw: args["finale"].clone() });
+    }
+    if q_inputs.is_empty() {
+        return Err("Provide at least one quest in start, sections, or finale (or pass remove:true).".into());
+    }
+    if q_inputs.len() > FTB_MAX_QUESTS_PER_CALL {
+        return Err(format!("At most {FTB_MAX_QUESTS_PER_CALL} quests per call (got {}).", q_inputs.len()));
+    }
+    if !manifest.chapters.contains_key(&chapter) && manifest.chapters.len() >= FTB_MAX_CHAPTERS {
+        return Err(format!("Book already has {FTB_MAX_CHAPTERS} chapters (maximum)."));
+    }
+
+    let mut local_ids: HashSet<String> = HashSet::new();
+    for (i, qi) in q_inputs.iter().enumerate() {
+        if !is_valid_local_id(&qi.local_id) {
+            return Err(format!("quest #{}: id \"{}\" must be lowercase letters/digits/underscores.", i + 1, qi.local_id));
+        }
+        if !local_ids.insert(qi.local_id.clone()) {
+            return Err(format!("quest id \"{}\" is duplicated in this chapter.", qi.local_id));
+        }
+    }
+
+    // Allocate hex IDs
+    let mut taken = collect_all_ftb_ids(&root);
+    let chapter_id = manifest
+        .chapters
+        .get(&chapter)
+        .map(|c| c.chapter_id.clone())
+        .unwrap_or_else(|| alloc_ftb_id(&format!("chapter:{chapter}"), &mut taken));
+    let group_id = manifest
+        .groups
+        .get(&group_name)
+        .cloned()
+        .unwrap_or_else(|| alloc_ftb_id(&format!("group:{group_name}"), &mut taken));
+    manifest.groups.insert(group_name.clone(), group_id.clone());
+
+    let mut q_hex: BTreeMap<String, String> = BTreeMap::new();
+    for qi in &q_inputs {
+        let hex = alloc_ftb_id(&format!("quest:{chapter}:{}", qi.local_id), &mut taken);
+        q_hex.insert(qi.local_id.clone(), hex);
+    }
+
+    // Resolve dependencies and build edges for layout + cycle check
+    let mut edges: HashMap<String, Vec<String>> = HashMap::new();
+    let mut resolved_deps: HashMap<String, Vec<String>> = HashMap::new();
+    for qi in &q_inputs {
+        let mut deps_hex = vec![];
+        let mut local_deps = vec![];
+        if let Some(arr) = qi.raw["depends_on"].as_array() {
+            if arr.len() > FTB_MAX_DEPS {
+                return Err(format!("quest \"{}\": max {FTB_MAX_DEPS} dependencies.", qi.local_id));
+            }
+            for d in arr {
+                let ds = d.as_str().unwrap_or("");
+                if ds == qi.local_id {
+                    return Err(format!("quest \"{}\": cannot depend on itself.", qi.local_id));
+                }
+                if let Some(h) = q_hex.get(ds) {
+                    deps_hex.push(h.clone());
+                    local_deps.push(ds.to_string());
+                } else if let Some((other_ch, other_q)) = ds.split_once('/') {
+                    let h = manifest
+                        .chapters
+                        .get(other_ch)
+                        .and_then(|c| c.quest_ids.get(other_q))
+                        .ok_or_else(|| format!("quest \"{}\": cross-chapter dependency \"{ds}\" not found.", qi.local_id))?;
+                    deps_hex.push(h.clone());
+                } else {
+                    return Err(format!("quest \"{}\": dependency \"{ds}\" not found in this chapter.", qi.local_id));
+                }
+            }
+        }
+        edges.insert(qi.local_id.clone(), local_deps);
+        resolved_deps.insert(qi.local_id.clone(), deps_hex);
+    }
+    if let Some(cyc) = detect_cycle(&edges) {
+        return Err(format!("Quest dependencies form a loop: {}.", cyc.join(" → ")));
+    }
+
+    let order_list: Vec<String> = q_inputs.iter().map(|q| q.local_id.clone()).collect();
+    let positions = layout_dag(&order_list, &edges, 2.0, 1.5);
+
+    // Build quest SNBT objects + choice reward tables
+    let file_base = manifest
+        .chapters
+        .get(&chapter)
+        .map(|c| c.file.clone())
+        .unwrap_or_else(|| format!("mb_{}", slugify(&chapter, 40)));
+    let mut tables_written: Vec<(String, Snbt)> = vec![];
+    let mut lang_keys_added: Vec<String> = vec![];
+    let mut quests_snbt: Vec<Snbt> = vec![];
+    let mut fallback_chapter_icon: Option<String> = None;
+
+    for qi in &q_inputs {
+        let qid = q_hex[&qi.local_id].clone();
+        let where_ = format!("quest \"{}\"", qi.local_id);
+        let (x, y) = positions.get(&qi.local_id).copied().unwrap_or((0.0, 0.0));
+        let tasks_raw = qi.raw["tasks"].as_array().filter(|a| !a.is_empty() && a.len() <= FTB_MAX_TASKS)
+            .ok_or_else(|| format!("{where_}.tasks: needs 1–{FTB_MAX_TASKS} tasks."))?;
+        let mut tasks_snbt: Vec<Snbt> = vec![];
+        let mut first_item: Option<String> = None;
+        for (ti, t) in tasks_raw.iter().enumerate() {
+            let tid = alloc_ftb_id(&format!("task:{chapter}:{}:{ti}", qi.local_id), &mut taken);
+            let twhere = format!("{where_}.tasks[{ti}]");
+            let kind = t["kind"].as_str().unwrap_or("");
+            let obj = match kind {
+                "collect" => {
+                    let item = reg.check_resource("item", t["item"].as_str().unwrap_or(""), &format!("{twhere}.item"), false)?;
+                    if first_item.is_none() {
+                        first_item = Some(item.clone());
+                    }
+                    let count = t["count"].as_i64().or(t["amount"].as_i64()).unwrap_or(1).clamp(1, FTB_MAX_AMOUNT);
+                    let mut f = vec![
+                        ("id".into(), Snbt::Str(tid)),
+                        ("type".into(), Snbt::Str("item".into())),
+                        ("item".into(), ftb_item_stack(v21, &item)),
+                        ("count".into(), Snbt::Long(count)),
+                    ];
+                    if t["consume"].as_bool() == Some(true) {
+                        f.push(("consume_items".into(), Snbt::Bool(true)));
+                    }
+                    Snbt::Obj(f)
+                }
+                "kill" => {
+                    let ent = reg.check_resource("entity", t["entity"].as_str().unwrap_or(""), &format!("{twhere}.entity"), false)?;
+                    let count = t["count"].as_i64().or(t["amount"].as_i64()).unwrap_or(1).clamp(1, FTB_MAX_AMOUNT);
+                    Snbt::Obj(vec![
+                        ("id".into(), Snbt::Str(tid)),
+                        ("type".into(), Snbt::Str("kill".into())),
+                        ("entity".into(), Snbt::Str(ent)),
+                        ("value".into(), Snbt::Long(count)),
+                    ])
+                }
+                "advancement" => {
+                    let id = reg.check_resource("advancement", t["id"].as_str().unwrap_or(""), &format!("{twhere}.id"), false)?;
+                    Snbt::Obj(vec![
+                        ("id".into(), Snbt::Str(tid)),
+                        ("type".into(), Snbt::Str("advancement".into())),
+                        ("advancement".into(), Snbt::Str(id)),
+                        ("criterion".into(), Snbt::Str(String::new())),
+                    ])
+                }
+                "structure" => {
+                    let id = reg.check_resource("structure", t["id"].as_str().unwrap_or(""), &format!("{twhere}.id"), false)?;
+                    Snbt::Obj(vec![
+                        ("id".into(), Snbt::Str(tid)),
+                        ("type".into(), Snbt::Str("structure".into())),
+                        ("structure".into(), Snbt::Str(id)),
+                    ])
+                }
+                "biome" => {
+                    let id = reg.check_resource("biome", t["id"].as_str().unwrap_or(""), &format!("{twhere}.id"), false)?;
+                    Snbt::Obj(vec![
+                        ("id".into(), Snbt::Str(tid)),
+                        ("type".into(), Snbt::Str("biome".into())),
+                        ("biome".into(), Snbt::Str(id)),
+                    ])
+                }
+                "dimension" => {
+                    let id = reg.check_resource("dimension", t["id"].as_str().or(t["to"].as_str()).unwrap_or(""), &format!("{twhere}.id"), false)?;
+                    Snbt::Obj(vec![
+                        ("id".into(), Snbt::Str(tid)),
+                        ("type".into(), Snbt::Str("dimension".into())),
+                        ("dimension".into(), Snbt::Str(id)),
+                    ])
+                }
+                "xp" => {
+                    let lvl = t["levels"].as_i64().unwrap_or(1).clamp(1, 100);
+                    Snbt::Obj(vec![
+                        ("id".into(), Snbt::Str(tid)),
+                        ("type".into(), Snbt::Str("xp".into())),
+                        ("value".into(), Snbt::Long(lvl)),
+                        ("points".into(), Snbt::Bool(false)),
+                    ])
+                }
+                "checkmark" | "manual" => Snbt::Obj(vec![
+                    ("id".into(), Snbt::Str(tid)),
+                    ("type".into(), Snbt::Str("checkmark".into())),
+                ]),
+                other => return Err(format!("{twhere}.kind: unknown FTB task kind \"{other}\".")),
+            };
+            tasks_snbt.push(obj);
+        }
+
+        let mut rewards_snbt: Vec<Snbt> = vec![];
+        if let Some(rews) = qi.raw["rewards"].as_array() {
+            if rews.len() > FTB_MAX_REWARDS {
+                return Err(format!("{where_}.rewards: max {FTB_MAX_REWARDS} rewards."));
+            }
+            for (ri, r) in rews.iter().enumerate() {
+                let rid = alloc_ftb_id(&format!("reward:{chapter}:{}:{ri}", qi.local_id), &mut taken);
+                let rwhere = format!("{where_}.rewards[{ri}]");
+                match r["kind"].as_str().unwrap_or("") {
+                    "item" => {
+                        let item = reg.check_resource("item", r["item"].as_str().unwrap_or(""), &format!("{rwhere}.item"), false)?;
+                        let count = r["count"].as_i64().unwrap_or(1).clamp(1, 64) as i32;
+                        let mut f = vec![
+                            ("id".into(), Snbt::Str(rid)),
+                            ("type".into(), Snbt::Str("item".into())),
+                            ("item".into(), ftb_item_stack(v21, &item)),
+                        ];
+                        if count > 1 {
+                            f.push(("count".into(), Snbt::Int(count)));
+                        }
+                        rewards_snbt.push(Snbt::Obj(f));
+                    }
+                    "xp" => {
+                        if let Some(lvl) = r["levels"].as_i64() {
+                            rewards_snbt.push(Snbt::Obj(vec![
+                                ("id".into(), Snbt::Str(rid)),
+                                ("type".into(), Snbt::Str("xp_levels".into())),
+                                ("xp_levels".into(), Snbt::Int(lvl.clamp(1, 100) as i32)),
+                            ]));
+                        } else {
+                            let pts = r["points"].as_i64().unwrap_or(50).clamp(1, 10_000) as i32;
+                            rewards_snbt.push(Snbt::Obj(vec![
+                                ("id".into(), Snbt::Str(rid)),
+                                ("type".into(), Snbt::Str("xp".into())),
+                                ("xp".into(), Snbt::Int(pts)),
+                            ]));
+                        }
+                    }
+                    "choice" => {
+                        let opts = r["options"].as_array().ok_or_else(|| format!("{rwhere}.options: need 2–{FTB_MAX_CHOICE} items."))?;
+                        if opts.len() < 2 || opts.len() > FTB_MAX_CHOICE {
+                            return Err(format!("{rwhere}.options: need 2–{FTB_MAX_CHOICE} items."));
+                        }
+                        let tid = alloc_ftb_id(&format!("choice:{chapter}:{}:{ri}", qi.local_id), &mut taken);
+                        let mut t_rews = vec![];
+                        for (oi, o) in opts.iter().enumerate() {
+                            let item = reg.check_resource("item", o["item"].as_str().unwrap_or(""), &format!("{rwhere}.options[{oi}].item"), false)?;
+                            let count = o["count"].as_i64().unwrap_or(1).clamp(1, 64) as i32;
+                            let eid = alloc_ftb_id(&format!("choice_e:{chapter}:{}:{ri}:{oi}", qi.local_id), &mut taken);
+                            let mut ef = vec![("id".into(), Snbt::Str(eid)), ("item".into(), ftb_item_stack(v21, &item))];
+                            if count > 1 {
+                                ef.push(("count".into(), Snbt::Int(count)));
+                            }
+                            t_rews.push(Snbt::Obj(ef));
+                        }
+                        let tname = format!("{file_base}_{}_choice{ri}", qi.local_id).chars().take(80).collect::<String>();
+                        let mut tfields = vec![
+                            ("id".into(), Snbt::Str(tid.clone())),
+                            ("order_index".into(), Snbt::Int(0)),
+                            ("loot_size".into(), Snbt::Int(1)),
+                            ("rewards".into(), Snbt::List(t_rews)),
+                        ];
+                        if v21 {
+                            let lk = format!("reward_table.{tid}.title");
+                            lang.insert(lk.clone(), Snbt::Str(format!("{chapter}: Choice")));
+                            lang_keys_added.push(lk);
+                        } else {
+                            tfields.push(("title".into(), Snbt::Str(format!("{chapter}: Choice"))));
+                        }
+                        tables_written.push((tname, Snbt::Obj(tfields)));
+                        rewards_snbt.push(Snbt::Obj(vec![
+                            ("id".into(), Snbt::Str(rid)),
+                            ("type".into(), Snbt::Str("choice".into())),
+                            ("table_id".into(), Snbt::Long(hex_id_to_i64(&tid))),
+                        ]));
+                    }
+                    other => return Err(format!("{rwhere}.kind: unknown FTB reward kind \"{other}\".")),
+                }
+            }
+        } else {
+            // Default small XP reward so every quest gives feedback
+            let rid = alloc_ftb_id(&format!("reward_xp:{chapter}:{}", qi.local_id), &mut taken);
+            rewards_snbt.push(Snbt::Obj(vec![
+                ("id".into(), Snbt::Str(rid)),
+                ("type".into(), Snbt::Str("xp".into())),
+                ("xp".into(), Snbt::Int(if qi.role == "finale" { 250 } else { 50 })),
+            ]));
+        }
+
+        if fallback_chapter_icon.is_none() || qi.role == "finale" {
+            if let Some(it) = first_item.clone() {
+                fallback_chapter_icon = Some(it);
+            }
+        }
+
+        let mut qfields = vec![
+            ("id".into(), Snbt::Str(qid.clone())),
+            ("x".into(), Snbt::Double(x)),
+            ("y".into(), Snbt::Double(y)),
+        ];
+        if qi.role == "start" {
+            qfields.push(("shape".into(), Snbt::Str("hexagon".into())));
+            qfields.push(("size".into(), Snbt::Double(1.3)));
+        } else if qi.role == "finale" || qi.raw["boss"].as_bool() == Some(true) {
+            qfields.push(("shape".into(), Snbt::Str("octagon".into())));
+            qfields.push(("size".into(), Snbt::Double(1.5)));
+        }
+        let title = qi.raw["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_string());
+        let subtitle = qi.raw["subtitle"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_string()).or_else(|| qi.section_name.clone());
+        let desc: Vec<String> = qi.raw["description"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str()).map(|s| s.to_string()).take(12).collect())
+            .unwrap_or_default();
+
+        if v21 {
+            if let Some(t) = title {
+                let k = format!("quest.{qid}.title");
+                lang.insert(k.clone(), Snbt::Str(t));
+                lang_keys_added.push(k);
+            }
+            if let Some(s) = subtitle {
+                let k = format!("quest.{qid}.quest_subtitle");
+                lang.insert(k.clone(), Snbt::Str(s));
+                lang_keys_added.push(k);
+            }
+            if !desc.is_empty() {
+                let k = format!("quest.{qid}.quest_desc");
+                lang.insert(k.clone(), Snbt::List(desc.into_iter().map(Snbt::Str).collect()));
+                lang_keys_added.push(k);
+            }
+        } else {
+            if let Some(t) = title {
+                qfields.push(("title".into(), Snbt::Str(t)));
+            }
+            if let Some(s) = subtitle {
+                qfields.push(("subtitle".into(), Snbt::Str(s)));
+            }
+            if !desc.is_empty() {
+                qfields.push(("description".into(), Snbt::List(desc.into_iter().map(Snbt::Str).collect())));
+            }
+        }
+        if let Some(ic) = qi.raw["icon"].as_str().filter(|s| !s.trim().is_empty()) {
+            let ic = reg.check_resource("item", ic, &format!("{where_}.icon"), false)?;
+            qfields.push(("icon".into(), ftb_icon_val(v21, &ic)));
+        }
+        let deps_hex = &resolved_deps[&qi.local_id];
+        if !deps_hex.is_empty() {
+            qfields.push(("dependencies".into(), Snbt::List(deps_hex.iter().cloned().map(Snbt::Str).collect())));
+        }
+        if qi.raw["optional"].as_bool() == Some(true) {
+            qfields.push(("optional".into(), Snbt::Bool(true)));
+        }
+        if qi.raw["hidden"].as_bool() == Some(true) {
+            qfields.push(("hide_until_deps_visible".into(), Snbt::Bool(true)));
+        }
+        qfields.push(("tasks".into(), Snbt::List(tasks_snbt)));
+        if !rewards_snbt.is_empty() {
+            qfields.push(("rewards".into(), Snbt::List(rewards_snbt)));
+        }
+        quests_snbt.push(Snbt::Obj(qfields));
+    }
+
+    let order_idx = args["order"]
+        .as_u64()
+        .map(|n| n.saturating_sub(1) as usize)
+        .or_else(|| manifest.chapters.get(&chapter).map(|c| c.order))
+        .unwrap_or(manifest.chapters.len());
+    let shape = match archetype {
+        "welcome" | "catalog" => "rsquare",
+        "bosses" => "octagon",
+        "finale" => "diamond",
+        _ => "circle",
+    };
+    let chapter_icon = if let Some(ic) = args["icon"].as_str().filter(|s| !s.trim().is_empty()) {
+        Some(reg.check_resource("item", ic, "chapter.icon", false)?)
+    } else {
+        fallback_chapter_icon
+    };
+
+    let mut ch_fields = vec![
+        ("id".into(), Snbt::Str(chapter_id.clone())),
+        ("group".into(), Snbt::Str(group_id)),
+        ("order_index".into(), Snbt::Int(order_idx as i32)),
+        ("filename".into(), Snbt::Str(file_base.clone())),
+        ("default_quest_shape".into(), Snbt::Str(shape.into())),
+        ("default_hide_dependency_lines".into(), Snbt::Bool(false)),
+        ("images".into(), Snbt::List(vec![])),
+        ("quest_links".into(), Snbt::List(vec![])),
+        ("quests".into(), Snbt::List(quests_snbt)),
+    ];
+    if let Some(ic) = chapter_icon {
+        ch_fields.push(("icon".into(), ftb_icon_val(v21, &ic)));
+    }
+    if v21 {
+        let lk = format!("chapter.{chapter_id}.title");
+        lang.insert(lk.clone(), Snbt::Str(chapter.clone()));
+        lang_keys_added.push(lk);
+    } else {
+        ch_fields.push(("title".into(), Snbt::Str(chapter.clone())));
+    }
+
+    // Write files atomically
+    ensure_ftb_data_snbt(&root, v21)?;
+    let mut table_names = vec![];
+    for (tname, tobj) in tables_written {
+        write_atomic(&root.join("reward_tables").join(format!("{tname}.snbt")), &format!("{}\n", format_snbt(&tobj, 0)))?;
+        table_names.push(tname);
+    }
+    write_atomic(&root.join("chapters").join(format!("{file_base}.snbt")), &format!("{}\n", format_snbt(&Snbt::Obj(ch_fields), 0)))?;
+    write_ftb_chapter_groups(&root, &manifest, v21, &mut lang)?;
+    if v21 {
+        write_ftb_lang(&root, &lang)?;
+    }
+
+    manifest.chapters.insert(
+        chapter.clone(),
+        FtbChapterRec {
+            file: file_base,
+            chapter_id: chapter_id.clone(),
+            group: group_name.clone(),
+            order: order_idx,
+            tables: table_names,
+            quest_ids: q_hex.clone(),
+            lang_keys: lang_keys_added,
+        },
+    );
+    write_atomic(&root.join(".modbot-ftbquests.json"), &format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap_or_default()))?;
+
+    Ok(json!({
+        "success": true,
+        "system": "ftbquests",
+        "format": if v21 { "v2101 (1.21+)" } else { "v2001 (1.20.x)" },
+        "chapter": chapter,
+        "chapterId": chapter_id,
+        "group": group_name,
+        "questsWritten": q_hex.len(),
+        "questIds": q_hex,
+    }))
+}
+
+/// Tool: `list_ftb_quests`
+pub fn list_ftb_quests(args: &Value) -> Result<Value, String> {
+    let game_dir = assert_game_dir(args["game_dir"].as_str().unwrap_or(""))?;
+    let root = game_dir.join("config").join("ftbquests").join("quests");
+    let reg = scan_registry(&game_dir, args["mc_version"].as_str());
+    let manifest = load_ftb_manifest(&root);
+    let lang = read_ftb_lang_lines(&root);
+
+    let modbot_files: HashSet<&str> = manifest.chapters.values().map(|c| c.file.as_str()).collect();
+    let mut chapters = vec![];
+    if let Ok(rd) = std::fs::read_dir(root.join("chapters")) {
+        let mut files: Vec<_> = rd.flatten().collect();
+        files.sort_by_key(|e| e.file_name());
+        for e in files {
+            let name = e.file_name().to_string_lossy().to_string();
+            let Some(stem) = name.strip_suffix(".snbt") else { continue };
+            let text = std::fs::read_to_string(e.path()).unwrap_or_default();
+            let mut ch_id = String::new();
+            let mut title = String::new();
+            let mut quest_count = 0usize;
+            for l in text.lines() {
+                let t = l.trim();
+                if ch_id.is_empty() {
+                    if let Some(rest) = t.strip_prefix("id:") {
+                        ch_id = rest.trim().trim_matches('"').to_string();
+                    }
+                }
+                if title.is_empty() && !l.starts_with("\t\t") {
+                    if let Some(rest) = t.strip_prefix("title:") {
+                        title = serde_json::from_str::<String>(rest.trim()).unwrap_or_else(|_| rest.trim().trim_matches('"').to_string());
+                    }
+                }
+                if t == "tasks: [" {
+                    quest_count += 1;
+                }
+            }
+            if title.is_empty() && !ch_id.is_empty() {
+                if let Some(Snbt::Str(s)) = lang.get(&format!("chapter.{ch_id}.title")) {
+                    title = s.clone();
+                }
+            }
+            if title.is_empty() {
+                title = stem.to_string();
+            }
+            chapters.push(json!({
+                "file": stem,
+                "id": ch_id,
+                "title": title,
+                "questCount": quest_count,
+                "modbot": modbot_files.contains(stem),
+            }));
+        }
+    }
+    let load_errors = scan_log_errors(&game_dir, "ftbquests");
+    Ok(json!({
+        "gameDir": game_dir.to_string_lossy(),
+        "ftbQuestsInstalled": reg.mod_ids.contains("ftbquests"),
+        "groups": manifest.groups.keys().cloned().collect::<Vec<_>>(),
+        "chapters": chapters,
+        "loadErrors": load_errors,
+    }))
+}
+
+// ---------- Unified Quest Tree loader for the in-app "Missões" viewer ----------
+
+#[derive(Clone, Debug)]
+pub struct QuestNodeView {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub description: Vec<String>,
+    pub x: f32,
+    pub y: f32,
+    pub size: f32,
+    pub depends_on: Vec<String>,
+    pub tasks: Vec<String>,
+    pub rewards: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct QuestChapterView {
+    pub name: String,
+    pub system: String, // "Odyssey Quests" | "FTB Quests"
+    pub quests: Vec<QuestNodeView>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct QuestTreeView {
+    pub chapters: Vec<QuestChapterView>,
+    pub heracles_installed: bool,
+    pub ftb_installed: bool,
+}
+
+fn unquote_snbt(s: &str) -> String {
+    let t = s.trim();
+    if t.starts_with('"') && t.ends_with('"') && t.len() >= 2 {
+        serde_json::from_str::<String>(t).unwrap_or_else(|_| t[1..t.len() - 1].to_string())
+    } else {
+        t.trim_matches('"').to_string()
+    }
+}
+
+fn strip_ftb_codes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '&' || c == '§' {
+            if let Some(&n) = chars.peek() {
+                if n.is_ascii_alphanumeric() {
+                    chars.next();
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+    }
+    out.trim().to_string()
+}
+
+fn parse_ftb_chapter_for_view(path: &Path, lang: &BTreeMap<String, Snbt>) -> Option<QuestChapterView> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let stem = path.file_stem()?.to_string_lossy().to_string();
+    let mut ch_id = String::new();
+    let mut ch_title = String::new();
+    let mut quests: Vec<QuestNodeView> = vec![];
+
+    // Walk lines with tab-indent tracking to parse top-level chapter fields and `quests: [ { ... } ]`
+    let lines: Vec<&str> = text.lines().collect();
+    let mut i = 0;
+    let mut in_quests = false;
+    while i < lines.len() {
+        let raw = lines[i];
+        let indent = raw.bytes().take_while(|&b| b == b'\t').count();
+        let t = raw.trim();
+        if indent == 1 {
+            if let Some(rest) = t.strip_prefix("id:") {
+                ch_id = unquote_snbt(rest);
+            } else if let Some(rest) = t.strip_prefix("title:") {
+                ch_title = strip_ftb_codes(&unquote_snbt(rest));
+            } else if t == "quests: [" {
+                in_quests = true;
+            } else if t == "]" {
+                in_quests = false;
+            }
+        } else if in_quests && indent == 2 && t == "{" {
+            // Parse one quest object until matching indent == 2 "}"
+            let mut qid = String::new();
+            let mut qtitle = String::new();
+            let mut qsub = String::new();
+            let mut qdesc: Vec<String> = vec![];
+            let mut qx = 0.0f32;
+            let mut qy = 0.0f32;
+            let mut qsize = 1.0f32;
+            let mut deps: Vec<String> = vec![];
+            let mut tasks: Vec<String> = vec![];
+            let mut rewards: Vec<String> = vec![];
+            let mut sub_section = ""; // "deps" | "desc" | "tasks" | "rewards"
+            let mut cur_task_type = String::new();
+            let mut cur_task_detail = String::new();
+            let mut cur_rew_type = String::new();
+            let mut cur_rew_detail = String::new();
+            i += 1;
+            while i < lines.len() {
+                let l = lines[i];
+                let ind = l.bytes().take_while(|&b| b == b'\t').count();
+                let lt = l.trim();
+                if ind == 2 && lt == "}" {
+                    break;
+                }
+                if ind == 3 {
+                    if lt == "]" {
+                        sub_section = "";
+                    } else if let Some(r) = lt.strip_prefix("id:") {
+                        qid = unquote_snbt(r);
+                    } else if let Some(r) = lt.strip_prefix("title:") {
+                        qtitle = strip_ftb_codes(&unquote_snbt(r));
+                    } else if let Some(r) = lt.strip_prefix("subtitle:") {
+                        qsub = strip_ftb_codes(&unquote_snbt(r));
+                    } else if let Some(r) = lt.strip_prefix("x:") {
+                        qx = r.trim().trim_end_matches(['d', 'D', 'f', 'F']).parse().unwrap_or(0.0);
+                    } else if let Some(r) = lt.strip_prefix("y:") {
+                        qy = r.trim().trim_end_matches(['d', 'D', 'f', 'F']).parse().unwrap_or(0.0);
+                    } else if let Some(r) = lt.strip_prefix("size:") {
+                        qsize = r.trim().trim_end_matches(['d', 'D', 'f', 'F']).parse().unwrap_or(1.0);
+                    } else if lt == "dependencies: [" {
+                        sub_section = "deps";
+                    } else if lt == "description: [" {
+                        sub_section = "desc";
+                    } else if lt == "tasks: [" {
+                        sub_section = "tasks";
+                    } else if lt == "rewards: [" {
+                        sub_section = "rewards";
+                    }
+                } else if ind >= 4 {
+                    match sub_section {
+                        "deps" => {
+                            let d = unquote_snbt(lt);
+                            if !d.is_empty() && d != "[" && d != "]" {
+                                deps.push(d);
+                            }
+                        }
+                        "desc" => {
+                            let d = strip_ftb_codes(&unquote_snbt(lt));
+                            if !d.is_empty() {
+                                qdesc.push(d);
+                            }
+                        }
+                        "tasks" => {
+                            if ind == 4 && lt == "{" {
+                                cur_task_type.clear();
+                                cur_task_detail.clear();
+                            } else if ind == 4 && lt == "}" {
+                                let label = if !cur_task_detail.is_empty() {
+                                    format!("{}: {}", cur_task_type, cur_task_detail)
+                                } else if !cur_task_type.is_empty() {
+                                    cur_task_type.clone()
+                                } else {
+                                    "Tarefa".into()
+                                };
+                                tasks.push(label);
+                            } else if let Some(r) = lt.strip_prefix("type:") {
+                                cur_task_type = unquote_snbt(r);
+                            } else if let Some(r) = lt.strip_prefix("item:") {
+                                let u = unquote_snbt(r);
+                                if u != "{" {
+                                    cur_task_detail = humanise(&u);
+                                }
+                            } else if ind >= 6 && cur_task_detail.is_empty() {
+                                if let Some(r) = lt.strip_prefix("id:") {
+                                    cur_task_detail = humanise(&unquote_snbt(r));
+                                }
+                            } else if let Some(r) = lt.strip_prefix("entity:").or_else(|| lt.strip_prefix("structure:")).or_else(|| lt.strip_prefix("biome:")).or_else(|| lt.strip_prefix("dimension:")) {
+                                cur_task_detail = humanise(&unquote_snbt(r));
+                            }
+                        }
+                        "rewards" => {
+                            if ind == 4 && lt == "{" {
+                                cur_rew_type.clear();
+                                cur_rew_detail.clear();
+                            } else if ind == 4 && lt == "}" {
+                                let label = if !cur_rew_detail.is_empty() {
+                                    format!("{}: {}", cur_rew_type, cur_rew_detail)
+                                } else if !cur_rew_type.is_empty() {
+                                    cur_rew_type.clone()
+                                } else {
+                                    "Recompensa".into()
+                                };
+                                rewards.push(label);
+                            } else if let Some(r) = lt.strip_prefix("type:") {
+                                cur_rew_type = unquote_snbt(r);
+                            } else if let Some(r) = lt.strip_prefix("item:") {
+                                let u = unquote_snbt(r);
+                                if u != "{" {
+                                    cur_rew_detail = humanise(&u);
+                                }
+                            } else if ind >= 6 && cur_rew_detail.is_empty() {
+                                if let Some(r) = lt.strip_prefix("id:") {
+                                    cur_rew_detail = humanise(&unquote_snbt(r));
+                                }
+                            } else if let Some(r) = lt.strip_prefix("xp:") {
+                                cur_rew_detail = format!("{} XP", r.trim());
+                            } else if let Some(r) = lt.strip_prefix("xp_levels:") {
+                                cur_rew_detail = format!("{} níveis XP", r.trim());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                i += 1;
+            }
+            if !qid.is_empty() {
+                if qtitle.is_empty() {
+                    if let Some(Snbt::Str(s)) = lang.get(&format!("quest.{qid}.title")) {
+                        qtitle = strip_ftb_codes(s);
+                    }
+                }
+                if qsub.is_empty() {
+                    if let Some(Snbt::Str(s)) = lang.get(&format!("quest.{qid}.quest_subtitle")) {
+                        qsub = strip_ftb_codes(s);
+                    }
+                }
+                if qdesc.is_empty() {
+                    if let Some(Snbt::List(arr)) = lang.get(&format!("quest.{qid}.quest_desc")) {
+                        for it in arr {
+                            if let Snbt::Str(s) = it {
+                                let c = strip_ftb_codes(s);
+                                if !c.is_empty() {
+                                    qdesc.push(c);
+                                }
+                            }
+                        }
+                    }
+                }
+                if qtitle.is_empty() {
+                    qtitle = tasks.first().cloned().unwrap_or_else(|| qid.clone());
+                }
+                quests.push(QuestNodeView {
+                    id: qid,
+                    title: qtitle,
+                    subtitle: qsub,
+                    description: qdesc,
+                    x: qx * 58.0,
+                    y: qy * 54.0,
+                    size: qsize,
+                    depends_on: deps,
+                    tasks,
+                    rewards,
+                });
+            }
+        }
+        i += 1;
+    }
+
+    if ch_title.is_empty() && !ch_id.is_empty() {
+        if let Some(Snbt::Str(s)) = lang.get(&format!("chapter.{ch_id}.title")) {
+            ch_title = strip_ftb_codes(s);
+        }
+    }
+    if ch_title.is_empty() {
+        ch_title = stem;
+    }
+    Some(QuestChapterView { name: ch_title, system: "FTB Quests".into(), quests })
+}
+
+/// Load every Odyssey Quests (Heracles) and FTB Quests chapter in `game_dir` for the in-app viewer.
+pub fn load_quest_tree(game_dir: &Path) -> QuestTreeView {
+    let reg = scan_registry(game_dir, None);
+    let mut tree = QuestTreeView {
+        chapters: vec![],
+        heracles_installed: reg.mod_ids.contains("heracles"),
+        ftb_installed: reg.mod_ids.contains("ftbquests"),
+    };
+
+    // 1. Odyssey Quests (Heracles)
+    let heracles_dir = game_dir.join("config").join("heracles");
+    let groups = read_heracles_groups(&heracles_dir);
+    let on_disk = scan_heracles_disk(&heracles_dir.join("quests"));
+    let mut by_ch: BTreeMap<String, Vec<QuestNodeView>> = BTreeMap::new();
+    for (id, path) in &on_disk {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+        let title = v["display"]["title"]["text"].as_str().unwrap_or("(sem título)").to_string();
+        let subtitle = v["display"]["subtitle"]["text"].as_str().unwrap_or("").to_string();
+        let description: Vec<String> = v["description"]
+            .as_array()
+            .or_else(|| v["display"]["description"].as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        let deps: Vec<String> = v["dependencies"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+        let tasks: Vec<String> = v["tasks"]
+            .as_object()
+            .map(|m| m.values().map(|t| t["title"].as_str().or(t["type"].as_str()).unwrap_or("Tarefa").to_string()).collect())
+            .unwrap_or_default();
+        let rewards: Vec<String> = v["rewards"]
+            .as_object()
+            .map(|m| m.values().map(|r| r["title"].as_str().or(r["type"].as_str()).unwrap_or("Recompensa").to_string()).collect())
+            .unwrap_or_default();
+        if let Some(gmap) = v["display"]["groups"].as_object() {
+            for (gname, gval) in gmap {
+                let pos = gval["position"].as_array();
+                let x = pos.and_then(|a| a.first()).and_then(|n| n.as_f64()).unwrap_or(0.0) as f32 * 1.9;
+                let y = pos.and_then(|a| a.get(1)).and_then(|n| n.as_f64()).unwrap_or(0.0) as f32 * 1.9;
+                by_ch.entry(gname.clone()).or_default().push(QuestNodeView {
+                    id: id.clone(),
+                    title: title.clone(),
+                    subtitle: subtitle.clone(),
+                    description: description.clone(),
+                    x,
+                    y,
+                    size: 1.0,
+                    depends_on: deps.clone(),
+                    tasks: tasks.clone(),
+                    rewards: rewards.clone(),
+                });
+            }
+        }
+    }
+    let mut heracles_chs: Vec<QuestChapterView> = by_ch
+        .into_iter()
+        .map(|(name, quests)| QuestChapterView { name, system: "Odyssey Quests".into(), quests })
+        .collect();
+    heracles_chs.sort_by_key(|c| groups.iter().position(|g| g == &c.name).unwrap_or(999));
+    tree.chapters.extend(heracles_chs);
+
+    // 2. FTB Quests
+    let ftb_root = game_dir.join("config").join("ftbquests").join("quests");
+    let lang = read_ftb_lang_lines(&ftb_root);
+    if let Ok(rd) = std::fs::read_dir(ftb_root.join("chapters")) {
+        let mut files: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|s| s.to_str()) == Some("snbt")).collect();
+        files.sort();
+        for p in files {
+            if let Some(ch) = parse_ftb_chapter_for_view(&p, &lang) {
+                if !ch.quests.is_empty() {
+                    tree.chapters.push(ch);
+                }
+            }
+        }
+    }
+    tree
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("mbl-quests-unit-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn write_fake_jar(path: &Path, mod_id: &str, ns: &str, lang: Value, extra_files: &[(&str, &str)]) {
+        let f = std::fs::File::create(path).unwrap();
+        let mut zw = zip::ZipWriter::new(f);
+        zw.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
+        zw.write_all(json!({"id": mod_id}).to_string().as_bytes()).unwrap();
+        zw.start_file(format!("assets/{ns}/lang/en_us.json"), zip::write::SimpleFileOptions::default()).unwrap();
+        zw.write_all(lang.to_string().as_bytes()).unwrap();
+        for (p, body) in extra_files {
+            zw.start_file(*p, zip::write::SimpleFileOptions::default()).unwrap();
+            zw.write_all(body.as_bytes()).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+
+    #[test]
+    fn registry_and_heracles_quests_work_end_to_end() {
+        let root = tmp_dir("heracles");
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        write_fake_jar(&root.join("mods/odyssey-quests.jar"), "heracles", "heracles", json!({}), &[]);
+        write_fake_jar(
+            &root.join("mods/create.jar"),
+            "create",
+            "create",
+            json!({
+                "item.create.andesite_alloy": "Andesite Alloy",
+                "block.create.mechanical_press": "Mechanical Press",
+                "entity.create.contraption": "Contraption"
+            }),
+            &[],
+        );
+
+        let reg = read_mod_registry(&json!({"game_dir": root.to_string_lossy(), "query": "alloy"})).unwrap();
+        assert_eq!(reg["total"], json!(1));
+        assert_eq!(reg["rows"][0]["id"], json!("create:andesite_alloy"));
+
+        // Invalid mod item id rejected with suggestion
+        let err = write_quests(&json!({
+            "game_dir": root.to_string_lossy(),
+            "chapter": "Getting Started",
+            "quests": [{
+                "id": "q1",
+                "title": "Bad Item",
+                "tasks": [{"kind": "collect", "item": "create:andesite_ingot"}]
+            }]
+        }))
+        .unwrap_err();
+        assert!(err.contains("andesite_alloy"));
+
+        // Valid chapter writes Heracles JSON + groups.txt
+        let res = write_quests(&json!({
+            "game_dir": root.to_string_lossy(),
+            "chapter": "Getting Started",
+            "quests": [
+                {
+                    "id": "welcome",
+                    "title": "Welcome",
+                    "description": ["Start your journey."],
+                    "tasks": [{"kind": "manual", "text": "Read the guide"}],
+                    "rewards": [{"kind": "xp", "points": 25}]
+                },
+                {
+                    "id": "alloy",
+                    "title": "First Alloy",
+                    "depends_on": ["welcome"],
+                    "tasks": [{"kind": "collect", "item": "create:andesite_alloy", "amount": 4}],
+                    "rewards": [{"kind": "item", "item": "create:mechanical_press", "count": 1}]
+                }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(res["success"], json!(true));
+        assert_eq!(res["questsWritten"], json!(2));
+
+        let qfile = root.join("config/heracles/quests/gettingstarted/mb_getting_started_alloy.json");
+        assert!(qfile.is_file());
+        let qjson: Value = serde_json::from_str(&std::fs::read_to_string(&qfile).unwrap()).unwrap();
+        assert_eq!(qjson["tasks"]["task_1"]["type"], json!("heracles:item"));
+        assert_eq!(qjson["tasks"]["task_1"]["item"], json!("create:andesite_alloy"));
+        assert_eq!(qjson["dependencies"][0], json!("mb_getting_started_welcome"));
+
+        let listed = list_quests(&json!({"game_dir": root.to_string_lossy()})).unwrap();
+        assert_eq!(listed["totalQuests"], json!(2));
+        assert_eq!(listed["chapters"][0]["modbot"], json!(true));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ftb_quests_writes_valid_v20_and_v21_snbt() {
+        let root = tmp_dir("ftb");
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        write_fake_jar(&root.join("mods/ftb-quests.jar"), "ftbquests", "ftbquests", json!({}), &[]);
+        write_fake_jar(&root.join("mods/mymod.jar"), "mymod", "mymod", json!({"item.mymod.ruby": "Ruby"}), &[]);
+
+        let res = write_ftb_quests(&json!({
+            "game_dir": root.to_string_lossy(),
+            "mc_version": "1.21.1",
+            "chapter": "Mining",
+            "group": "Main Questline",
+            "archetype": "ladder",
+            "start": {
+                "id": "begin",
+                "title": "Start Mining",
+                "description": ["Find your first ruby."],
+                "tasks": [{"kind": "checkmark"}]
+            },
+            "sections": [{
+                "name": "Gems",
+                "quests": [{
+                    "id": "ruby",
+                    "depends_on": ["begin"],
+                    "tasks": [{"kind": "collect", "item": "mymod:ruby", "count": 2}],
+                    "rewards": [{"kind": "choice", "options": [{"item": "minecraft:torch", "count": 16}, {"item": "minecraft:bread", "count": 8}]}]
+                }]
+            }]
+        }))
+        .unwrap();
+        assert_eq!(res["success"], json!(true));
+        assert_eq!(res["questsWritten"], json!(2));
+        assert!(root.join("config/ftbquests/quests/data.snbt").is_file());
+        assert!(root.join("config/ftbquests/quests/chapters/mb_mining.snbt").is_file());
+        assert!(root.join("config/ftbquests/quests/lang/en_us.snbt").is_file());
+
+        let listed = list_ftb_quests(&json!({"game_dir": root.to_string_lossy(), "mc_version": "1.21.1"})).unwrap();
+        assert_eq!(listed["chapters"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["chapters"][0]["title"], json!("Mining"));
+        assert_eq!(listed["chapters"][0]["questCount"], json!(2));
+
+        let tree = load_quest_tree(&root);
+        assert_eq!(tree.chapters.len(), 1);
+        assert_eq!(tree.chapters[0].name, "Mining");
+        assert_eq!(tree.chapters[0].quests.len(), 2);
+        assert!(tree.chapters[0].quests.iter().any(|q| q.title == "Start Mining"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

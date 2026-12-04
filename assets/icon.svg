@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="g2-body" x1="32" y1="15" x2="32" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2B3933"/>
+      <stop offset="100%" stop-color="#19231F"/>
+    </linearGradient>
+    <linearGradient id="g2-cap" x1="32" y1="14" x2="32" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6EE7B7"/>
+      <stop offset="45%" stop-color="#4ADE80"/>
+      <stop offset="100%" stop-color="#16A34A"/>
+    </linearGradient>
+    <linearGradient id="g2-eye" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#BBF7D0"/>
+      <stop offset="100%" stop-color="#22C55E"/>
+    </linearGradient>
+    <clipPath id="g2-clip">
+      <rect x="7" y="14" width="50" height="44" rx="11"/>
+    </clipPath>
+  </defs>
+
+  <g transform="translate(0, 1.25)">
+    <!-- Antena/gema geométrica minimalista no topo -->
+    <rect x="30" y="9" width="4" height="6" rx="2" fill="#22C55E"/>
+    <path d="M32 3.5 L36.2 7.7 L32 11.9 L27.8 7.7 Z" fill="#86EFAC"/>
+
+    <!-- Corpo principal (bloco arredondado com contorno sutil visível no tema escuro) -->
+    <rect x="7" y="14" width="50" height="44" rx="11" fill="url(#g2-body)"/>
+
+    <!-- Topo estilo grama em degraus geométricos limpos (recortado dentro do corpo) -->
+    <g clip-path="url(#g2-clip)">
+      <path d="M7 14 H57 V25 H49 V28 H40 V24 H24 V28 H15 V25 H7 Z" fill="url(#g2-cap)"/>
+      <rect x="7" y="14" width="50" height="2.2" fill="#BBF7D0" fill-opacity="0.45"/>
+    </g>
+
+    <!-- Borda externa nítida para não fundir com fundo escuro -->
+    <rect x="7.75" y="14.75" width="48.5" height="42.5" rx="10.25" stroke="#466957" stroke-width="1.5"/>
+
+    <!-- Visor frontal -->
+    <rect x="13" y="32" width="38" height="19" rx="6.5" fill="#0C120F" stroke="#2D4338" stroke-width="1.2"/>
+
+    <!-- Olhos do bot (proporção generosa para leitura perfeita em 16px-32px) -->
+    <rect x="19.5" y="36.2" width="8" height="10.6" rx="3.5" fill="url(#g2-eye)"/>
+    <rect x="36.5" y="36.2" width="8" height="10.6" rx="3.5" fill="url(#g2-eye)"/>
+    <!-- Pontos de brilho -->
+    <rect x="21.5" y="37.8" width="2.6" height="2.6" rx="1.3" fill="#FFFFFF" fill-opacity="0.85"/>
+    <rect x="38.5" y="37.8" width="2.6" height="2.6" rx="1.3" fill="#FFFFFF" fill-opacity="0.85"/>
+  </g>
+</svg>

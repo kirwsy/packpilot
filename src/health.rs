@@ -1,0 +1,440 @@
+//! Modpack health & FPS checker: inspects installed `.jar` metadata (including nested jars),
+//! detects duplicate mods, missing required dependencies, incompatible/conflicting mods,
+//! wrong-loader jars, missing shader loader, and suggests FPS optimization mods.
+
+use crate::minecraft;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::Read;
+use std::path::Path;
+
+#[derive(Clone, Debug)]
+pub struct HealthReport {
+    pub score: u8,
+    pub mod_count: usize,
+    pub disabled_count: usize,
+    pub loader: String,
+    pub issues: Vec<String>,
+    pub warnings: Vec<String>,
+    pub fps_suggestions: Vec<(String, String)>, // (mod name, short Portuguese reason)
+    pub summary: String,
+}
+
+impl HealthReport {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "score": self.score,
+            "modCount": self.mod_count,
+            "disabledCount": self.disabled_count,
+            "loader": self.loader,
+            "issues": self.issues,
+            "warnings": self.warnings,
+            "fpsSuggestions": self.fps_suggestions.iter().map(|(m, r)| json!({"mod": m, "reason": r})).collect::<Vec<_>>(),
+            "summary": self.summary,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct JarMeta {
+    pub file: String,
+    pub mod_ids: Vec<String>,
+    pub provides: Vec<String>,
+    pub nested_ids: Vec<String>,
+    pub depends: Vec<String>,
+    pub breaks: Vec<String>,
+    pub has_fabric: bool,
+    pub has_forge: bool,
+    pub has_neoforge: bool,
+    pub client_only: bool,
+}
+
+const BUILTIN_IDS: &[&str] = &[
+    "minecraft", "java", "fabricloader", "fabric", "fabric-loader", "forge", "neoforge",
+    "fml", "fmlcore", "quilt_loader", "mixinextras", "lowcodelanguage", "javafml",
+];
+
+fn parse_fabric_json(text: &str, meta: &mut JarMeta) {
+    let Ok(v) = serde_json::from_str::<Value>(text) else { return };
+    meta.has_fabric = true;
+    if let Some(id) = v["id"].as_str().filter(|s| !s.is_empty()) {
+        meta.mod_ids.push(id.to_lowercase());
+    }
+    if let Some(arr) = v["provides"].as_array() {
+        for p in arr {
+            if let Some(id) = p.as_str().filter(|s| !s.is_empty()) {
+                meta.provides.push(id.to_lowercase());
+            }
+        }
+    }
+    if v["environment"].as_str() == Some("client") {
+        meta.client_only = true;
+    }
+    if let Some(deps) = v["depends"].as_object() {
+        for (k, _) in deps {
+            meta.depends.push(k.to_lowercase());
+        }
+    }
+    if let Some(brk) = v["breaks"].as_object() {
+        for (k, _) in brk {
+            meta.breaks.push(k.to_lowercase());
+        }
+    }
+    if let Some(conf) = v["conflicts"].as_object() {
+        for (k, _) in conf {
+            meta.breaks.push(k.to_lowercase());
+        }
+    }
+}
+
+fn parse_forge_toml(text: &str, is_neoforge: bool, meta: &mut JarMeta) {
+    if is_neoforge {
+        meta.has_neoforge = true;
+    } else {
+        meta.has_forge = true;
+    }
+    let mut section = "";
+    let mut kv: HashMap<String, String> = HashMap::new();
+    let flush = |sec: &str, kv: &mut HashMap<String, String>, meta: &mut JarMeta| {
+        if sec == "mods" {
+            if let Some(id) = kv.get("modId").filter(|s| !s.is_empty() && !s.contains("${")) {
+                let id = id.to_lowercase();
+                if !meta.mod_ids.contains(&id) {
+                    meta.mod_ids.push(id);
+                }
+            }
+        } else if sec == "dep" {
+            if let Some(id) = kv.get("modId").filter(|s| !s.is_empty() && !s.contains("${")) {
+                let id = id.to_lowercase();
+                let dtype = kv.get("type").map(|s| s.to_lowercase()).unwrap_or_default();
+                let mandatory = kv.get("mandatory").map(|s| s == "true").unwrap_or(false) || dtype == "required";
+                if dtype == "incompatible" {
+                    meta.breaks.push(id);
+                } else if mandatory {
+                    meta.depends.push(id);
+                }
+            }
+        }
+        kv.clear();
+    };
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("clientSideOnly") && line.contains("true") {
+            meta.client_only = true;
+        }
+        if line.starts_with("[[") {
+            flush(section, &mut kv, meta);
+            section = if line.starts_with("[[mods]]") {
+                "mods"
+            } else if line.starts_with("[[dependencies") {
+                "dep"
+            } else {
+                ""
+            };
+            continue;
+        }
+        if line.starts_with('[') {
+            flush(section, &mut kv, meta);
+            section = "";
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let val = v.trim().trim_matches('"').trim_matches('\'').trim().to_string();
+            kv.insert(k.trim().to_string(), val);
+        }
+    }
+    flush(section, &mut kv, meta);
+}
+
+pub fn read_jar_meta(path: &Path) -> Option<JarMeta> {
+    let file = path.file_name()?.to_string_lossy().to_string();
+    let f = std::fs::File::open(path).ok()?;
+    let mut za = zip::ZipArchive::new(f).ok()?;
+    let mut meta = JarMeta { file, ..Default::default() };
+
+    if let Ok(entry) = za.by_name("fabric.mod.json") {
+        let mut s = String::new();
+        if entry.take(512 * 1024).read_to_string(&mut s).is_ok() {
+            parse_fabric_json(&s, &mut meta);
+        }
+    }
+    if let Ok(entry) = za.by_name("META-INF/neoforge.mods.toml") {
+        let mut s = String::new();
+        if entry.take(512 * 1024).read_to_string(&mut s).is_ok() {
+            parse_forge_toml(&s, true, &mut meta);
+        }
+    }
+    if let Ok(entry) = za.by_name("META-INF/mods.toml") {
+        let mut s = String::new();
+        if entry.take(512 * 1024).read_to_string(&mut s).is_ok() {
+            parse_forge_toml(&s, false, &mut meta);
+        }
+    }
+
+    // Collect nested jar mod IDs so jar-in-jar dependencies aren't flagged as missing
+    let mut nested_indices = vec![];
+    for i in 0..za.len() {
+        let Ok(e) = za.by_index(i) else { continue };
+        let name = e.name().replace('\\', "/");
+        if (name.starts_with("META-INF/jars/") || name.starts_with("META-INF/jarjar/")) && name.to_lowercase().ends_with(".jar") {
+            nested_indices.push(i);
+        }
+    }
+    for idx in nested_indices {
+        let Ok(mut e) = za.by_index(idx) else { continue };
+        if e.size() > 32 * 1024 * 1024 {
+            continue;
+        }
+        let mut buf = vec![];
+        if e.read_to_end(&mut buf).is_ok() {
+            if let Ok(mut nza) = zip::ZipArchive::new(std::io::Cursor::new(buf)) {
+                let mut sub = JarMeta::default();
+                if let Ok(f) = nza.by_name("fabric.mod.json") {
+                    let mut s = String::new();
+                    if f.take(256 * 1024).read_to_string(&mut s).is_ok() {
+                        parse_fabric_json(&s, &mut sub);
+                    }
+                }
+                for tp in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
+                    if let Ok(f) = nza.by_name(tp) {
+                        let mut s = String::new();
+                        if f.take(256 * 1024).read_to_string(&mut s).is_ok() {
+                            parse_forge_toml(&s, tp.contains("neoforge"), &mut sub);
+                        }
+                    }
+                }
+                meta.nested_ids.extend(sub.mod_ids);
+                meta.nested_ids.extend(sub.provides);
+            }
+        }
+    }
+    Some(meta)
+}
+
+/// Inspect a modpack folder and produce a plain-language health & FPS report.
+pub fn check_modpack_health(game_dir: &Path, loader_hint: Option<&str>) -> HealthReport {
+    let mods_dir = game_dir.join("mods");
+    let mut jars: Vec<JarMeta> = vec![];
+    let mut disabled_count = 0usize;
+    if let Ok(rd) = std::fs::read_dir(&mods_dir) {
+        let mut paths: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+        paths.sort();
+        for p in paths {
+            let low = p.file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if low.ends_with(".jar") {
+                if let Some(m) = read_jar_meta(&p) {
+                    jars.push(m);
+                }
+            } else if low.ends_with(".jar.disabled") {
+                disabled_count += 1;
+            }
+        }
+    }
+
+    let fabric_n = jars.iter().filter(|j| j.has_fabric).count();
+    let neo_n = jars.iter().filter(|j| j.has_neoforge).count();
+    let forge_n = jars.iter().filter(|j| j.has_forge && !j.has_neoforge).count();
+    let loader = loader_hint
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if fabric_n >= neo_n && fabric_n >= forge_n && fabric_n > 0 {
+                "fabric".into()
+            } else if neo_n >= forge_n && neo_n > 0 {
+                "neoforge".into()
+            } else if forge_n > 0 {
+                "forge".into()
+            } else {
+                String::new()
+            }
+        });
+
+    let mut all_present: HashSet<String> = HashSet::new();
+    let mut id_to_files: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for j in &jars {
+        for id in &j.mod_ids {
+            all_present.insert(id.clone());
+            id_to_files.entry(id.clone()).or_default().push(j.file.clone());
+        }
+        for id in &j.provides {
+            all_present.insert(id.clone());
+        }
+        for id in &j.nested_ids {
+            all_present.insert(id.clone());
+        }
+    }
+    // Fabric API provides both `fabric-api` and `fabric`
+    if all_present.contains("fabric-api") {
+        all_present.insert("fabric".into());
+    }
+    if all_present.contains("fabric") {
+        all_present.insert("fabric-api".into());
+    }
+
+    let mut issues: Vec<String> = vec![];
+    let mut warnings: Vec<String> = vec![];
+
+    // 1. Duplicate mod IDs
+    for (id, files) in &id_to_files {
+        if files.len() > 1 && !BUILTIN_IDS.contains(&id.as_str()) {
+            issues.push(format!("Mod duplicado \"{id}\": aparece em {} arquivos ({}). Remova a cópia mais antiga.", files.len(), files.join(", ")));
+        }
+    }
+
+    // 2. Wrong-loader jars
+    for j in &jars {
+        if loader == "fabric" && !j.has_fabric && (j.has_forge || j.has_neoforge) {
+            issues.push(format!("\"{}\" é de Forge/NeoForge, mas este perfil usa Fabric.", j.file));
+        } else if (loader == "forge" || loader == "neoforge") && j.has_fabric && !j.has_forge && !j.has_neoforge {
+            issues.push(format!("\"{}\" é de Fabric, mas este perfil usa {}.", j.file, if loader == "neoforge" { "NeoForge" } else { "Forge" }));
+        }
+    }
+
+    // 3. Missing required dependencies
+    let mut missing_reported: BTreeSet<(String, String)> = BTreeSet::new();
+    for j in &jars {
+        let owner = j.mod_ids.first().cloned().unwrap_or_else(|| j.file.clone());
+        for dep in &j.depends {
+            if BUILTIN_IDS.contains(&dep.as_str()) || dep.starts_with("fabric-") && all_present.contains("fabric-api") {
+                continue;
+            }
+            if !all_present.contains(dep) && missing_reported.insert((owner.clone(), dep.clone())) {
+                issues.push(format!("Biblioteca faltando: \"{owner}\" precisa de \"{dep}\", que não está instalado."));
+            }
+        }
+    }
+
+    // 4. Declared incompatibilities + well-known conflict pairs
+    let mut conflict_seen: BTreeSet<(String, String)> = BTreeSet::new();
+    for j in &jars {
+        let owner = j.mod_ids.first().cloned().unwrap_or_else(|| j.file.clone());
+        for brk in &j.breaks {
+            if brk != &owner && all_present.contains(brk) && !BUILTIN_IDS.contains(&brk.as_str()) {
+                let pair = if owner < *brk { (owner.clone(), brk.clone()) } else { (brk.clone(), owner.clone()) };
+                if conflict_seen.insert(pair) {
+                    issues.push(format!("Conflito declarado: \"{owner}\" é incompatível com \"{brk}\"."));
+                }
+            }
+        }
+    }
+    let known_conflicts: &[(&str, &str, &str)] = &[
+        ("optifine", "sodium", "OptiFine e Sodium não funcionam juntos — remova o OptiFine."),
+        ("optifine", "iris", "OptiFine e Iris conflitam — use Iris + Sodium."),
+        ("optifine", "embeddium", "OptiFine e Embeddium conflitam — remova o OptiFine."),
+        ("sodium", "embeddium", "Sodium e Embeddium fazem a mesma coisa e travam se ficarem juntos."),
+        ("rubidium", "embeddium", "Rubidium e Embeddium são incompatíveis — mantenha só o Embeddium."),
+        ("lithium", "canary", "Lithium e Canary fazem a mesma otimização e conflitam."),
+        ("lithium", "radium", "Lithium e Radium fazem a mesma otimização e conflitam."),
+    ];
+    for (a, b, msg) in known_conflicts {
+        if all_present.contains(*a) && all_present.contains(*b) {
+            issues.push((*msg).to_string());
+        }
+    }
+
+    // 5. Shaders installed without Iris / Oculus
+    let (_, shader_files) = minecraft::list_files(&game_dir.join("shaderpacks").to_string_lossy(), ".zip");
+    if !shader_files.is_empty() && !all_present.contains("iris") && !all_present.contains("oculus") {
+        warnings.push(format!(
+            "Você tem {} shader(s) instalados, mas falta o mod Iris (ou Oculus no Forge) para ativá-los.",
+            shader_files.len()
+        ));
+    }
+
+    // 6. FPS optimization suggestions
+    let mut fps_suggestions: Vec<(String, String)> = vec![];
+    if !jars.is_empty() || !loader.is_empty() {
+        let has_renderer = all_present.contains("sodium") || all_present.contains("embeddium") || all_present.contains("rubidium");
+        if !has_renderer {
+            if loader == "forge" {
+                fps_suggestions.push(("Embeddium".into(), "Aumenta muito o FPS no Forge (equivalente ao Sodium).".into()));
+            } else {
+                fps_suggestions.push(("Sodium".into(), "Maior ganho de FPS no Minecraft moderno.".into()));
+            }
+        }
+        if !all_present.contains("ferritecore") {
+            fps_suggestions.push(("FerriteCore".into(), "Reduz bastante o uso de memória RAM em modpacks.".into()));
+        }
+        if !all_present.contains("entityculling") {
+            fps_suggestions.push(("Entity Culling".into(), "Para de desenhar monstros e baús escondidos atrás de paredes.".into()));
+        }
+        if loader != "forge" && !all_present.contains("lithium") && !all_present.contains("radium") {
+            fps_suggestions.push(("Lithium".into(), "Deixa a física, mobs e ticks do mundo mais rápidos sem mudar o jogo.".into()));
+        }
+        if loader == "forge" && !all_present.contains("modernfix") {
+            fps_suggestions.push(("ModernFix".into(), "Acelera o carregamento e reduz o uso de RAM no Forge.".into()));
+        }
+        if !all_present.contains("immediatelyfast") {
+            fps_suggestions.push(("ImmediatelyFast".into(), "Acelera textos, partículas, baús e interface.".into()));
+        }
+    }
+
+    // Hardware RAM advisory
+    let specs = minecraft::system_specs();
+    let ram_mb = specs["ramMb"].as_u64().unwrap_or(0);
+    if ram_mb > 0 && ram_mb <= 8500 && jars.len() > 60 {
+        warnings.push(format!(
+            "Seu PC tem cerca de {} GB de RAM e este pack tem {} mods — usar FerriteCore e manter a distância de renderização entre 8 e 12 chunks ajuda muito.",
+            (ram_mb + 512) / 1024,
+            jars.len()
+        ));
+    }
+
+    let penalty = (issues.len() * 25 + warnings.len() * 10 + fps_suggestions.len() * 4).min(95);
+    let score = (100 - penalty) as u8;
+    let summary = if issues.is_empty() && warnings.is_empty() && fps_suggestions.is_empty() {
+        format!("Tudo ótimo! {} mod(s) analisados, nenhum conflito e otimização de FPS em dia.", jars.len())
+    } else if issues.is_empty() {
+        format!("Sem conflitos graves em {} mod(s), mas há {} dica(s) de FPS/atenção.", jars.len(), warnings.len() + fps_suggestions.len())
+    } else {
+        format!("Encontrados {} problema(s) em {} mod(s) que podem causar crash.", issues.len(), jars.len())
+    };
+
+    HealthReport {
+        score,
+        mod_count: jars.len(),
+        disabled_count,
+        loader,
+        issues,
+        warnings,
+        fps_suggestions,
+        summary,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn make_fabric_jar(path: &Path, json_val: Value) {
+        let f = std::fs::File::create(path).unwrap();
+        let mut zw = zip::ZipWriter::new(f);
+        zw.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
+        zw.write_all(json_val.to_string().as_bytes()).unwrap();
+        zw.finish().unwrap();
+    }
+
+    #[test]
+    fn detects_duplicates_missing_deps_conflicts_and_fps_tips() {
+        let root = std::env::temp_dir().join(format!("mbl-health-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+
+        make_fabric_jar(&root.join("mods/alpha-1.jar"), json!({"id": "alpha", "depends": {"missing_lib": ">=1.0"}, "breaks": {"beta": "*"}}));
+        make_fabric_jar(&root.join("mods/alpha-2.jar"), json!({"id": "alpha"}));
+        make_fabric_jar(&root.join("mods/beta.jar"), json!({"id": "beta"}));
+
+        let rep = check_modpack_health(&root, Some("fabric"));
+        assert_eq!(rep.mod_count, 3);
+        assert!(rep.issues.iter().any(|s| s.contains("duplicado") && s.contains("alpha")));
+        assert!(rep.issues.iter().any(|s| s.contains("missing_lib")));
+        assert!(rep.issues.iter().any(|s| s.contains("Conflito")));
+        assert!(rep.fps_suggestions.iter().any(|(m, _)| m == "Sodium"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

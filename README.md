@@ -1,27 +1,110 @@
-# Packpilot
+<p align="center">
+  <img src="assets/icon-128.png" width="84" height="84" alt="Packpilot" />
+</p>
 
-Desktop app em Rust (`eframe`/`egui` + `wgpu`) para gerenciar mods, modpacks, shaders, pacotes de textura, missões e servidores de Minecraft usando **sua própria IA** (via CLI — Gemini/Antigravity, Claude, ChatGPT/Codex, OpenCode — ou chave de API / modelos locais).
+<h1 align="center">Packpilot</h1>
 
-## Principais recursos
+<p align="center">
+  <strong>Gerencie mods, modpacks, shaders, texturas, missões e servidores de Minecraft usando a sua própria IA.</strong><br />
+  Sem mensalidade de IA embutida, sem caçar arquivos manualmente e sem adivinhar versões.
+</p>
 
-- **Chat com sua própria IA**: peça mods, modpacks, shaders, texturas, ajustes de configuração ou diagnóstico de crashes sem depender de planos pagos embutidos.
-- **Instalação automática de loaders**: instala e configura **Fabric**, **Forge** e **NeoForge** automaticamente na pasta correta do perfil.
-- **Gerenciamento de mods (Instalados)**: detecta perfis do Launcher oficial, Prism Launcher, Modrinth App e CurseForge App; ativa/desativa mods sem apagar, atualiza com um clique pelo Modrinth, verifica saúde/dependências e cria backups automáticos.
-- **Missões (Quests)**: gera e visualiza árvores de missões para **Odyssey Quests (Heracles)** e **FTB Quests (SNBT)**.
-- **Portar, Exportar e Compartilhar**: porta modpacks para novas versões, exporta `.mrpack`, monta pacote de servidor e compartilha mundos singleplayer com segurança.
-- **Servidor dedicado e rede**: cria e gerencia servidores nativos ou via Docker, inclui diagnóstico completo de rede (UPnP com seleção correta de interface LAN + Plano B multi-interface, detecção de CGNAT, firewall do Windows, teste externo e integração com Playit/e4mc).
+<p align="center">
+  <a href="https://github.com/kirwsy/packpilot/releases/latest"><strong>Baixar última versão (Windows x64)</strong></a>
+  ·
+  <a href="#funcionalidades">Funcionalidades</a>
+  ·
+  <a href="#ias-suportadas">IAs suportadas</a>
+  ·
+  <a href="#como-usar">Como usar</a>
+  ·
+  <a href="#como-compilar">Compilar do código-fonte</a>
+</p>
 
-## Como compilar e executar
+---
+
+## Por que o Packpilot?
+
+O **Packpilot** é um aplicativo desktop nativo feito em Rust (`eframe`/`egui` + `wgpu`/DirectX 12) que transforma pedidos em linguagem natural em instalações prontas para jogar no Minecraft. Em vez de pagar por créditos de uma IA fechada ou ficar preso a modelos fracos, você conecta **a IA que já usa** — direto da sua conta via CLI, por chave de API ou rodando localmente.
+
+---
+
+## Funcionalidades
+
+### 1. Chat inteligente para montar e ajustar seu Minecraft
+Descreva o que você quer em português (ou inglês) e o Packpilot executa as etapas automaticamente:
+- **Mods, modpacks, shaders e pacotes de textura** buscados no **Modrinth**, escolhendo a versão compatível com o seu Minecraft e baixando dependências obrigatórias automaticamente.
+- **Instalação automática de loaders**: instala e cria perfis isolados de **Fabric**, **Forge** (1.13+) e **NeoForge** (1.20.2+) sem precisar baixar instaladores separados.
+- **Ajuste de configurações e shaders por conversa**: peça para mudar opções de mods, arquivos de config ou configurações de shader sem precisar editar texto na mão (com backup antes de alterar).
+- **Diagnóstico de crashes**: anexe ou arraste logs de crash (`latest.log`, `crash-reports`) direto para a janela do chat para a IA analisar o problema e propor ou aplicar a correção.
+- **Modos dedicados**: alterne entre *Auto*, *Mods*, *Modpack*, *Pack personalizado*, *Shaders*, *Pacotes de textura*, *Configurações* e *Corrigir crash*.
+
+### 2. Aba **Instalados** — gerenciamento com um clique
+Detecta automaticamente suas instalações do **Launcher oficial do Minecraft**, **Prism Launcher**, **Modrinth App** e **CurseForge App** (ou qualquer pasta escolhida manualmente):
+- **Ativar / desativar mods sem apagar** (alternando `.jar` ↔ `.jar.disabled`) e remover arquivos com confirmação.
+- **Atualização em lote com 1 clique** via Modrinth, verificando versões compatíveis com o seu loader e pulando downgrades.
+- **Saúde do modpack e FPS**: verifica duplicatas, dependências faltando, conflitos conhecidos e sugere melhorias de desempenho.
+- **Pontos de restauração (backups)**: salva snapshots de mods e configs (até 8 por perfil, com backup automático antes de atualizar) para voltar atrás quando quiser.
+
+### 3. Aba **Missões** — criação e visualizador de Questlines
+Crie progressões completas para o seu modpack apenas descrevendo o tema ou o ritmo que você quer:
+- **Odyssey Quests (Heracles)** — suporte completo com instalação automática em packs 1.20.1.
+- **FTB Quests (SNBT)** — gera capítulos e missões para 1.20.x e 1.21.x validando os itens e entidades reais dos mods instalados no seu pack.
+- **Visualizador gráfico interativo**: navegue pela árvore de missões, capítulos e dependências visualmente dentro do próprio app.
+
+### 4. Aba **Portar** — portar, exportar e compartilhar
+- **Portar modpack para outra versão**: identifica os mods instalados por hash no Modrinth, mostra o que tem versão nova e o que ficou de fora, e monta o perfil portado preservando mundos e configs.
+- **Exportar `.mrpack`**: empacota seu perfil no formato oficial do Modrinth com manifest, overrides, configs e missões.
+- **Montar pacote de servidor**: separa automaticamente mods exclusivos de cliente (shaders, minimapa, HUD) para gerar uma pasta pronta de servidor.
+- **Compartilhar mundo singleplayer**: prepara um `.zip` seguro para enviar a amigos, separando o inventário/personagem do dono para `playerdata/<uuid>.dat`, ignorando arquivos de lock e incluindo um guia passo a passo (`COMO USAR - LEIA PRIMEIRO.txt`).
+
+### 5. Aba **Servidor** — hospede no seu PC ou jogue sem servidor
+- **Meus servidores**: crie servidores dedicados a partir de um modpack instalado, do Modrinth, de um `.mrpack` ou do zero — rodando **direto no computador** (baixa o Java certo automaticamente e impede o PC de dormir enquanto ligado) ou via **Docker**. Inclui console ao vivo, comandos rápidos, lista de jogadores, configurações de `server.properties`, auto-restart em caso de queda e início automático com o sistema.
+- **Jogar sem servidor (LAN pela internet)**: instala o mod gratuito **e4mc** com um clique para abrir seu mundo singleplayer para amigos sem mexer no roteador.
+- **Conexão e portas (diagnóstico completo de rede)**:
+  - **UPnP inteligente**: identifica a placa de rede local do gateway padrão (evitando que VPNs como Tailscale, ZeroTier ou WSL sequestrem a descoberta) + Plano B que varre todas as placas IPv4 ativas da rede local.
+  - **Detecção real de CGNAT**: consulta `GetStatusInfo` e `GetExternalIPAddress` no roteador e compara diretamente com o seu IP público.
+  - **Abertura de porta e regras manuais**: abre a porta via UPnP e reconhece conflitos (como erro SOAP `718`) como regra manual já existente, sem acusar falso erro de UPnP.
+  - **Firewall do Windows**: audita regras existentes (inclusive Docker e Java) para o perfil de rede atual e libera a porta em um clique.
+  - **Teste de fora da rede**: verifica se o servidor está ouvindo localmente e consulta serviços externos de status do Minecraft para confirmar se amigos conseguem entrar.
+  - **Playit integrado**: orienta e instala o túnel gratuito **Playit** quando a operadora usa CGNAT.
+  - **Log técnico completo**: registra placa usada, respostas SSDP, URL do `rootDesc` e códigos HTTP/SOAP na interface e em `logs/rede.log`.
+
+---
+
+## IAs suportadas
+
+Você escolhe o provedor e o modelo direto no seletor do chat ou em **Configurações**:
+
+| Modo | Provedores | Como funciona |
+| :--- | :--- | :--- |
+| **CLI (sua conta, sem chave de API)** | **Gemini / Antigravity (`agy`)**, **Claude (`claude`)**, **ChatGPT (`codex`)**, **OpenCode (`opencode`)** | Usa a autenticação da sua própria assinatura/conta local, com descoberta automática dos modelos disponíveis e seletor de nível de esforço (*effort*). |
+| **API / Modelos locais** | **OpenAI**, **Anthropic**, **OpenRouter**, **Gemini API**, **Ollama**, **LM Studio** ou qualquer endpoint compatível | Informe sua chave ou URL local e escolha o modelo que preferir. |
+
+---
+
+## Como usar
+
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.1.0-windows-x64.exe`** (ou o `.zip`).
+2. Abra o executável diretamente — não precisa instalar.
+3. Clique no seletor de IA no canto inferior direito do chat (ou em **Configurações**) para conectar sua IA preferida.
+4. Digite o que deseja instalar ou abra as abas **Instalados**, **Portar**, **Servidor** ou **Missões**.
+
+---
+
+## Como compilar
 
 Requisitos: [Rust](https://rustup.rs/) (edition 2021).
 
 ```bash
+# Compilar versão de produção
 cargo build --release
+
+# Executar em produção
 cargo run --release
-```
 
-Para rodar os testes automatizados:
-
-```bash
+# Rodar os testes automatizados
 cargo test
 ```
+
+> **Nota de renderização no Windows**: o Packpilot usa `wgpu` (DirectX 12 no Windows, Metal no macOS, Vulkan no Linux) com sincronização vertical para uma interface fluida e sem flicker, inclusive em monitores de alta taxa de atualização (144Hz–240Hz / G-Sync).

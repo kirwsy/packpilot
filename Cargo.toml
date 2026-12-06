@@ -1,6 +1,6 @@
 [package]
 name = "packpilot"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Minecraft mod installer chat that uses your own AI (your key or a local model)."
 
@@ -20,6 +20,8 @@ sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg"] }
 dirs = "5"
 flate2 = "1"
+# Native clipboard images & copied files (fast Win+Shift+S / PrintScreen / Explorer Ctrl+V).
+arboard = { version = "3", features = ["image-data"] }
 # Read-only look at the Modrinth App's own database (pack version and loader live there).
 rusqlite = { version = "0.32", features = ["bundled"] }
 # UPnP router search: send the multicast out of the home network card (not a VPN's).
@@ -28,8 +30,8 @@ socket2 = { version = "0.5", features = ["all"] }
 tar = "0.4"
 
 [target.'cfg(windows)'.dependencies]
-# Keep the PC awake while a server runs; read total memory for the RAM suggestion.
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_SystemInformation"] }
+# Keep the PC awake while a server runs; read total memory for the RAM suggestion; detect Ctrl+V even when egui-winit swallows non-text paste.
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = "0.30"
@@ -40,3 +42,18 @@ rfd = "0.15"
 
 [profile.release]
 opt-level = 2
+
+# Hashing and unzipping run hundreds of times in the mod safety check: keep them fast in
+# development builds too (these small crates rebuild in seconds).
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.sha1_smol]
+opt-level = 3
+[profile.dev.package.zip]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3

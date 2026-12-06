@@ -46,7 +46,7 @@ through it or swap in an unchecked app.asar.
 1. **CLI providers (no API key needed, OpenBots-style):** connects directly to the user's own installed CLI tools (`ChatGPT` via `codex` / `@openai/codex`, `Claude` via `claude` / `@anthropic-ai/claude-code`, `Gemini (Antigravity)` via `agy` / Antigravity CLI, and `OpenCode` via `opencode` / `opencode-ai`). Modbot Livre detects installed versions and logged-in accounts in parallel (`agy --version` + `agy usage` for Antigravity), opens the CLI's own browser login flow on click, updates via `agy update` or `npm install -g <pkg>@latest` in the **Runtime** card, and runs non-interactive turns (`codex exec --skip-git-repo-check --sandbox read-only -o <tmp> -`, `claude -p --output-format text --no-session-persistence --tools ""`, `agy --output-format text --disable-slash-commands --print <prompt>`, `opencode run --pure -f <tmp>`) with a fenced ```` ```modbot_tool ```` JSON protocol so all 40-iteration agent tools work identically (`cli.rs`).
 2. **API key / local AI tab:** OpenAI-compatible chat completions (OpenAI, DeepSeek, OpenRouter, Groq, Google Gemini, Mistral, xAI, Ollama, LM Studio, or any custom URL) or the Anthropic Messages API, with their own key and model name.
 
-No proxy, no credits, no paywall. Same loop limits (40 iterations, 16384 tokens for Anthropic; OpenAI-format leaves the limit to the server unless the person sets one).
+No proxy, no credits, no paywall. Unlimited agent iterations per message (original 40-step limit removed per user request; stoppable anytime via the UI Stop button); 16384 tokens for Anthropic; OpenAI-format leaves the limit to the server unless the person sets one.
 
 ## Tools the agent can call (names kept, behaviour re-implemented)
 
@@ -78,16 +78,73 @@ Defined at main.js:25617-26900, dispatched at main.js:29122.
 | create_server_pack | filters client-only mods (`environment=="client"`, `clientSideOnly=true`, Modrinth `server_side=="unsupported"`, known visual/HUD mod list), copies `config/` + quests + optional world (with `Data.Player` separated into `playerdata/<owner_uuid>.dat`), downloads Fabric server launcher jar or Forge/NeoForge installer, writes `server.properties`, `eula.txt`, `iniciar-servidor.bat`/`.sh`, and guide | server.rs `create_server_pack` |
 | Quest tree viewer ("Missões" tab) | loads Odyssey Quests (`config/heracles/quests/**/*.json` + `groups.txt`) and FTB Quests (`config/ftbquests/quests/chapters/*.snbt` + `lang/en_us.snbt`) into an interactive pan/zoom node graph with dependency arrows, side inspector, and one-click AI edit/translate prompts | quests.rs `load_quest_tree`, app.rs `quests_view` |
 | Quick AI switcher, icon rail & effort | OpenBots-style chat picker popup anchored cleanly below/above the composer AI button, left provider icon rail (`Claude`, `ChatGPT`, `OpenCode`, `Gemini / Antigravity`, optional `★` favorites/API, and `+` Settings), 100% live model catalogs queried directly from each CLI and persisted in `cli_models_cache.json` for instant reopen (`claude` `initialize` control_response, `~/.codex/models_cache.json` / `codex app-server` `model/list`, `agy models`, `opencode models`) grouped with `Modelos anteriores` and live search, and a bottom `Esforço` selector adapting per model's real supported effort levels (`--effort` for Claude & Antigravity, `-c model_reasoning_effort=...` for Codex, `--variant` for OpenCode) | cli.rs, storage.rs `load_cli_models_cache`, app.rs `draw_ai_picker_popup` |
-| Extra launcher auto-detection | Auto-detects instances from Official Launcher, Prism Launcher, Modrinth App (`ModrinthApp/profiles/*/profile.json`), and CurseForge App (`curseforge/minecraft/Instances/*/minecraftinstance.json`), deduplicated by `mods` path | minecraft.rs `detect_modrinth_app`, `detect_curseforge` |
+| Extra launcher auto-detection | Auto-detects instances from Official Launcher (incl. `.minecraft/modbot-profiles/*` fallback), Prism Launcher, Modrinth App (`ModrinthApp/profiles/*/profile.json` + `app.db`), and CurseForge App (both Overwolf/Standalone `MinecraftGameInstance.json` across custom drives and default `curseforge/minecraft/Instances/*/minecraftinstance.json`), deduplicated by `mods` path | minecraft.rs `detect_modrinth_app`, `detect_curseforge_from_registry`, `detect_curseforge` |
+| Safe modpack deletion & local archive import | Safe 2-step modpack deletion (`survey_delete_modpack` / `delete_modpack` tool + `Excluir modpack` modal on Instalados): calculates MB freed, lists any worlds in `saves/`, refuses to delete shared `.minecraft` or root launcher dirs, cleans launcher registries (`.bak` backup on `launcher_profiles.json` / `MinecraftGameInstance.json`, best-effort `app.db` cleanup on Modrinth), and deletes the isolated instance. 1-click `Importar modpack…` button + `import_mrpack` `mrpack_path` installs local `.mrpack` (directly into Prism or Official with recommended RAM) or forwards CurseForge `.zip` (`manifest.json`) to Prism (`--import`). | minecraft.rs `survey_delete_modpack`, `delete_modpack`, `prism_import_archive`, modrinth.rs `import_local_modpack_archive`, app.rs `delete_pack_dialog` |
 | Mod toggle, 1-click updater & snapshot backups | Toggle individual mods on/off without deleting (`.jar` ↔ `.jar.disabled`); 1-click Modrinth update check & apply via `POST /v2/version_files/update` (SHA-1 verified, automatic snapshot before updating); profile snapshot backups (`<game_dir>/.packpilot-backups/<id>.zip`, max 8 snapshots, saves `mods/` + `config/` + `options.txt`, never touches `saves/` worlds) with 1-click restore | minecraft.rs `toggle_mod_file`, updater.rs, backup.rs |
-| Chat file attachments & drag-and-drop | Drag-and-drop or click `+` in the composer to attach crash logs (`.txt`/`.log`), configs, or `.mrpack` files directly into chat | app.rs `attach_path`, `composer`, `send` |
+| Chat file attachments & drag-and-drop | Drag-and-drop, click `+`, or press `Ctrl+V` (clipboard screenshot paste via Windows Forms STA / macOS osascript) in the composer to attach error screenshots (`.png`/`.jpg`/`.jpeg`/`.webp`), crash logs (`.txt`/`.log`), configs, or `.mrpack` files directly into chat. Images are persisted in `attachments/`, previewed as thumbnails in the composer and user bubble (click-to-zoom lightbox), and sent multimodally to OpenAI (`image_url` data URI), Anthropic (`image` base64), Codex (`-i`), OpenCode (`-f`), Claude CLI (`stream-json` base64 `image` block), and Antigravity CLI (`<attached_image path="..."/>` read via built-in viewer). | storage.rs `persist_image_attachment`, `encode_image_for_ai`, ai.rs, cli.rs, app.rs `attach_path`, `grab_clipboard_image`, `composer`, `send` |
 | get_system_specs | OS, CPU model + cores, RAM MB, GPUs (Windows: `Get-CimInstance Win32_VideoController`, VRAM capped below 4 GB reading) | main.js:13739-13830 |
 
 Left out of the rebuild (they need Modbot's own servers or bundled tools):
 port_mod / port_status / install_port (paid port service), share_pack (modbot.gg
-links), CurseForge automated downloads (bundled Prism driver — FTB Quests files
-can still be written, viewed and listed whenever FTB Quests is in the profile's
-mods folder), screenshot vision compare, billing.
+links), screenshot vision compare, billing. CurseForge downloads are back in a
+different form (see below): through the official CurseForge API with the person's own
+free key, instead of Modbot's bundled Prism driver.
+
+| New tool (Packpilot) | Behaviour | Source |
+|---|---|---|
+| check_mods_security {modsDir} | Static safety check of every .jar (never runs them) + Modrinth SHA-1 match | security.rs |
+| show_mod_map {modsDir} | Who-needs-who graph: mods, libraries, missing deps, any-version conflicts | modmap.rs |
+| search_curseforge {query, mcVersion, loader, projectType, limit} | CurseForge API v1 `/v1/mods/search` (gameId 432; classId 6 mods, 4471 modpacks, 12 resource packs, 6552 shaders), each hit with listing safety warnings | curseforge.rs |
+| install_curseforge_mod {modId, mcVersion, loader, destinationDir} | Newest release file for version+loader, SHA-1 checked, safety-scanned, required deps followed 2 levels; refuses listings with critical warnings | curseforge.rs `install_with_deps` |
+
+## Mod safety check (new in Packpilot)
+
+Answer to the 2023 Fractureiser incident and the CurseForge clone/leak wave. Nothing is
+executed; each .jar is opened as a zip and read.
+
+- Every entry up to 512 KB is read; nested jars (jar-in-jar) up to 16 MB are opened one
+  level deep. Jars are scanned in parallel (one worker per CPU thread, 1-12).
+- Critical (download blocked / red): known Fractureiser files and strings
+  (`dev/neko/nekoclient`, `Utility.class` loader pattern, its known C2 addresses);
+  Windows scripts inside a jar (.ps1 .vbs .scr .hta); browser/Discord/wallet secret paths
+  (Chrome "Login Data", Discord leveldb, Exodus wallet), autostart (`CurrentVersion\Run`,
+  Startup folder); one class that reads the launcher account file AND sends data out;
+  one class that runs cmd/PowerShell AND downloads from a URL.
+- Warning (yellow, still installable): Discord/Telegram webhooks (chat mods use them),
+  account files alone, cmd/PowerShell alone, .exe/.bat/.cmd inside, URLClassLoader with
+  a web address.
+- Combinations are only counted inside the same class file, so big mods with networking
+  in one place and process code in another are not flagged.
+- Modrinth match: SHA-1 sent to `POST /v2/version_files`; identical files are shown as
+  "Oficial". Each flagged file gets a VirusTotal link (`virustotal.com/gui/file/<sha256>`)
+  and a Remove button.
+- Every Modrinth and CurseForge download is scanned before it is kept; Critical files are
+  deleted at once.
+- CurseForge listing warnings (impostor check): same name/slug as a popular mod (Sodium,
+  JEI, Create, OptiFine, Iris, …) by a different author with fewer than 5000 downloads
+  is Critical (Install is disabled); fewer than 250 downloads is a Warning.
+- Real packs: Prominence II (447 mods) 0 critical / 1 legit warning, 396 identical to
+  Modrinth; Reclamation (166) 0 critical / 4 legit warnings. ~13 s on 450 mods.
+
+## Mod map (new in Packpilot)
+
+- Built from each jar's fabric.mod.json `depends` (Fabric/Quilt) or mods.toml
+  `[[dependencies]]` mandatory entries (Forge/NeoForge) — the pack's dominant loader picks
+  which list a multi-loader jar uses. `fabric-*` module ids count as Fabric API; ids a jar
+  carries inside itself are skipped; disabled jars draw no lines.
+- Conflicts: only `breaks`/`incompatible` for any version (`*`, empty, `[0,)`); ranged
+  breaks are not drawn (they are usually about old versions).
+- Library = known library id, or needed by 2+ mods while needing at most 1 itself (green);
+  missing = red with a ring on the mod that needs it. Layout: Fruchterman–Reingold,
+  220 iterations (120 above 300 nodes).
+- Labels shown for the selected mod and its neighbours, search matches, missing nodes,
+  mods used by 6+ others (2+ in maps of up to 150 nodes), or everything at zoom ≥ 1.15.
+
+## Update notice (new in Packpilot)
+
+- On start (not in screenshots) `GET api.github.com/repos/kirwsy/packpilot/releases/latest`;
+  semver compare against the running version; a green bar offers the Windows/Mac asset
+  and the release notes. ✖ remembers that release and hides it.
 
 ## Installed page extras (new in Packpilot)
 
@@ -181,3 +238,20 @@ runs servers on the person's own Windows PC or Mac, like a small control panel.
 Verified on this PC: a blank Fabric 1.21.1 server was created, came online in 10.4 s,
 answered `list`, saved and stopped cleanly; e4mc 6.2.3 + Fabric API installed for 1.21.1;
 the connection check found the router (UPnP off, so the manual guide is shown).
+
+## Modpack photos & contents inspection (new in Packpilot)
+
+| What | How | Where |
+|---|---|---|
+| Modrinth gallery & body photos | `GET /v2/project/{slug}` returns `gallery` (`url` `_350.webp`, `raw_url`, `title`, `description`, `featured`, `ordering`) plus `icon_url`. If `gallery` is empty, falls back to `![alt](url)` / `<img src="url">` image links in `body` (skipping badge hosts like `shields.io`). | modrinth.rs `extract_gallery_photos`, `details_with_preview` |
+| Modpack contents inspection (`inspect_modpack`) | Resolves Modrinth modpacks, attached `.mrpack` files, local installed profiles (`game_dir`), or CurseForge modpacks (`curseforge_id`). For `.mrpack`, reads `modrinth.index.json` + `overrides/` / `client-overrides/`, extracts Modrinth project IDs from CDN download URLs (`cdn.modrinth.com/data/<id>/...`), and calls bulk `GET /v2/projects?ids=[...]` (chunks of 100) to classify main mods, libraries, shaders, resource packs, quests (`ftbquests`, `heracles`, `betterquesting`), KubeJS scripts, datapacks, and worlds. For local folders, uses jar metadata + `POST /v2/version_files` + `profile.json` linked project lookup. | modrinth.rs `inspect_modpack`, `inspect_mrpack_file`, `inspect_local_modpack`, curseforge.rs `inspect_modpack`, tools.rs |
+| In-chat visual card & lightbox | `Item::ModpackCard(ModpackPreview)` renders the modpack header, horizontal photo strip (`224x126` cover thumbnails fetched asynchronously over HTTPS with `image` png/webp/jpeg), click-to-zoom lightbox (`raw_url` full image, `<` / `>` navigation, Esc/backdrop close), summary pills, and an expandable/filterable full contents list. Standalone markdown images `![alt](url)` in assistant replies also render as clickable thumbnails. | storage.rs `ModpackPreview`, app.rs `draw_modpack_card`, `draw_lightbox`, `markdown_with_images` |
+
+## Minecraft client RAM recommendation & persistence (new in Packpilot)
+
+| What | How | Where |
+|---|---|---|
+| Base modpack RAM | Mod count tiers: `0-25` → 4 GB, `26-80` → 6 GB, `81-160` → 8 GB, `161-260` → 10 GB, `261+` → 12 GB, taking `max` with any explicit RAM hint parsed from the modpack description (`parse_recommended_ram_hint`). | minecraft.rs `recommend_profile_ram`, `parse_recommended_ram_hint` |
+| Shader & HD texture bonus | Standard shaders (Complementary, BSL, Sildur's, etc.) add `+2 GB`; heavy/PBR/ray-traced shaders (SEUS PTGI, Bliss, Kappa, Continuum, Rethinking Voxels, Photon, etc.) add `+4 GB`; HD/PBR resource packs add `+1` to `+2 GB`. Clamped safely to the PC's physical RAM (`safe_client_ram_max_gb`, leaving ≥4 GB for the OS, max 16 GB). | minecraft.rs `classify_shader_name`, `recommend_profile_ram`, `safe_client_ram_max_gb` |
+| Launcher persistence | Saves directly to the profile's launcher config so the next launch opens with the new RAM: Official Launcher (`launcher_profiles.json` `javaArgs` `-Xmx<N>G` with `.bak` backup), Prism Launcher (`instance.cfg` `OverrideMemory=true` + `MaxMemAlloc`/`MinMemAlloc`), CurseForge App (`minecraftinstance.json` `isMemoryOverride=true` + `allocatedMemory`), Modrinth App (`profile.json` or `app.db` `settings.mc_memory_max`). Auto-applied on `import_mrpack`, available via `recommend_minecraft_ram` / `set_minecraft_ram` AI tools and 1-click bar in Instalados. | minecraft.rs `read_profile_ram_mb`, `set_profile_ram`, modrinth.rs `import_mrpack_with_preview`, tools.rs, app.rs |
+| Launching modpacks via chosen launcher | `detect_installed_launchers` finds Official Minecraft Launcher (Win32 exe or Microsoft Store `shell:AppsFolder\Microsoft.4297127D64EC6_*!Minecraft`), Prism Launcher (`prismlauncher.exe --launch <instance>` for direct launch), Modrinth App, and CurseForge (standalone or Overwolf `-launchapp`). When launching a modpack from another launcher in Prism, `provision_prism_instance` automatically creates/syncs the Prism instance (`mmc-pack.json`, `instance.cfg` with RAM, and incremental sync of `mods/`, `shaderpacks/`, `resourcepacks/`, `config/`, `defaultconfigs/`, `kubejs/`, `datapacks/`, `options.txt`, and `saves/` skipping `session.lock` and existing worlds) before calling `--launch`. When launching in Official Launcher, `ensure_official_profile_for_launch` registers the profile pointing to `gameDir` (installing Fabric/Forge/NeoForge metadata if missing), sets RAM, and bumps `lastUsed`. | minecraft.rs `detect_installed_launchers`, `provision_prism_instance`, `ensure_official_profile_for_launch`, `launch_profile_with_hints`, tools.rs, app.rs |

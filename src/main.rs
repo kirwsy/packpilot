@@ -3,19 +3,25 @@
 mod agent;
 mod ai;
 mod app;
+mod app_update;
 mod backup;
 mod cli;
 mod config;
+mod curseforge;
 mod export;
 mod health;
 mod hosting;
 mod http;
+mod libfix;
 mod minecraft;
+mod mod_icons;
+mod modmap;
 mod modrinth;
 mod nbt;
 mod net;
 mod port;
 mod quests;
+mod security;
 mod server;
 mod share;
 mod storage;
@@ -140,6 +146,7 @@ fn main() -> eframe::Result<()> {
             cfg: ai::AiConfig { format, base_url: env("MBL_BASE", c.base_url), api_key: env("MBL_KEY", c.api_key), model: env("MBL_MODEL", c.model), effort: c.effort, max_tokens: s.max_tokens, cli_id: s.provider.clone() },
             history: vec![],
             user_message: message,
+            images: vec![],
             mc_version: s.mc_version.clone(),
             loader: s.loader.clone(),
             mode: String::new(),
@@ -153,6 +160,7 @@ fn main() -> eframe::Result<()> {
                 agent::Event::Text(t) => println!("AI: {t}"),
                 agent::Event::ToolStart { label } => println!("[tool] {label}"),
                 agent::Event::ToolEnd { ok, detail } => println!("[tool {}] {detail}", if ok { "ok" } else { "FAIL" }),
+                agent::Event::ModpackPreview(p) => println!("[modpack] {} ({} fotos, {} mods)", p.title, p.photos.len(), p.mods_count),
                 agent::Event::Progress(p) => println!("… {p}"),
                 agent::Event::Done { history, note } => {
                     println!("DONE ({} messages) {}", history.len(), note.unwrap_or_default());
@@ -175,9 +183,9 @@ fn main() -> eframe::Result<()> {
                 let height = height.parse::<f32>().ok()?;
                 (width >= 760.0 && height >= 520.0 && width <= 3840.0 && height <= 2160.0).then_some([width, height])
             }))
-            .unwrap_or([1180.0, 760.0])
+            .unwrap_or([979.0, 662.0])
     } else {
-        [1180.0, 760.0]
+        [979.0, 662.0]
     };
 
     let mut viewport = egui::ViewportBuilder::default()

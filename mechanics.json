@@ -1,82 +1,655 @@
 {
   "version": 1,
   "values": [
-    {"name": "max agent iterations per message", "group": "agent", "value": 40, "source": "main.js:30967 DEFAULT_MAX_ITERATIONS"},
-    {"name": "max tokens per AI call (Anthropic format)", "group": "agent", "value": 16384, "unit": "tokens", "source": "main.js:30980 DEFAULT_MAX_TOKENS"},
-    {"name": "malformed tool JSON retries", "group": "agent", "value": 2, "source": "main.js:30968 MAX_JSON_RECOVERIES"},
-    {"name": "original default model (paid proxy)", "group": "ai", "value": "deepseek-v4-flash", "source": "main.js:1156"},
-    {"name": "original direct Anthropic model", "group": "ai", "value": "claude-sonnet-4-6", "source": "main.js:1191"},
-    {"name": "AI provider", "group": "ai", "value": "chosen by the user (CLI: ChatGPT/codex, Claude/claude, Gemini-Antigravity/agy, OpenCode/opencode; or OpenAI-compatible / Anthropic API / local)", "source": "user request, cli.rs"},
-    {"name": "CLI providers supported", "group": "ai", "value": "codex (@openai/codex), claude (@anthropic-ai/claude-code), agy (Antigravity CLI), opencode (opencode-ai)", "source": "user request, cli.rs CLI_PROVIDERS"},
-    {"name": "CLI reasoning effort flags", "group": "ai", "value": "claude: --effort, codex: -c model_reasoning_effort, agy: --effort + variant model suffix, opencode: --variant", "source": "user request, cli.rs effort_options & chat_cli"},
-    {"name": "CLI live model discovery", "group": "ai", "value": "claude: stream-json initialize control_response; codex: ~/.codex/models_cache.json + app-server model/list; agy: agy models; opencode: opencode models (cached in cli_models_cache.json)", "source": "user request, cli.rs fetch_live_models_stream, storage.rs"},
-    {"name": "auto-detected launchers", "group": "loaders", "value": "Official Minecraft Launcher, Prism Launcher, Modrinth App, CurseForge App", "source": "user request, minecraft.rs detect_profiles"},
-    {"name": "mod toggle without delete", "group": "mods", "value": "rename .jar <-> .jar.disabled", "source": "user request, minecraft.rs toggle_mod_file"},
-    {"name": "Modrinth App pack version/loader source", "group": "loaders", "value": "app.db: instances.applied_content_set_id -> instance_content_sets (game_version, loader, loader_version), read-only", "source": "app.db schema read with db_sqlite_show (ev_64f268f0...)"},
-    {"name": "one-click update query", "group": "mods", "value": "POST /v2/version_files/update with the pack's loader and game version", "source": "user request, updater.rs check_updates; verified on a 461-mod pack"},
-    {"name": "update skips downgrades", "group": "mods", "value": true, "source": "updater.rs build_update_plan (older version number or publish date is skipped)"},
-    {"name": "profile snapshot backup retention", "group": "backup", "value": 8, "unit": "snapshots", "source": "user request, backup.rs MAX_SNAPSHOTS"},
-    {"name": "CLI tool-calling protocol", "group": "ai", "value": "fenced modbot_tool JSON blocks parsed into ToolCall", "source": "cli.rs parse_cli_reply"},
-    {"name": "Modrinth API", "group": "modrinth", "value": "https://api.modrinth.com/v2", "source": "main.js:25323"},
-    {"name": "search default limit", "group": "modrinth", "value": 10, "source": "main.js:25391"},
-    {"name": "search max limit", "group": "modrinth", "value": 100, "source": "main.js:25871"},
-    {"name": "versions returned", "group": "modrinth", "value": 8, "source": "main.js:13735"},
-    {"name": "loader required for mod search", "group": "modrinth", "value": true, "source": "main.js:25362"},
-    {"name": "Fabric meta API", "group": "fabric", "value": "https://meta.fabricmc.net/v2", "source": "main.js:10413"},
-    {"name": "managed profiles folder", "group": "fabric", "value": "modbot-profiles", "source": "main.js:1914"},
-    {"name": "Fabric launcher entry icon", "group": "fabric", "value": "Furnace", "source": "main.js:10533"},
-    {"name": "mrpack allowed hosts", "group": "modpacks", "value": "cdn.modrinth.com, github.com, raw.githubusercontent.com, gitlab.com", "source": "main.js:12040,12152"},
-    {"name": "mrpack override folders (in order)", "group": "modpacks", "value": "overrides, client-overrides", "source": "main.js:12242"},
-    {"name": "accent colour light", "group": "ui", "value": "#4d8c2a", "source": "index-DagUvW3i.css:63"},
-    {"name": "accent colour dark", "group": "ui", "value": "#6aaf3e", "source": "index-DagUvW3i.css:118"},
-    {"name": "composer placeholder", "group": "ui", "value": "Tell me what mods you want…", "source": "index-Czwp2Ke3.js:60816"},
-    {"name": "fallback MC versions", "group": "ui", "value": "1.21.4, 1.21.3, 1.21.1, 1.20.6, 1.20.4, 1.20.1, 1.19.4, 1.19.2, 1.18.2, 1.16.5", "source": "index-Czwp2Ke3.js:59058"},
-    {"name": "native program role", "group": "native", "value": "Electron/Chromium shell; MSVC CRT entry", "source": "function 0x142f88a70 -> 0x142f888fc"},
-    {"name": "package the native shell loads", "group": "native", "value": "app.asar", "source": "string 0x14b3958bb"},
-    {"name": "asar integrity validation (original)", "group": "native", "value": false, "source": "fuse wire at file offset 0xb6c55f0"},
-    {"name": "truncation recoveries", "group": "agent", "value": 3, "source": "main.js:30981 MAX_TRUNCATION_RECOVERIES"},
-    {"name": "tool result size sent back to the AI", "group": "agent", "value": 12000, "unit": "characters", "estimated": true},
-    {"name": "original port feature", "group": "port", "value": "single mod jars recompiled by Modbot's paid server", "source": "main.js:13231 portMod, main.js:13146 portsBaseUrl"},
-    {"name": "mod identification for porting", "group": "port", "value": "POST /v2/version_files (sha1)", "source": "Modrinth API v2, verified on a scratch pack"},
-    {"name": "newest build for the new version", "group": "port", "value": "POST /v2/version_files/update (loaders, game_versions)", "source": "Modrinth API v2, verified on a scratch pack"},
-    {"name": "hashes per lookup call", "group": "port", "value": 200, "estimated": true},
-    {"name": "files never copied from a world", "group": "port", "value": "session.lock", "source": "Minecraft keeps it locked while the world is open"},
-    {"name": "singleplayer character separation", "group": "share", "value": "move level.dat Data.Player to playerdata/<uuid>.dat and remove Data.Player", "source": "Minecraft Java Edition IntegratedPlayerList / NBT format"},
-    {"name": "files skipped when sharing a world", "group": "share", "value": "session.lock, level.dat_old", "source": "share.rs SKIP"},
-    {"name": "share guide filename", "group": "share", "value": "COMO USAR - LEIA PRIMEIRO.txt", "source": "share.rs share_world"},
-    {"name": "mode dropdown options", "group": "ui", "value": "Auto, Mods, Modpack, Custom pack, Shaders, Resource packs, Settings & configs, Fix a crash", "source": "index-Czwp2Ke3.js:60622-60655, main.js:30913"},
-    {"name": "config read/edit max file size", "group": "config", "value": 131072, "unit": "bytes", "source": "main.js:23811"},
-    {"name": "config max edits per call", "group": "config", "value": 10, "source": "main.js:23799 MAX_EDITS"},
-    {"name": "mod registry max rows", "group": "quests", "value": 300, "source": "main.js:17542"},
-    {"name": "Heracles max chapters", "group": "quests", "value": 12, "source": "main.js:17626 LIMITS.chapters"},
-    {"name": "Heracles max quests per call", "group": "quests", "value": 16, "source": "main.js:17628 LIMITS.questsPerCall"},
-    {"name": "Heracles layout spacing", "group": "quests", "value": "64x40", "source": "main.js:17601 layoutChapter"},
-    {"name": "FTB Quests max chapters", "group": "quests", "value": 40, "source": "main.js:21030 FTB_LIMITS.chaptersInBook"},
-    {"name": "FTB Quests max quests per call", "group": "quests", "value": 24, "source": "main.js:21035 FTB_LIMITS.questsPerCall"},
-    {"name": "auto-installed mod loaders", "group": "loaders", "value": "fabric, forge (1.13+), neoforge (1.20.2+)", "source": "main.js:29836-29838, minecraft.rs"},
-    {"name": "exported modpack format", "group": "export", "value": "Modrinth .mrpack formatVersion 1 (SHA-1 + SHA-512)", "source": "main.js:13868, export.rs"},
-    {"name": "server default RAM allocation", "group": "server", "value": 4, "unit": "GB", "estimated": true},
-    {"name": "server default port", "group": "server", "value": 25565, "source": "Minecraft dedicated server default"},
-    {"name": "hosted servers folder", "group": "hosting", "value": "Documents/Packpilot Servidores", "estimated": true},
-    {"name": "Java for a server", "group": "hosting", "value": "MC >= 1.20.5: 21; 1.17-1.20.4: 17; older: 8; 26.x: 25", "source": "Mojang Java requirements per release; 26.x estimated", "estimated": true},
-    {"name": "Java download", "group": "hosting", "value": "Eclipse Temurin JRE via api.adoptium.net/v3/binary/latest/{major}/ga/{os}/{arch}/jre/hotspot/normal/eclipse", "source": "Adoptium API v3"},
-    {"name": "server JVM flags", "group": "hosting", "value": "-Xms1G -Xmx{ram}G -XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200", "estimated": true},
-    {"name": "RAM recommendation by mod count", "group": "hosting", "value": "0: 3 GB, 1-50: 4, 51-150: 6, 151-250: 8, more: 10; leaves 3 GB for the system on a host-only computer, 10 GB when the person also plays on it", "estimated": true},
-    {"name": "server online signal", "group": "hosting", "value": "console line with 'Done (' and 'help'", "source": "vanilla/Fabric/Forge server log, verified on Fabric 1.21.1"},
-    {"name": "Fabric 1.21.1 test server start time", "group": "hosting", "value": 10.4, "unit": "seconds", "source": "measured on this PC (2 GB RAM, Java 21)"},
-    {"name": "automatic restart after a crash", "group": "hosting", "value": "only if it had been up >= 60 s, at most 5 times, 5 s pause", "estimated": true},
-    {"name": "stop grace before forced close", "group": "hosting", "value": 60, "unit": "seconds", "estimated": true},
-    {"name": "console lines kept", "group": "hosting", "value": 3000, "estimated": true},
-    {"name": "Docker image", "group": "hosting", "value": "itzg/minecraft-server:java{8|17|21|25}, restart unless-stopped, ./:/data, port {port}:25565, SKIP_SERVER_PROPERTIES, CREATE_CONSOLE_IN_PIPE (commands via mc-send-to-console)", "source": "itzg/docker-minecraft-server documentation"},
-    {"name": "keep the computer awake", "group": "hosting", "value": "Windows SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED); macOS caffeinate -ims", "source": "Win32 Power API, macOS caffeinate(8)"},
-    {"name": "open Packpilot with the computer", "group": "hosting", "value": "Windows HKCU\\...\\CurrentVersion\\Run\\Packpilot; macOS ~/Library/LaunchAgents/app.packpilot.plist", "source": "Windows Run key, launchd"},
-    {"name": "play without a server mod", "group": "hosting", "value": "e4mc (Modrinth qANg5Jrr), server-only/client-optional, address ends in e4mc.link", "source": "Modrinth project e4mc; install verified (e4mc 6.2.3 + fabric-api for 1.21.1)"},
-    {"name": "CGNAT rule", "group": "network", "value": "router WAN IP in 100.64.0.0/10 or private, or different from the public IP", "source": "RFC 6598"},
-    {"name": "router port opening", "group": "network", "value": "UPnP IGD SSDP (bound to default-gateway LAN IP + IP_MULTICAST_IF, Plan B across active non-VPN IPv4 interfaces) + SOAP AddPortMapping TCP (lease 0 then 7 days; 718 ConflictInMappingEntry treated as existing manual rule)", "source": "net.rs ssdp_discover, find_router, open_port"},
-    {"name": "UPnP discovery timeout", "group": "network", "value": 3.6, "unit": "seconds", "source": "net.rs SSDP_ROUNDS (3) x SSDP_ROUND_WAIT (1200 ms), early stop after gateway reply"},
-    {"name": "public IP service", "group": "network", "value": "https://api.ipify.org", "source": "ipify"},
-    {"name": "outside reachability test", "group": "network", "value": "https://api.mcsrvstat.us/3/{address} (cached ~5 min)", "source": "mcsrvstat.us API v3"},
-    {"name": "Windows firewall rule", "group": "network", "value": "netsh advfirewall firewall add rule name=\"Packpilot Minecraft {port}\" dir=in action=allow protocol=TCP localport={port} (elevated)", "source": "netsh"},
-    {"name": "Playit installer", "group": "network", "value": "GitHub playit-cloud/playit-agent latest: Windows *-signed.msi (x86_64), macOS .pkg; tunnel type Minecraft Java to 127.0.0.1:{port}", "source": "github.com/playit-cloud/playit-agent releases (v2.1.0 assets)"}
+    {
+      "name": "max agent iterations per message",
+      "group": "agent",
+      "value": "unlimited (user-requested removal of original 40-step cap; stoppable via UI stop button)",
+      "source": "user request, agent.rs run"
+    },
+    {
+      "name": "max tokens per AI call (Anthropic format)",
+      "group": "agent",
+      "value": 16384,
+      "unit": "tokens",
+      "source": "main.js:30980 DEFAULT_MAX_TOKENS"
+    },
+    {
+      "name": "malformed tool JSON retries",
+      "group": "agent",
+      "value": 2,
+      "source": "main.js:30968 MAX_JSON_RECOVERIES"
+    },
+    {
+      "name": "original default model (paid proxy)",
+      "group": "ai",
+      "value": "deepseek-v4-flash",
+      "source": "main.js:1156"
+    },
+    {
+      "name": "original direct Anthropic model",
+      "group": "ai",
+      "value": "claude-sonnet-4-6",
+      "source": "main.js:1191"
+    },
+    {
+      "name": "AI provider",
+      "group": "ai",
+      "value": "chosen by the user (CLI: ChatGPT/codex, Claude/claude, Gemini-Antigravity/agy, OpenCode/opencode; or OpenAI-compatible / Anthropic API / local)",
+      "source": "user request, cli.rs"
+    },
+    {
+      "name": "CLI providers supported",
+      "group": "ai",
+      "value": "codex (@openai/codex), claude (@anthropic-ai/claude-code), agy (Antigravity CLI), opencode (opencode-ai)",
+      "source": "user request, cli.rs CLI_PROVIDERS"
+    },
+    {
+      "name": "CLI reasoning effort flags",
+      "group": "ai",
+      "value": "claude: --effort, codex: -c model_reasoning_effort, agy: --effort + variant model suffix, opencode: --variant",
+      "source": "user request, cli.rs effort_options & chat_cli"
+    },
+    {
+      "name": "CLI live model discovery",
+      "group": "ai",
+      "value": "claude: stream-json initialize control_response; codex: ~/.codex/models_cache.json + app-server model/list; agy: agy models; opencode: opencode models (cached in cli_models_cache.json)",
+      "source": "user request, cli.rs fetch_live_models_stream, storage.rs"
+    },
+    {
+      "name": "auto-detected launchers",
+      "group": "loaders",
+      "value": "Official Minecraft Launcher, Prism Launcher, Modrinth App, CurseForge App",
+      "source": "user request, minecraft.rs detect_profiles"
+    },
+    {
+      "name": "mod toggle without delete",
+      "group": "mods",
+      "value": "rename .jar <-> .jar.disabled",
+      "source": "user request, minecraft.rs toggle_mod_file"
+    },
+    {
+      "name": "Modrinth App pack version/loader source",
+      "group": "loaders",
+      "value": "app.db: instances.applied_content_set_id -> instance_content_sets (game_version, loader, loader_version), read-only",
+      "source": "app.db schema read with db_sqlite_show (ev_64f268f0...)"
+    },
+    {
+      "name": "one-click update query",
+      "group": "mods",
+      "value": "POST /v2/version_files/update with the pack's loader and game version",
+      "source": "user request, updater.rs check_updates; verified on a 461-mod pack"
+    },
+    {
+      "name": "update skips downgrades",
+      "group": "mods",
+      "value": true,
+      "source": "updater.rs build_update_plan (older version number or publish date is skipped)"
+    },
+    {
+      "name": "profile snapshot backup retention",
+      "group": "backup",
+      "value": 8,
+      "unit": "snapshots",
+      "source": "user request, backup.rs MAX_SNAPSHOTS"
+    },
+    {
+      "name": "CLI tool-calling protocol",
+      "group": "ai",
+      "value": "fenced modbot_tool JSON blocks parsed into ToolCall",
+      "source": "cli.rs parse_cli_reply"
+    },
+    {
+      "name": "Modrinth API",
+      "group": "modrinth",
+      "value": "https://api.modrinth.com/v2",
+      "source": "main.js:25323"
+    },
+    {
+      "name": "search default limit",
+      "group": "modrinth",
+      "value": 10,
+      "source": "main.js:25391"
+    },
+    {
+      "name": "search max limit",
+      "group": "modrinth",
+      "value": 100,
+      "source": "main.js:25871"
+    },
+    {
+      "name": "versions returned",
+      "group": "modrinth",
+      "value": 8,
+      "source": "main.js:13735"
+    },
+    {
+      "name": "loader required for mod search",
+      "group": "modrinth",
+      "value": true,
+      "source": "main.js:25362"
+    },
+    {
+      "name": "Fabric meta API",
+      "group": "fabric",
+      "value": "https://meta.fabricmc.net/v2",
+      "source": "main.js:10413"
+    },
+    {
+      "name": "managed profiles folder",
+      "group": "fabric",
+      "value": "modbot-profiles",
+      "source": "main.js:1914"
+    },
+    {
+      "name": "Fabric launcher entry icon",
+      "group": "fabric",
+      "value": "Furnace",
+      "source": "main.js:10533"
+    },
+    {
+      "name": "mrpack allowed hosts",
+      "group": "modpacks",
+      "value": "cdn.modrinth.com, github.com, raw.githubusercontent.com, gitlab.com",
+      "source": "main.js:12040,12152"
+    },
+    {
+      "name": "mrpack override folders (in order)",
+      "group": "modpacks",
+      "value": "overrides, client-overrides",
+      "source": "main.js:12242"
+    },
+    {
+      "name": "accent colour light",
+      "group": "ui",
+      "value": "#4d8c2a",
+      "source": "index-DagUvW3i.css:63"
+    },
+    {
+      "name": "accent colour dark",
+      "group": "ui",
+      "value": "#6aaf3e",
+      "source": "index-DagUvW3i.css:118"
+    },
+    {
+      "name": "composer placeholder",
+      "group": "ui",
+      "value": "Tell me what mods you want…",
+      "source": "index-Czwp2Ke3.js:60816"
+    },
+    {
+      "name": "fallback MC versions",
+      "group": "ui",
+      "value": "1.21.4, 1.21.3, 1.21.1, 1.20.6, 1.20.4, 1.20.1, 1.19.4, 1.19.2, 1.18.2, 1.16.5",
+      "source": "index-Czwp2Ke3.js:59058"
+    },
+    {
+      "name": "native program role",
+      "group": "native",
+      "value": "Electron/Chromium shell; MSVC CRT entry",
+      "source": "function 0x142f88a70 -> 0x142f888fc"
+    },
+    {
+      "name": "package the native shell loads",
+      "group": "native",
+      "value": "app.asar",
+      "source": "string 0x14b3958bb"
+    },
+    {
+      "name": "asar integrity validation (original)",
+      "group": "native",
+      "value": false,
+      "source": "fuse wire at file offset 0xb6c55f0"
+    },
+    {
+      "name": "truncation recoveries",
+      "group": "agent",
+      "value": 3,
+      "source": "main.js:30981 MAX_TRUNCATION_RECOVERIES"
+    },
+    {
+      "name": "tool result size sent back to the AI",
+      "group": "agent",
+      "value": 12000,
+      "unit": "characters",
+      "estimated": true
+    },
+    {
+      "name": "original port feature",
+      "group": "port",
+      "value": "single mod jars recompiled by Modbot's paid server",
+      "source": "main.js:13231 portMod, main.js:13146 portsBaseUrl"
+    },
+    {
+      "name": "mod identification for porting",
+      "group": "port",
+      "value": "POST /v2/version_files (sha1)",
+      "source": "Modrinth API v2, verified on a scratch pack"
+    },
+    {
+      "name": "newest build for the new version",
+      "group": "port",
+      "value": "POST /v2/version_files/update (loaders, game_versions)",
+      "source": "Modrinth API v2, verified on a scratch pack"
+    },
+    {
+      "name": "hashes per lookup call",
+      "group": "port",
+      "value": 200,
+      "estimated": true
+    },
+    {
+      "name": "files never copied from a world",
+      "group": "port",
+      "value": "session.lock",
+      "source": "Minecraft keeps it locked while the world is open"
+    },
+    {
+      "name": "singleplayer character separation",
+      "group": "share",
+      "value": "move level.dat Data.Player to playerdata/<uuid>.dat and remove Data.Player",
+      "source": "Minecraft Java Edition IntegratedPlayerList / NBT format"
+    },
+    {
+      "name": "files skipped when sharing a world",
+      "group": "share",
+      "value": "session.lock, level.dat_old",
+      "source": "share.rs SKIP"
+    },
+    {
+      "name": "share guide filename",
+      "group": "share",
+      "value": "COMO USAR - LEIA PRIMEIRO.txt",
+      "source": "share.rs share_world"
+    },
+    {
+      "name": "mode dropdown options",
+      "group": "ui",
+      "value": "Auto, Mods, Modpack, Custom pack, Shaders, Resource packs, Settings & configs, Fix a crash",
+      "source": "index-Czwp2Ke3.js:60622-60655, main.js:30913"
+    },
+    {
+      "name": "config read/edit max file size",
+      "group": "config",
+      "value": 131072,
+      "unit": "bytes",
+      "source": "main.js:23811"
+    },
+    {
+      "name": "config max edits per call",
+      "group": "config",
+      "value": 10,
+      "source": "main.js:23799 MAX_EDITS"
+    },
+    {
+      "name": "mod registry max rows",
+      "group": "quests",
+      "value": 300,
+      "source": "main.js:17542"
+    },
+    {
+      "name": "Heracles max chapters",
+      "group": "quests",
+      "value": 12,
+      "source": "main.js:17626 LIMITS.chapters"
+    },
+    {
+      "name": "Heracles max quests per call",
+      "group": "quests",
+      "value": 16,
+      "source": "main.js:17628 LIMITS.questsPerCall"
+    },
+    {
+      "name": "Heracles layout spacing",
+      "group": "quests",
+      "value": "64x40",
+      "source": "main.js:17601 layoutChapter"
+    },
+    {
+      "name": "FTB Quests max chapters",
+      "group": "quests",
+      "value": 40,
+      "source": "main.js:21030 FTB_LIMITS.chaptersInBook"
+    },
+    {
+      "name": "FTB Quests max quests per call",
+      "group": "quests",
+      "value": 24,
+      "source": "main.js:21035 FTB_LIMITS.questsPerCall"
+    },
+    {
+      "name": "auto-installed mod loaders",
+      "group": "loaders",
+      "value": "fabric, forge (1.13+), neoforge (1.20.2+)",
+      "source": "main.js:29836-29838, minecraft.rs"
+    },
+    {
+      "name": "exported modpack format",
+      "group": "export",
+      "value": "Modrinth .mrpack formatVersion 1 (SHA-1 + SHA-512)",
+      "source": "main.js:13868, export.rs"
+    },
+    {
+      "name": "server default RAM allocation",
+      "group": "server",
+      "value": 4,
+      "unit": "GB",
+      "estimated": true
+    },
+    {
+      "name": "server default port",
+      "group": "server",
+      "value": 25565,
+      "source": "Minecraft dedicated server default"
+    },
+    {
+      "name": "hosted servers folder",
+      "group": "hosting",
+      "value": "Documents/Packpilot Servidores",
+      "estimated": true
+    },
+    {
+      "name": "Java for a server",
+      "group": "hosting",
+      "value": "MC >= 1.20.5: 21; 1.17-1.20.4: 17; older: 8; 26.x: 25",
+      "source": "Mojang Java requirements per release; 26.x estimated",
+      "estimated": true
+    },
+    {
+      "name": "Java download",
+      "group": "hosting",
+      "value": "Eclipse Temurin JRE via api.adoptium.net/v3/binary/latest/{major}/ga/{os}/{arch}/jre/hotspot/normal/eclipse",
+      "source": "Adoptium API v3"
+    },
+    {
+      "name": "server JVM flags",
+      "group": "hosting",
+      "value": "-Xms1G -Xmx{ram}G -XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200",
+      "estimated": true
+    },
+    {
+      "name": "RAM recommendation by mod count",
+      "group": "hosting",
+      "value": "0: 3 GB, 1-50: 4, 51-150: 6, 151-250: 8, more: 10; leaves 3 GB for the system on a host-only computer, 10 GB when the person also plays on it",
+      "estimated": true
+    },
+    {
+      "name": "server online signal",
+      "group": "hosting",
+      "value": "console line with 'Done (' and 'help'",
+      "source": "vanilla/Fabric/Forge server log, verified on Fabric 1.21.1"
+    },
+    {
+      "name": "Fabric 1.21.1 test server start time",
+      "group": "hosting",
+      "value": 10.4,
+      "unit": "seconds",
+      "source": "measured on this PC (2 GB RAM, Java 21)"
+    },
+    {
+      "name": "automatic restart after a crash",
+      "group": "hosting",
+      "value": "only if it had been up >= 60 s, at most 5 times, 5 s pause",
+      "estimated": true
+    },
+    {
+      "name": "stop grace before forced close",
+      "group": "hosting",
+      "value": 60,
+      "unit": "seconds",
+      "estimated": true
+    },
+    {
+      "name": "console lines kept",
+      "group": "hosting",
+      "value": 3000,
+      "estimated": true
+    },
+    {
+      "name": "Docker image",
+      "group": "hosting",
+      "value": "itzg/minecraft-server:java{8|17|21|25}, restart unless-stopped, ./:/data, port {port}:25565, SKIP_SERVER_PROPERTIES, CREATE_CONSOLE_IN_PIPE (commands via mc-send-to-console)",
+      "source": "itzg/docker-minecraft-server documentation"
+    },
+    {
+      "name": "keep the computer awake",
+      "group": "hosting",
+      "value": "Windows SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED); macOS caffeinate -ims",
+      "source": "Win32 Power API, macOS caffeinate(8)"
+    },
+    {
+      "name": "open Packpilot with the computer",
+      "group": "hosting",
+      "value": "Windows HKCU\\...\\CurrentVersion\\Run\\Packpilot; macOS ~/Library/LaunchAgents/app.packpilot.plist",
+      "source": "Windows Run key, launchd"
+    },
+    {
+      "name": "play without a server mod",
+      "group": "hosting",
+      "value": "e4mc (Modrinth qANg5Jrr), server-only/client-optional, address ends in e4mc.link",
+      "source": "Modrinth project e4mc; install verified (e4mc 6.2.3 + fabric-api for 1.21.1)"
+    },
+    {
+      "name": "CGNAT rule",
+      "group": "network",
+      "value": "router WAN IP in 100.64.0.0/10 or private, or different from the public IP",
+      "source": "RFC 6598"
+    },
+    {
+      "name": "router port opening",
+      "group": "network",
+      "value": "UPnP IGD SSDP (bound to default-gateway LAN IP + IP_MULTICAST_IF, Plan B across active non-VPN IPv4 interfaces) + SOAP AddPortMapping TCP (lease 0 then 7 days; 718 ConflictInMappingEntry treated as existing manual rule)",
+      "source": "net.rs ssdp_discover, find_router, open_port"
+    },
+    {
+      "name": "UPnP discovery timeout",
+      "group": "network",
+      "value": 3.6,
+      "unit": "seconds",
+      "source": "net.rs SSDP_ROUNDS (3) x SSDP_ROUND_WAIT (1200 ms), early stop after gateway reply"
+    },
+    {
+      "name": "public IP service",
+      "group": "network",
+      "value": "https://api.ipify.org",
+      "source": "ipify"
+    },
+    {
+      "name": "outside reachability test",
+      "group": "network",
+      "value": "https://api.mcsrvstat.us/3/{address} (cached ~5 min)",
+      "source": "mcsrvstat.us API v3"
+    },
+    {
+      "name": "Windows firewall rule",
+      "group": "network",
+      "value": "netsh advfirewall firewall add rule name=\"Packpilot Minecraft {port}\" dir=in action=allow protocol=TCP localport={port} (elevated)",
+      "source": "netsh"
+    },
+    {
+      "name": "Playit installer",
+      "group": "network",
+      "value": "GitHub playit-cloud/playit-agent latest: Windows *-signed.msi (x86_64), macOS .pkg; tunnel type Minecraft Java to 127.0.0.1:{port}",
+      "source": "github.com/playit-cloud/playit-agent releases (v2.1.0 assets)"
+    },
+    {
+      "name": "safety scan entry size limit",
+      "group": "security",
+      "value": 512,
+      "unit": "KB",
+      "source": "security.rs scan_archive"
+    },
+    {
+      "name": "nested jar scan limit",
+      "group": "security",
+      "value": 16,
+      "unit": "MB",
+      "source": "security.rs scan_archive (one level deep)"
+    },
+    {
+      "name": "safety scan workers",
+      "group": "security",
+      "value": "CPU threads clamped 1-12",
+      "source": "security.rs scan_mods_folder"
+    },
+    {
+      "name": "critical rules",
+      "group": "security",
+      "value": "Fractureiser IOCs; .ps1/.vbs/.scr/.hta inside jar; browser/Discord/wallet secret paths; autostart keys; one class reading launcher accounts + sending data; one class running cmd/PowerShell + downloading",
+      "source": "security.rs"
+    },
+    {
+      "name": "warning rules",
+      "group": "security",
+      "value": "Discord/Telegram webhooks; account files alone; cmd/PowerShell alone; .exe/.bat/.cmd inside; URLClassLoader with web address",
+      "source": "security.rs"
+    },
+    {
+      "name": "official file match",
+      "group": "security",
+      "value": "POST https://api.modrinth.com/v2/version_files (sha1)",
+      "source": "Modrinth API"
+    },
+    {
+      "name": "download blocking",
+      "group": "security",
+      "value": "Modrinth and CurseForge downloads scanned; Critical files deleted",
+      "source": "modrinth.rs download, curseforge.rs download_file"
+    },
+    {
+      "name": "impostor clone threshold",
+      "group": "security",
+      "value": 5000,
+      "unit": "downloads",
+      "source": "security.rs evaluate_curseforge_listing_risk (popular name, different author)"
+    },
+    {
+      "name": "very low downloads warning",
+      "group": "security",
+      "value": 250,
+      "unit": "downloads",
+      "source": "security.rs evaluate_curseforge_listing_risk"
+    },
+    {
+      "name": "CurseForge API",
+      "group": "curseforge",
+      "value": "https://api.curseforge.com/v1, header x-api-key, gameId 432; classId 6 mods, 4471 modpacks, 12 resource packs, 6552 shaders",
+      "source": "curseforge.rs"
+    },
+    {
+      "name": "CurseForge dependency depth",
+      "group": "curseforge",
+      "value": 2,
+      "unit": "levels",
+      "source": "curseforge.rs install_with_deps (required deps only)"
+    },
+    {
+      "name": "CurseForge key",
+      "group": "curseforge",
+      "value": "Settings curseforge_api_key, else env CURSEFORGE_API_KEY",
+      "source": "storage.rs curseforge_key"
+    },
+    {
+      "name": "mod map conflict rule",
+      "group": "modmap",
+      "value": "breaks/incompatible for any version only (*, empty, [0,))",
+      "source": "health.rs, modmap.rs"
+    },
+    {
+      "name": "mod map library rule",
+      "group": "modmap",
+      "value": "known library id, or needed by >=2 mods while needing <=1",
+      "source": "modmap.rs build_from_metas"
+    },
+    {
+      "name": "mod map layout iterations",
+      "group": "modmap",
+      "value": "220 (120 above 300 nodes)",
+      "source": "modmap.rs layout"
+    },
+    {
+      "name": "mod map label rule",
+      "group": "modmap",
+      "value": "focus/neighbours/search/missing, used by >=6 (>=2 when <=150 nodes), or zoom >=1.15",
+      "source": "app/extras.rs draw_map"
+    },
+    {
+      "name": "update check",
+      "group": "updates",
+      "value": "GET https://api.github.com/repos/kirwsy/packpilot/releases/latest, semver compare, dismissed per release",
+      "source": "app_update.rs"
+    },
+    {
+      "name": "modpack gallery photos",
+      "group": "modpacks",
+      "value": "Modrinth project gallery (featured first, ordering asc) or body image fallback; CurseForge screenshots",
+      "source": "modrinth.rs extract_gallery_photos, curseforge.rs inspect_modpack"
+    },
+    {
+      "name": "modpack contents resolution",
+      "group": "modpacks",
+      "value": "bulk GET /v2/projects?ids=[...] (100/chunk) for .mrpack CDN URLs + overrides scan; POST /v2/version_files for local packs",
+      "source": "modrinth.rs inspect_mrpack_archive, inspect_local_modpack"
+    },
+    {
+      "name": "in-chat photo thumbnail size",
+      "group": "ui",
+      "value": "224x126 px cover thumbnails, lightbox up to 1280x720 px decoded",
+      "source": "app.rs draw_modpack_card, ensure_chat_image"
+    },
+    {
+      "name": "client RAM shader bonus",
+      "group": "ram",
+      "value": "+2 GB standard shaders, +4 GB heavy/PBR/ray-traced shaders",
+      "source": "minecraft.rs recommend_profile_ram, classify_shader_name"
+    },
+    {
+      "name": "client RAM safe cap",
+      "group": "ram",
+      "value": "leaves >=4 GB for OS (<=8 GB PC caps at 5 GB, <=12 GB caps at 8 GB), max 16 GB",
+      "source": "minecraft.rs safe_client_ram_max_gb"
+    },
+    {
+      "name": "launcher RAM persistence",
+      "group": "ram",
+      "value": "Official launcher_profiles.json -Xmx, Prism instance.cfg MaxMemAlloc, CurseForge minecraftinstance.json allocatedMemory, Modrinth profile.json / app.db settings.mc_memory_max",
+      "source": "minecraft.rs set_profile_ram"
+    },
+    {
+      "name": "modpack launcher execution",
+      "group": "launchers",
+      "value": "Official (registers profile + gameDir + RAM + lastUsed), Prism (auto-provisions mmc-pack.json + instance.cfg + syncs mods/shaders/configs/worlds + --launch), Modrinth App, CurseForge",
+      "source": "minecraft.rs provision_prism_instance, ensure_official_profile_for_launch, launch_profile_with_hints"
+    },
+    {
+      "name": "chat image / error screenshot attachments",
+      "group": "chat",
+      "value": "PNG/JPG/WEBP via +, Colar print button, drag-drop, or Ctrl+V (Win32 GetAsyncKeyState + egui Key::V press/release to bypass egui-winit swallowing non-text Ctrl+V); native arboard get_image + file_list (~5 ms) with PowerShell fallback; multimodal delivery across OpenAI, Anthropic, Codex (-i), OpenCode (-f), Claude CLI (stream-json image), and Antigravity CLI (file viewer)",
+      "source": "storage.rs persist_image_attachment, ai.rs, cli.rs, app.rs grab_clipboard_images, is_windows_ctrl_v_down"
+    },
+    {
+      "name": "CurseForge instance discovery",
+      "group": "launchers",
+      "value": "Overwolf/Standalone MinecraftGameInstance.json (supports custom drives) + default curseforge/minecraft/Instances fallback; parses NeoForge/Forge/Fabric/Quilt loader versions",
+      "source": "minecraft.rs detect_curseforge_from_registry, parse_curseforge_loader"
+    },
+    {
+      "name": "safe modpack deletion",
+      "group": "modpacks",
+      "value": "2-step survey (MB freed + saves/ worlds warning) + isolated-only deletion across Official, Prism, CurseForge (JSON cleanup + .bak), and Modrinth App; refuses shared .minecraft",
+      "source": "minecraft.rs survey_delete_modpack, delete_modpack, app.rs delete_pack_dialog"
+    },
+    {
+      "name": "local downloaded modpack import",
+      "group": "modpacks",
+      "value": ".mrpack installs directly into Prism or Official with auto-RAM; CurseForge .zip (manifest.json) imports via Prism --import",
+      "source": "modrinth.rs import_local_modpack_archive, import_mrpack_with_preview"
+    },
+    {
+      "name": "pinned Forge/NeoForge loader version & FFAPI auto-repair",
+      "group": "launchers",
+      "value": "Preserves exact .mrpack loader_version (e.g. NeoForge 21.1.234/21.1.230); avoids NeoForge 21.1.262+ default on 1.21.1 and auto-repairs existing instances hitting Forgified Fabric API < 0.116.15 custom_payload (fabric:accepted_attachments_v1) before launch; read_crash_report also extracts lastErrorExcerpt before shutdown logs",
+      "source": "minecraft.rs install_forge_or_neoforge, prism_loader_instance, repair_neoforge_ffapi_compat, read_crash_report"
+    }
   ]
 }

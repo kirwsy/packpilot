@@ -57,6 +57,18 @@ fn chat_openai(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) ->
     for m in msgs {
         match m {
             Msg::User(t) => messages.push(json!({"role": "user", "content": t})),
+            Msg::UserWithImages { text, images } => {
+                let mut parts: Vec<Value> = vec![json!({"type": "text", "text": if text.is_empty() { "Analise esta imagem." } else { text.as_str() }})];
+                for img in images {
+                    if let Some((mime, b64)) = crate::storage::encode_image_for_ai(std::path::Path::new(&img.path)) {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": {"url": format!("data:{mime};base64,{b64}")}
+                        }));
+                    }
+                }
+                messages.push(json!({"role": "user", "content": parts}));
+            }
             Msg::Assistant { text, tool_calls } => {
                 let mut o = json!({"role": "assistant"});
                 if tool_calls.is_empty() {
@@ -156,6 +168,25 @@ fn chat_anthropic(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef])
     for m in msgs {
         match m {
             Msg::User(t) => push("user", json!({"type": "text", "text": if t.is_empty() { " " } else { t }}), &mut turns),
+            Msg::UserWithImages { text, images } => {
+                for img in images {
+                    if let Some((mime, b64)) = crate::storage::encode_image_for_ai(std::path::Path::new(&img.path)) {
+                        push(
+                            "user",
+                            json!({
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": mime,
+                                    "data": b64
+                                }
+                            }),
+                            &mut turns,
+                        );
+                    }
+                }
+                push("user", json!({"type": "text", "text": if text.is_empty() { "Analise esta imagem." } else { text.as_str() }}), &mut turns);
+            }
             Msg::Assistant { text, tool_calls } => {
                 if !text.is_empty() || tool_calls.is_empty() {
                     let t = if text.is_empty() { "…" } else { text.as_str() };

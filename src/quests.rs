@@ -2138,6 +2138,7 @@ pub struct QuestNodeView {
     pub title: String,
     pub subtitle: String,
     pub description: Vec<String>,
+    pub icon_id: String,
     pub x: f32,
     pub y: f32,
     pub size: f32,
@@ -2148,8 +2149,10 @@ pub struct QuestNodeView {
 
 #[derive(Clone, Debug)]
 pub struct QuestChapterView {
+    pub id: String,
     pub name: String,
     pub system: String, // "Odyssey Quests" | "FTB Quests"
+    pub source_file: String,
     pub quests: Vec<QuestNodeView>,
 }
 
@@ -2173,6 +2176,15 @@ fn strip_ftb_codes(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(&next) = chars.peek() {
+                if next == '&' || next == '"' || next == '\\' {
+                    chars.next();
+                    out.push(next);
+                    continue;
+                }
+            }
+        }
         if c == '&' || c == '§' {
             if let Some(&n) = chars.peek() {
                 if n.is_ascii_alphanumeric() {
@@ -2186,11 +2198,125 @@ fn strip_ftb_codes(s: &str) -> String {
     out.trim().to_string()
 }
 
-fn parse_ftb_chapter_for_view(path: &Path, lang: &BTreeMap<String, Snbt>) -> Option<QuestChapterView> {
+/// Extract `field: "value"` from a single-line SNBT object like `{ id: "abc", item: "minecraft:stone", type: "item" }`.
+fn inline_snbt_field(line: &str, key: &str) -> Option<String> {
+    let needle = format!("{key}:");
+    let idx = line.find(&needle)?;
+    let rest = line[idx + needle.len()..].trim_start();
+    if let Some(after_q) = rest.strip_prefix('"') {
+        let mut val = String::new();
+        let mut esc = false;
+        for ch in after_q.chars() {
+            if esc {
+                val.push(ch);
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                break;
+            } else {
+                val.push(ch);
+            }
+        }
+        return Some(val);
+    }
+    let end = rest.find(|c: char| matches!(c, ',' | '}' | ']' | ' ' | '\t')).unwrap_or(rest.len());
+    let raw = rest[..end].trim();
+    (!raw.is_empty() && raw != "{" && raw != "[").then(|| raw.to_string())
+}
+
+fn read_ftb_lang_file(path: &Path, map: &mut BTreeMap<String, Snbt>) {
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let mut lines = text.lines().peekable();
+    while let Some(raw) = lines.next() {
+        let l = raw.trim();
+        if l.is_empty() || l == "{" || l == "}" {
+            continue;
+        }
+        let Some((k_raw, v_raw)) = l.split_once(':') else { continue };
+        let key = unquote_snbt(k_raw);
+        let v_trim = v_raw.trim();
+        if v_trim == "[" {
+            let mut arr = vec![];
+            while let Some(item_line) = lines.next() {
+                let it = item_line.trim();
+                if it == "]" || it == "]," {
+                    break;
+                }
+                let s = unquote_snbt(it.trim_end_matches(','));
+                if !s.is_empty() {
+                    arr.push(Snbt::Str(s));
+                }
+            }
+            if !key.is_empty() {
+                map.insert(key, Snbt::List(arr));
+            }
+        } else if !key.is_empty() {
+            let val = unquote_snbt(v_trim.trim_end_matches(','));
+            if !val.is_empty() {
+                map.insert(key, Snbt::Str(val));
+            }
+        }
+    }
+}
+
+/// Load FTB Quests language entries from `lang/en_us.snbt`, `lang/en_us/chapters/*.snbt`, and `pt_br` overrides.
+fn load_ftb_view_lang(root: &Path) -> BTreeMap<String, Snbt> {
+    let mut map = read_ftb_lang_lines(root);
+    for locale in ["en_us", "pt_br"] {
+        read_ftb_lang_file(&root.join("lang").join(format!("{locale}.snbt")), &mut map);
+        let ch_dir = root.join("lang").join(locale).join("chapters");
+        if let Ok(rd) = std::fs::read_dir(ch_dir) {
+            for e in rd.flatten() {
+                if e.path().extension().and_then(|s| s.to_str()) == Some("snbt") {
+                    read_ftb_lang_file(&e.path(), &mut map);
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Fast check whether `mods/` contains a jar matching any of `needles` without unzipping every jar.
+fn mods_has_hint(game_dir: &Path, needles: &[&str]) -> bool {
+    let Ok(rd) = std::fs::read_dir(game_dir.join("mods")) else { return false };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+        if (name.ends_with(".jar") || name.ends_with(".jar.disabled"))
+            && needles.iter().any(|n| name.contains(n))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Read `chapter_groups.snbt` so FTB Quests chapters sort in the pack's real group order.
+fn load_ftb_chapter_groups(ftb_root: &Path) -> Vec<(String, String)> {
+    let Ok(text) = std::fs::read_to_string(ftb_root.join("chapter_groups.snbt")) else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('{') {
+            let id = inline_snbt_field(t, "id").unwrap_or_default();
+            let title = inline_snbt_field(t, "title").map(|s| strip_ftb_codes(&s)).unwrap_or_default();
+            if !id.is_empty() {
+                out.push((id, title));
+            }
+        }
+    }
+    out
+}
+
+fn parse_ftb_chapter_for_view(path: &Path, lang: &BTreeMap<String, Snbt>) -> Option<(String, i32, QuestChapterView)> {
     let text = std::fs::read_to_string(path).ok()?;
     let stem = path.file_stem()?.to_string_lossy().to_string();
     let mut ch_id = String::new();
     let mut ch_title = String::new();
+    let mut ch_group = String::new();
+    let mut ch_order: i32 = 999;
     let mut quests: Vec<QuestNodeView> = vec![];
 
     // Walk lines with tab-indent tracking to parse top-level chapter fields and `quests: [ { ... } ]`
@@ -2206,6 +2332,10 @@ fn parse_ftb_chapter_for_view(path: &Path, lang: &BTreeMap<String, Snbt>) -> Opt
                 ch_id = unquote_snbt(rest);
             } else if let Some(rest) = t.strip_prefix("title:") {
                 ch_title = strip_ftb_codes(&unquote_snbt(rest));
+            } else if let Some(rest) = t.strip_prefix("group:") {
+                ch_group = unquote_snbt(rest);
+            } else if let Some(rest) = t.strip_prefix("order_index:") {
+                ch_order = rest.trim().parse().unwrap_or(999);
             } else if t == "quests: [" {
                 in_quests = true;
             } else if t == "]" {
@@ -2216,18 +2346,53 @@ fn parse_ftb_chapter_for_view(path: &Path, lang: &BTreeMap<String, Snbt>) -> Opt
             let mut qid = String::new();
             let mut qtitle = String::new();
             let mut qsub = String::new();
+            let mut qicon = String::new();
+            let mut qicon_id = String::new();
             let mut qdesc: Vec<String> = vec![];
             let mut qx = 0.0f32;
             let mut qy = 0.0f32;
             let mut qsize = 1.0f32;
             let mut deps: Vec<String> = vec![];
             let mut tasks: Vec<String> = vec![];
+            let mut task_titles: Vec<String> = vec![];
             let mut rewards: Vec<String> = vec![];
-            let mut sub_section = ""; // "deps" | "desc" | "tasks" | "rewards"
+            let mut sub_section = ""; // "deps" | "desc" | "tasks" | "rewards" | "icon"
+            let mut single_block_array = false;
+            let mut nested_depth: usize = 0;
             let mut cur_task_type = String::new();
             let mut cur_task_detail = String::new();
+            let mut cur_task_title = String::new();
+            let mut first_item_id = String::new();
             let mut cur_rew_type = String::new();
             let mut cur_rew_detail = String::new();
+            let flush_task = |tt: &mut String, td: &mut String, ttit: &mut String, tasks: &mut Vec<String>, task_titles: &mut Vec<String>| {
+                if !ttit.is_empty() {
+                    task_titles.push(ttit.clone());
+                    tasks.push(ttit.clone());
+                } else if !td.is_empty() {
+                    task_titles.push(td.clone());
+                    tasks.push(if tt.is_empty() { td.clone() } else { format!("{tt}: {td}") });
+                } else if !tt.is_empty() {
+                    tasks.push(tt.clone());
+                } else {
+                    tasks.push("Tarefa".into());
+                }
+                tt.clear();
+                td.clear();
+                ttit.clear();
+            };
+            let flush_reward = |rt: &mut String, rd: &mut String, rewards: &mut Vec<String>| {
+                let label = if !rd.is_empty() {
+                    if rt.is_empty() { rd.clone() } else { format!("{rt}: {rd}") }
+                } else if !rt.is_empty() {
+                    rt.clone()
+                } else {
+                    "Recompensa".into()
+                };
+                rewards.push(label);
+                rt.clear();
+                rd.clear();
+            };
             i += 1;
             while i < lines.len() {
                 let l = lines[i];
@@ -2237,14 +2402,33 @@ fn parse_ftb_chapter_for_view(path: &Path, lang: &BTreeMap<String, Snbt>) -> Opt
                     break;
                 }
                 if ind == 3 {
-                    if lt == "]" {
+                    if lt == "}]" && single_block_array {
+                        if sub_section == "tasks" {
+                            flush_task(&mut cur_task_type, &mut cur_task_detail, &mut cur_task_title, &mut tasks, &mut task_titles);
+                        } else if sub_section == "rewards" {
+                            flush_reward(&mut cur_rew_type, &mut cur_rew_detail, &mut rewards);
+                        }
                         sub_section = "";
+                        single_block_array = false;
+                    } else if lt == "]" || lt == "}" {
+                        sub_section = "";
+                        single_block_array = false;
                     } else if let Some(r) = lt.strip_prefix("id:") {
                         qid = unquote_snbt(r);
                     } else if let Some(r) = lt.strip_prefix("title:") {
                         qtitle = strip_ftb_codes(&unquote_snbt(r));
                     } else if let Some(r) = lt.strip_prefix("subtitle:") {
                         qsub = strip_ftb_codes(&unquote_snbt(r));
+                    } else if let Some(r) = lt.strip_prefix("icon:") {
+                        let u = unquote_snbt(r);
+                        if u == "{" {
+                            sub_section = "icon";
+                        } else if !u.is_empty() {
+                            if qicon_id.is_empty() && u.contains(':') {
+                                qicon_id = u.clone();
+                            }
+                            qicon = humanise(&u);
+                        }
                     } else if let Some(r) = lt.strip_prefix("x:") {
                         qx = r.trim().trim_end_matches(['d', 'D', 'f', 'F']).parse().unwrap_or(0.0);
                     } else if let Some(r) = lt.strip_prefix("y:") {
@@ -2253,15 +2437,95 @@ fn parse_ftb_chapter_for_view(path: &Path, lang: &BTreeMap<String, Snbt>) -> Opt
                         qsize = r.trim().trim_end_matches(['d', 'D', 'f', 'F']).parse().unwrap_or(1.0);
                     } else if lt == "dependencies: [" {
                         sub_section = "deps";
+                    } else if let Some(rest) = lt.strip_prefix("dependencies: [") {
+                        for tok in rest.trim_end_matches(']').split(',') {
+                            let d = unquote_snbt(tok);
+                            if !d.is_empty() {
+                                deps.push(d);
+                            }
+                        }
                     } else if lt == "description: [" {
                         sub_section = "desc";
+                    } else if let Some(rest) = lt.strip_prefix("description: [") {
+                        let inner = strip_ftb_codes(&unquote_snbt(rest.trim_end_matches(']')));
+                        if !inner.is_empty() {
+                            qdesc.push(inner);
+                        }
                     } else if lt == "tasks: [" {
                         sub_section = "tasks";
+                        single_block_array = false;
+                        nested_depth = 0;
+                    } else if lt == "tasks: [{" {
+                        sub_section = "tasks";
+                        single_block_array = true;
+                        nested_depth = 0;
+                        cur_task_type.clear();
+                        cur_task_detail.clear();
+                        cur_task_title.clear();
+                    } else if lt.starts_with("tasks: [{") {
+                        let tt = inline_snbt_field(lt, "type").unwrap_or_default();
+                        let t_title = inline_snbt_field(lt, "title").map(|s| strip_ftb_codes(&s)).unwrap_or_default();
+                        if first_item_id.is_empty() {
+                            if let Some(raw_item) = inline_snbt_field(lt, "item") {
+                                if raw_item.contains(':') {
+                                    first_item_id = raw_item;
+                                }
+                            }
+                        }
+                        let detail = inline_snbt_field(lt, "item")
+                            .or_else(|| inline_snbt_field(lt, "entity"))
+                            .or_else(|| inline_snbt_field(lt, "advancement"))
+                            .or_else(|| inline_snbt_field(lt, "structure"))
+                            .or_else(|| inline_snbt_field(lt, "biome"))
+                            .or_else(|| inline_snbt_field(lt, "dimension"))
+                            .or_else(|| inline_snbt_field(lt, "stat"))
+                            .map(|s| humanise(&s))
+                            .unwrap_or_default();
+                        if !t_title.is_empty() {
+                            task_titles.push(t_title.clone());
+                            tasks.push(t_title);
+                        } else if !detail.is_empty() {
+                            task_titles.push(detail.clone());
+                            tasks.push(if tt.is_empty() { detail } else { format!("{tt}: {detail}") });
+                        } else if !tt.is_empty() {
+                            tasks.push(tt);
+                        }
                     } else if lt == "rewards: [" {
                         sub_section = "rewards";
+                        single_block_array = false;
+                        nested_depth = 0;
+                    } else if lt == "rewards: [{" {
+                        sub_section = "rewards";
+                        single_block_array = true;
+                        nested_depth = 0;
+                        cur_rew_type.clear();
+                        cur_rew_detail.clear();
+                    } else if lt.starts_with("rewards: [{") {
+                        let rt = inline_snbt_field(lt, "type").unwrap_or_default();
+                        let detail = inline_snbt_field(lt, "item")
+                            .map(|s| humanise(&s))
+                            .or_else(|| inline_snbt_field(lt, "xp").map(|s| format!("{s} XP")))
+                            .or_else(|| inline_snbt_field(lt, "xp_levels").map(|s| format!("{s} níveis XP")))
+                            .unwrap_or_default();
+                        if !detail.is_empty() {
+                            rewards.push(if rt.is_empty() { detail } else { format!("{rt}: {detail}") });
+                        } else if !rt.is_empty() {
+                            rewards.push(rt);
+                        }
                     }
                 } else if ind >= 4 {
                     match sub_section {
+                        "icon" => {
+                            if qicon.is_empty() {
+                                if let Some(r) = lt.strip_prefix("id:") {
+                                    let u = unquote_snbt(r);
+                                    if qicon_id.is_empty() && u.contains(':') {
+                                        qicon_id = u.clone();
+                                    }
+                                    qicon = humanise(&u);
+                                }
+                            }
+                        }
                         "deps" => {
                             let d = unquote_snbt(lt);
                             if !d.is_empty() && d != "[" && d != "]" {
@@ -2275,56 +2539,93 @@ fn parse_ftb_chapter_for_view(path: &Path, lang: &BTreeMap<String, Snbt>) -> Opt
                             }
                         }
                         "tasks" => {
-                            if ind == 4 && lt == "{" {
+                            if ind == 4 && lt.starts_with('{') && lt.ends_with('}') && nested_depth == 0 {
+                                let tt = inline_snbt_field(lt, "type").unwrap_or_default();
+                                let t_title = inline_snbt_field(lt, "title").map(|s| strip_ftb_codes(&s)).unwrap_or_default();
+                                let detail = inline_snbt_field(lt, "item")
+                                    .or_else(|| inline_snbt_field(lt, "entity"))
+                                    .or_else(|| inline_snbt_field(lt, "advancement"))
+                                    .or_else(|| inline_snbt_field(lt, "structure"))
+                                    .or_else(|| inline_snbt_field(lt, "biome"))
+                                    .or_else(|| inline_snbt_field(lt, "dimension"))
+                                    .or_else(|| inline_snbt_field(lt, "stat"))
+                                    .map(|s| humanise(&s))
+                                    .unwrap_or_default();
+                                if !t_title.is_empty() {
+                                    task_titles.push(t_title.clone());
+                                    tasks.push(t_title);
+                                } else if !detail.is_empty() {
+                                    task_titles.push(detail.clone());
+                                    tasks.push(if tt.is_empty() { detail } else { format!("{tt}: {detail}") });
+                                } else if !tt.is_empty() {
+                                    tasks.push(tt);
+                                }
+                            } else if !single_block_array && ind == 4 && lt == "{" && nested_depth == 0 {
                                 cur_task_type.clear();
                                 cur_task_detail.clear();
-                            } else if ind == 4 && lt == "}" {
-                                let label = if !cur_task_detail.is_empty() {
-                                    format!("{}: {}", cur_task_type, cur_task_detail)
-                                } else if !cur_task_type.is_empty() {
-                                    cur_task_type.clone()
-                                } else {
-                                    "Tarefa".into()
-                                };
-                                tasks.push(label);
+                                cur_task_title.clear();
+                            } else if !single_block_array && ind == 4 && lt == "}" && nested_depth == 0 {
+                                flush_task(&mut cur_task_type, &mut cur_task_detail, &mut cur_task_title, &mut tasks, &mut task_titles);
+                            } else if lt.ends_with('{') {
+                                nested_depth += 1;
+                            } else if lt == "}" && nested_depth > 0 {
+                                nested_depth -= 1;
                             } else if let Some(r) = lt.strip_prefix("type:") {
                                 cur_task_type = unquote_snbt(r);
+                            } else if let Some(r) = lt.strip_prefix("title:") {
+                                cur_task_title = strip_ftb_codes(&unquote_snbt(r));
                             } else if let Some(r) = lt.strip_prefix("item:") {
                                 let u = unquote_snbt(r);
-                                if u != "{" {
+                                if u != "{" && !u.is_empty() {
+                                    if first_item_id.is_empty() && u.contains(':') {
+                                        first_item_id = u.clone();
+                                    }
                                     cur_task_detail = humanise(&u);
                                 }
-                            } else if ind >= 6 && cur_task_detail.is_empty() {
+                            } else if ind >= 5 && cur_task_detail.is_empty() {
                                 if let Some(r) = lt.strip_prefix("id:") {
-                                    cur_task_detail = humanise(&unquote_snbt(r));
+                                    let u = unquote_snbt(r);
+                                    if u.contains(':') && u != "itemfilters:or" {
+                                        if first_item_id.is_empty() {
+                                            first_item_id = u.clone();
+                                        }
+                                        cur_task_detail = humanise(&u);
+                                    }
                                 }
-                            } else if let Some(r) = lt.strip_prefix("entity:").or_else(|| lt.strip_prefix("structure:")).or_else(|| lt.strip_prefix("biome:")).or_else(|| lt.strip_prefix("dimension:")) {
+                            } else if let Some(r) = lt
+                                .strip_prefix("entity:")
+                                .or_else(|| lt.strip_prefix("advancement:"))
+                                .or_else(|| lt.strip_prefix("structure:"))
+                                .or_else(|| lt.strip_prefix("biome:"))
+                                .or_else(|| lt.strip_prefix("dimension:"))
+                                .or_else(|| lt.strip_prefix("stat:"))
+                            {
                                 cur_task_detail = humanise(&unquote_snbt(r));
                             }
                         }
                         "rewards" => {
-                            if ind == 4 && lt == "{" {
+                            if !single_block_array && ind == 4 && lt == "{" && nested_depth == 0 {
                                 cur_rew_type.clear();
                                 cur_rew_detail.clear();
-                            } else if ind == 4 && lt == "}" {
-                                let label = if !cur_rew_detail.is_empty() {
-                                    format!("{}: {}", cur_rew_type, cur_rew_detail)
-                                } else if !cur_rew_type.is_empty() {
-                                    cur_rew_type.clone()
-                                } else {
-                                    "Recompensa".into()
-                                };
-                                rewards.push(label);
+                            } else if !single_block_array && ind == 4 && lt == "}" && nested_depth == 0 {
+                                flush_reward(&mut cur_rew_type, &mut cur_rew_detail, &mut rewards);
+                            } else if lt.ends_with('{') {
+                                nested_depth += 1;
+                            } else if lt == "}" && nested_depth > 0 {
+                                nested_depth -= 1;
                             } else if let Some(r) = lt.strip_prefix("type:") {
                                 cur_rew_type = unquote_snbt(r);
                             } else if let Some(r) = lt.strip_prefix("item:") {
                                 let u = unquote_snbt(r);
-                                if u != "{" {
+                                if u != "{" && !u.is_empty() {
                                     cur_rew_detail = humanise(&u);
                                 }
-                            } else if ind >= 6 && cur_rew_detail.is_empty() {
+                            } else if ind >= 5 && cur_rew_detail.is_empty() {
                                 if let Some(r) = lt.strip_prefix("id:") {
-                                    cur_rew_detail = humanise(&unquote_snbt(r));
+                                    let u = unquote_snbt(r);
+                                    if u.contains(':') {
+                                        cur_rew_detail = humanise(&u);
+                                    }
                                 }
                             } else if let Some(r) = lt.strip_prefix("xp:") {
                                 cur_rew_detail = format!("{} XP", r.trim());
@@ -2361,13 +2662,22 @@ fn parse_ftb_chapter_for_view(path: &Path, lang: &BTreeMap<String, Snbt>) -> Opt
                     }
                 }
                 if qtitle.is_empty() {
-                    qtitle = tasks.first().cloned().unwrap_or_else(|| qid.clone());
+                    qtitle = task_titles
+                        .first()
+                        .cloned()
+                        .or_else(|| (!qicon.is_empty()).then_some(qicon.clone()))
+                        .or_else(|| tasks.first().cloned())
+                        .unwrap_or_else(|| qid.clone());
+                }
+                if qicon_id.is_empty() {
+                    qicon_id = first_item_id;
                 }
                 quests.push(QuestNodeView {
                     id: qid,
                     title: qtitle,
                     subtitle: qsub,
                     description: qdesc,
+                    icon_id: qicon_id,
                     x: qx * 58.0,
                     y: qy * 54.0,
                     size: qsize,
@@ -2386,22 +2696,33 @@ fn parse_ftb_chapter_for_view(path: &Path, lang: &BTreeMap<String, Snbt>) -> Opt
         }
     }
     if ch_title.is_empty() {
-        ch_title = stem;
+        ch_title = humanise(&stem);
     }
-    Some(QuestChapterView { name: ch_title, system: "FTB Quests".into(), quests })
+    Some((
+        ch_group,
+        ch_order,
+        QuestChapterView {
+            id: if ch_id.is_empty() { stem } else { ch_id },
+            name: ch_title,
+            system: "FTB Quests".into(),
+            source_file: path.to_string_lossy().to_string(),
+            quests,
+        },
+    ))
 }
 
 /// Load every Odyssey Quests (Heracles) and FTB Quests chapter in `game_dir` for the in-app viewer.
+/// Uses lightweight filesystem checks rather than unzipping every mod jar so opening quests is instant.
 pub fn load_quest_tree(game_dir: &Path) -> QuestTreeView {
-    let reg = scan_registry(game_dir, None);
+    let heracles_dir = game_dir.join("config").join("heracles");
+    let ftb_root = game_dir.join("config").join("ftbquests").join("quests");
     let mut tree = QuestTreeView {
         chapters: vec![],
-        heracles_installed: reg.mod_ids.contains("heracles"),
-        ftb_installed: reg.mod_ids.contains("ftbquests"),
+        heracles_installed: heracles_dir.is_dir() || mods_has_hint(game_dir, &["heracles", "odyssey-quests"]),
+        ftb_installed: ftb_root.is_dir() || mods_has_hint(game_dir, &["ftb-quests", "ftbquests"]),
     };
 
     // 1. Odyssey Quests (Heracles)
-    let heracles_dir = game_dir.join("config").join("heracles");
     let groups = read_heracles_groups(&heracles_dir);
     let on_disk = scan_heracles_disk(&heracles_dir.join("quests"));
     let mut by_ch: BTreeMap<String, Vec<QuestNodeView>> = BTreeMap::new();
@@ -2424,6 +2745,11 @@ pub fn load_quest_tree(game_dir: &Path) -> QuestTreeView {
             .as_object()
             .map(|m| m.values().map(|r| r["title"].as_str().or(r["type"].as_str()).unwrap_or("Recompensa").to_string()).collect())
             .unwrap_or_default();
+        let icon_id = v["display"]["icon"]["item"]
+            .as_str()
+            .or_else(|| v["display"]["icon"]["id"].as_str())
+            .unwrap_or("")
+            .to_string();
         if let Some(gmap) = v["display"]["groups"].as_object() {
             for (gname, gval) in gmap {
                 let pos = gval["position"].as_array();
@@ -2434,6 +2760,7 @@ pub fn load_quest_tree(game_dir: &Path) -> QuestTreeView {
                     title: title.clone(),
                     subtitle: subtitle.clone(),
                     description: description.clone(),
+                    icon_id: icon_id.clone(),
                     x,
                     y,
                     size: 1.0,
@@ -2446,26 +2773,251 @@ pub fn load_quest_tree(game_dir: &Path) -> QuestTreeView {
     }
     let mut heracles_chs: Vec<QuestChapterView> = by_ch
         .into_iter()
-        .map(|(name, quests)| QuestChapterView { name, system: "Odyssey Quests".into(), quests })
+        .map(|(name, quests)| QuestChapterView {
+            id: heracles_folder_name(&name),
+            name: name.clone(),
+            system: "Odyssey Quests".into(),
+            source_file: heracles_folder_name(&name),
+            quests,
+        })
         .collect();
     heracles_chs.sort_by_key(|c| groups.iter().position(|g| g == &c.name).unwrap_or(999));
     tree.chapters.extend(heracles_chs);
 
     // 2. FTB Quests
-    let ftb_root = game_dir.join("config").join("ftbquests").join("quests");
-    let lang = read_ftb_lang_lines(&ftb_root);
+    let lang = load_ftb_view_lang(&ftb_root);
+    let ch_groups = load_ftb_chapter_groups(&ftb_root);
+    let mut ftb_chs: Vec<(usize, i32, QuestChapterView)> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(ftb_root.join("chapters")) {
         let mut files: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|s| s.to_str()) == Some("snbt")).collect();
         files.sort();
         for p in files {
-            if let Some(ch) = parse_ftb_chapter_for_view(&p, &lang) {
+            if let Some((gid, order, ch)) = parse_ftb_chapter_for_view(&p, &lang) {
                 if !ch.quests.is_empty() {
-                    tree.chapters.push(ch);
+                    let g_idx = ch_groups.iter().position(|(id, _)| id == &gid).unwrap_or(999);
+                    ftb_chs.push((g_idx, order, ch));
                 }
             }
         }
     }
+    ftb_chs.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.name.cmp(&b.2.name)));
+    tree.chapters.extend(ftb_chs.into_iter().map(|(_, _, ch)| ch));
     tree
+}
+
+/// Update one quest's title, subtitle and description directly on disk (FTB Quests SNBT or Heracles JSON).
+pub fn update_quest_text(
+    game_dir: &Path,
+    system: &str,
+    source_file: &str,
+    quest_id: &str,
+    new_title: &str,
+    new_subtitle: &str,
+    new_desc: &str,
+) -> Result<(), String> {
+    if system == "Odyssey Quests" {
+        let on_disk = scan_heracles_disk(&game_dir.join("config/heracles/quests"));
+        let path = on_disk
+            .get(quest_id)
+            .ok_or_else(|| format!("Missão '{quest_id}' não encontrada no disco."))?;
+        let text = std::fs::read_to_string(path).map_err(|e| format!("Falha ao ler missão: {e}"))?;
+        let mut v: Value = serde_json::from_str(&text).map_err(|e| format!("JSON inválido: {e}"))?;
+        v["display"]["title"]["text"] = json!(new_title.trim());
+        v["display"]["subtitle"]["text"] = json!(new_subtitle.trim());
+        let lines: Vec<String> = new_desc.lines().map(|l| l.to_string()).collect();
+        v["display"]["description"] = json!(lines);
+        return write_atomic(path, &format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_default()));
+    }
+
+    // FTB Quests SNBT: locate the quest block with `id: "<quest_id>"` and rewrite title/subtitle/description.
+    let path = Path::new(source_file);
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Falha ao ler capítulo: {e}"))?;
+    let lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    let mut i = 0;
+    let mut in_quests = false;
+    let mut found_range: Option<(usize, usize)> = None;
+    while i < lines.len() {
+        let indent = lines[i].bytes().take_while(|&b| b == b'\t').count();
+        let t = lines[i].trim();
+        if indent == 1 {
+            if t == "quests: [" {
+                in_quests = true;
+            } else if t == "]" {
+                in_quests = false;
+            }
+        } else if in_quests && indent == 2 && t == "{" {
+            let start = i;
+            let mut end = i;
+            let mut matched = false;
+            let mut j = i + 1;
+            while j < lines.len() {
+                let ind = lines[j].bytes().take_while(|&b| b == b'\t').count();
+                let lt = lines[j].trim();
+                if ind == 2 && lt == "}" {
+                    end = j;
+                    break;
+                }
+                if ind == 3 {
+                    if let Some(r) = lt.strip_prefix("id:") {
+                        if unquote_snbt(r) == quest_id {
+                            matched = true;
+                        }
+                    }
+                }
+                j += 1;
+            }
+            if matched && end > start {
+                found_range = Some((start, end));
+                break;
+            }
+            i = j;
+        }
+        i += 1;
+    }
+    let (start, end) = found_range.ok_or_else(|| format!("Missão '{quest_id}' não encontrada no capítulo."))?;
+    let mut out_lines: Vec<String> = Vec::with_capacity(lines.len() + 8);
+    out_lines.extend_from_slice(&lines[..=start]);
+    let mut k = start + 1;
+    let mut skip_desc = false;
+    while k < end {
+        let ind = lines[k].bytes().take_while(|&b| b == b'\t').count();
+        let lt = lines[k].trim();
+        if skip_desc {
+            if ind == 3 && lt == "]" {
+                skip_desc = false;
+            }
+            k += 1;
+            continue;
+        }
+        if ind == 3 {
+            if lt.starts_with("title:") || lt.starts_with("subtitle:") {
+                k += 1;
+                continue;
+            }
+            if lt == "description: [" {
+                skip_desc = true;
+                k += 1;
+                continue;
+            }
+            if lt.starts_with("description: [") && lt.ends_with(']') {
+                k += 1;
+                continue;
+            }
+        }
+        out_lines.push(lines[k].clone());
+        k += 1;
+    }
+    if !new_title.trim().is_empty() {
+        out_lines.push(format!("\t\t\ttitle: {}", snbt_quote(new_title.trim())));
+    }
+    if !new_subtitle.trim().is_empty() {
+        out_lines.push(format!("\t\t\tsubtitle: {}", snbt_quote(new_subtitle.trim())));
+    }
+    let desc_lines: Vec<&str> = new_desc.lines().collect();
+    if !desc_lines.is_empty() && !(desc_lines.len() == 1 && desc_lines[0].trim().is_empty()) {
+        out_lines.push("\t\t\tdescription: [".to_string());
+        for dl in desc_lines {
+            out_lines.push(format!("\t\t\t\t{}", snbt_quote(dl)));
+        }
+        out_lines.push("\t\t\t]".to_string());
+    }
+    out_lines.extend_from_slice(&lines[end..]);
+    write_atomic(path, &format!("{}\n", out_lines.join("\n")))
+}
+
+/// Rename an FTB Quests chapter directly in its `.snbt` file.
+pub fn rename_chapter(game_dir: &Path, system: &str, source_file: &str, new_name: &str) -> Result<(), String> {
+    let clean = new_name.trim();
+    if clean.is_empty() {
+        return Err("Digite um nome para o capítulo.".into());
+    }
+    if system != "FTB Quests" {
+        return Err("Para renomear capítulos do Odyssey Quests, peça à IA.".into());
+    }
+    let _ = game_dir;
+    let path = Path::new(source_file);
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Falha ao ler capítulo: {e}"))?;
+    let mut out: Vec<String> = Vec::new();
+    let mut replaced = false;
+    for line in text.lines() {
+        let ind = line.bytes().take_while(|&b| b == b'\t').count();
+        if ind == 1 && line.trim().starts_with("title:") {
+            out.push(format!("\ttitle: {}", snbt_quote(clean)));
+            replaced = true;
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    if !replaced {
+        if let Some(pos) = out.iter().position(|l| l.trim().starts_with("id:")) {
+            out.insert(pos + 1, format!("\ttitle: {}", snbt_quote(clean)));
+        }
+    }
+    write_atomic(path, &format!("{}\n", out.join("\n")))
+}
+
+fn hex16(seed: &str) -> String {
+    let mut h = sha1_smol::Sha1::new();
+    h.update(seed.as_bytes());
+    h.digest().to_string()[..16].to_ascii_uppercase()
+}
+
+/// Create a starter chapter directly on disk (FTB Quests by default, or Heracles if already in use).
+pub fn create_chapter_starter(game_dir: &Path, title: &str) -> Result<String, String> {
+    let clean = title.trim();
+    if clean.is_empty() {
+        return Err("Digite o nome do novo capítulo.".into());
+    }
+    let heracles_dir = game_dir.join("config/heracles");
+    let ftb_dir = game_dir.join("config/ftbquests/quests");
+    if heracles_dir.is_dir() && !ftb_dir.is_dir() {
+        write_quests(&json!({
+            "gameDir": game_dir.to_string_lossy(),
+            "chapter": clean,
+            "quests": [{
+                "id": "inicio",
+                "title": clean,
+                "subtitle": "Primeiro passo deste capítulo",
+                "description": ["Complete esta etapa para abrir o restante da trilha."],
+                "icon": "minecraft:book",
+                "tasks": [{"kind": "manual", "text": "Ler e começar o capítulo"}],
+                "rewards": [{"kind": "xp", "xp": 25}]
+            }]
+        }))?;
+        return Ok(clean.to_string());
+    }
+    // FTB Quests starter SNBT chapter
+    std::fs::create_dir_all(ftb_dir.join("chapters")).map_err(|e| format!("Falha ao criar pasta: {e}"))?;
+    let slug: String = clean
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_string();
+    let slug = if slug.is_empty() { "novo_capitulo".into() } else { slug };
+    let mut path = ftb_dir.join("chapters").join(format!("{slug}.snbt"));
+    let mut suffix = 2usize;
+    while path.exists() {
+        path = ftb_dir.join("chapters").join(format!("{slug}_{suffix}.snbt"));
+        suffix += 1;
+    }
+    let ch_id = hex16(&format!("ch:{clean}:{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(1)));
+    let q_id = hex16(&format!("q1:{clean}:{ch_id}"));
+    let t_id = hex16(&format!("t1:{clean}:{q_id}"));
+    let r_id = hex16(&format!("r1:{clean}:{q_id}"));
+    let snbt = format!(
+        "{{\n\tdefault_hide_dependency_lines: false\n\tdefault_quest_shape: \"rsquare\"\n\tfilename: {}\n\tgroup: \"\"\n\ticon: \"minecraft:book\"\n\tid: {}\n\torder_index: 99\n\tquest_links: [ ]\n\tquests: [\n\t\t{{\n\t\t\tdescription: [\n\t\t\t\t\"Complete esta missão para iniciar o capítulo.\"\n\t\t\t]\n\t\t\tid: {}\n\t\t\trewards: [{{\n\t\t\t\tid: {}\n\t\t\t\ttype: \"xp\"\n\t\t\t\txp: 25\n\t\t\t}}]\n\t\t\tsubtitle: \"Primeiro passo\"\n\t\t\ttasks: [{{\n\t\t\t\tid: {}\n\t\t\t\ttitle: \"Começar\"\n\t\t\t\ttype: \"checkmark\"\n\t\t\t}}]\n\t\t\ttitle: {}\n\t\t\tx: 0.0d\n\t\t\ty: 0.0d\n\t\t}}\n\t]\n\ttitle: {}\n}}\n",
+        snbt_quote(path.file_stem().and_then(|s| s.to_str()).unwrap_or("chapter")),
+        snbt_quote(&ch_id),
+        snbt_quote(&q_id),
+        snbt_quote(&r_id),
+        snbt_quote(&t_id),
+        snbt_quote(clean),
+        snbt_quote(clean),
+    );
+    write_atomic(&path, &snbt)?;
+    Ok(clean.to_string())
 }
 
 #[cfg(test)]
@@ -2613,6 +3165,16 @@ mod tests {
         assert_eq!(tree.chapters[0].name, "Mining");
         assert_eq!(tree.chapters[0].quests.len(), 2);
         assert!(tree.chapters[0].quests.iter().any(|q| q.title == "Start Mining"));
+
+        // Multiline tasks: [{ ... }] like Prominence II SNBT files
+        std::fs::write(
+            root.join("config/ftbquests/quests/chapters/ae2_multiline.snbt"),
+            "{\n\tid: \"AABBCCDD11223344\"\n\torder_index: 1\n\ttitle: \"AE2\"\n\tquests: [\n\t\t{\n\t\t\tid: \"1122334455667788\"\n\t\t\tdependencies: [\"0000111122223333\"]\n\t\t\ttasks: [{\n\t\t\t\tid: \"9988776655443322\"\n\t\t\t\titem: {\n\t\t\t\t\tCount: 1\n\t\t\t\t\tid: \"ae2:certus_quartz_wrench\"\n\t\t\t\t}\n\t\t\t\ttype: \"item\"\n\t\t\t}]\n\t\t\ttitle: \"Wrench\"\n\t\t\tx: 1.0d\n\t\t\ty: 2.0d\n\t\t}\n\t]\n}\n",
+        )
+        .unwrap();
+        let tree2 = load_quest_tree(&root);
+        let ae2 = tree2.chapters.iter().find(|c| c.name == "AE2").unwrap();
+        assert_eq!(ae2.quests[0].tasks[0], "item: Certus Quartz Wrench");
 
         let _ = std::fs::remove_dir_all(&root);
     }

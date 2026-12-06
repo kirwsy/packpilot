@@ -103,19 +103,54 @@ Você escolhe o provedor e o modelo direto no seletor do chat ou em **Configura�
 
 ---
 
+## CurseForge (opcional)
+
+Clique no botão **CurseForge** na barra de cima (laranja = desconectado, verde = conectado), crie uma chave grátis em [console.curseforge.com](https://console.curseforge.com), cole e clique em **Testar chave**. Com ela, a IA instala mods e **modpacks completos** direto do CurseForge.
+
+Sem chave o app continua funcionando: mods da FTB (FTB Library, Quests, Teams, Chunks…) são baixados direto do servidor oficial da FTB, e o resto vem do Modrinth.
+
+---
+
+## Legenda
+
+| Símbolo | Significado |
+| :--- | :--- |
+| **● CurseForge** (verde) | Chave do CurseForge conectada |
+| **○ CurseForge** (laranja) | Sem chave — o app usa Modrinth e o servidor da FTB |
+| **Saúde do modpack** verde / laranja / vermelho | Tudo certo / avisos / problemas que podem causar crash |
+| ✖ (vermelho) | Problema que faz o jogo fechar (biblioteca faltando, mod duplicado, loader errado) |
+| • (laranja) | Aviso (por exemplo, shader sem Iris) |
+| 🔧 **Completar sozinho (sem chave)** | Baixa as bibliotecas que faltam sem remover nada |
+| `.jar.disabled` | Mod desativado (não apagado) |
+
+---
+
+## Novidades da versão 0.2.0
+
+- **Modpacks prontos não são mais "consertados" apagando mods**: a IA completa o que falta em vez de remover.
+- **Bibliotecas faltando instaladas sozinhas, sem chave**: logo depois de instalar um modpack e pelo botão **Completar sozinho** na Saúde do modpack.
+- **Modpacks originais do CurseForge** instalados pelo Prism (com a chave conectada).
+- **Botão CurseForge** na barra de cima para colar a chave.
+- **Troca da versão do NeoForge** pela IA quando um mod pede uma mais nova, e aviso disso na Saúde do modpack.
+- **Correções feitas na instância do Prism não são mais desfeitas** ao abrir o jogo.
+
+---
+
 ## Como usar
 
 ### Windows
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.1.0-windows-x64.exe`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.2.0-windows-x64.exe`** (ou o `.zip`).
 2. Abra o executável diretamente — não precisa instalar.
 
 ### macOS (Apple Silicon M1–M4 e Intel)
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.1.0-macos-universal.dmg`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.2.0-macos-universal.dmg`** (ou o `.zip`).
 2. Abra o `.dmg` e arraste o **Packpilot.app** para a pasta **Aplicativos** (*Applications*).
 3. Na primeira vez que abrir, se o macOS avisar sobre desenvolvedor não identificado, clique com o botão direito em **Packpilot.app** → **Abrir** → **Abrir** (ou em *Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim*).
 
 ### Primeiros passos
 - Clique no seletor de IA no canto inferior direito do chat (ou em **Configurações**) para conectar sua IA preferida.
+- (Opcional) Clique em **CurseForge** na barra de cima e cole sua chave grátis.
+- Se um modpack fechar ao abrir: vá em **Instalados → Saúde e FPS → Completar sozinho**, ou peça no chat "meu modpack está crashando".
 - Digite o que deseja instalar ou abra as abas **Instalados**, **Portar**, **Servidor** ou **Missões**.
 
 ---

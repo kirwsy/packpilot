@@ -597,6 +597,21 @@ pub fn resolve_agy_model_for_effort(model: &str, effort: &str) -> String {
     }
 }
 
+/// `agy` refuses `--effort` when the model id already carries an effort suffix
+/// (e.g. `--model gemini-4-neon-xhigh --effort max` → "conflicts with --effort"),
+/// so the flag is only sent for ids without a suffix (orchestrators, unknown ids).
+pub fn agy_effort_flag(resolved_model: &str, effort: &str) -> Option<String> {
+    let e = effort.trim();
+    if e.is_empty() {
+        return None;
+    }
+    let m = resolved_model.trim();
+    if ["-low", "-medium", "-high", "-xhigh", "-max"].iter().any(|suf| m.ends_with(suf)) {
+        return None;
+    }
+    Some(e.to_string())
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CliStatus {
     pub id: String,
@@ -1006,13 +1021,38 @@ pub fn install_or_update(id: &str) -> Result<String, String> {
 
 // ---------- Non-interactive CLI chat + tool-calling protocol ----------
 
-fn build_cli_prompt(system: &str, msgs: &[Msg], tools: &[ToolDef]) -> String {
+fn collect_recent_images(msgs: &[Msg]) -> Vec<crate::storage::ImageAttachment> {
+    let mut out = Vec::new();
+    for m in msgs.iter().rev() {
+        if let Msg::UserWithImages { images, .. } = m {
+            for img in images.iter().rev() {
+                if std::path::Path::new(&img.path).is_file() {
+                    out.push(img.clone());
+                    if out.len() >= 4 {
+                        break;
+                    }
+                }
+            }
+            if !out.is_empty() {
+                break;
+            }
+        }
+    }
+    out.reverse();
+    out
+}
+
+fn build_cli_prompt(system: &str, msgs: &[Msg], tools: &[ToolDef], cli_id: &str) -> String {
+    let has_images = msgs.iter().any(|m| matches!(m, Msg::UserWithImages { images, .. } if !images.is_empty()));
     let mut p = String::new();
     p.push_str(system);
     p.push_str("\n\n");
     if !tools.is_empty() {
         p.push_str("# Tool calling protocol (CRITICAL)\n");
         p.push_str("You do NOT have shell or filesystem access directly — instead, Packpilot runs your tools for you.\n");
+        if has_images && cli_id == "cli_gemini" {
+            p.push_str("EXCEPTION FOR ATTACHED IMAGES: The user attached screenshot/image file(s) listed in <attached_image path=\"...\"/>. Use your built-in file viewer tool ONLY to open and visually inspect those image files so you can read the error message, crash screen, or launcher dialog shown in them; then respond normally with ```modbot_tool blocks or plain text.\n");
+        }
         p.push_str("Whenever you need to call one or more tools, reply ONLY with fenced blocks named `modbot_tool` containing valid JSON:\n");
         p.push_str("```modbot_tool\n{\"name\": \"tool_name\", \"arguments\": {\"key\": \"value\"}}\n```\n");
         p.push_str("You may emit multiple ```modbot_tool blocks in one reply to batch calls (e.g. downloading several mods at once).\n");
@@ -1031,6 +1071,14 @@ fn build_cli_prompt(system: &str, msgs: &[Msg], tools: &[ToolDef]) -> String {
                 p.push_str("\n[USER]\n");
                 p.push_str(text);
                 p.push('\n');
+            }
+            Msg::UserWithImages { text, images } => {
+                p.push_str("\n[USER]\n");
+                p.push_str(text);
+                p.push('\n');
+                for img in images {
+                    p.push_str(&format!("<attached_image name=\"{}\" path=\"{}\" />\n", img.name, img.path));
+                }
             }
             Msg::Assistant { text, tool_calls } => {
                 p.push_str("\n[ASSISTANT]\n");
@@ -1230,23 +1278,59 @@ fn run_with_stdin(bin: &str, args: &[String], stdin_text: &str) -> Result<(bool,
     ))
 }
 
+fn parse_claude_stream_json_output(ok: bool, stdout: &str, stderr: &str, label: &str) -> Result<String, String> {
+    let mut result_text: Option<String> = None;
+    let mut assistant_chunks = String::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else { continue };
+        match v["type"].as_str() {
+            Some("result") => {
+                if let Some(r) = v["result"].as_str().filter(|s| !s.trim().is_empty()) {
+                    result_text = Some(r.to_string());
+                }
+            }
+            Some("assistant") => {
+                if let Some(arr) = v["message"]["content"].as_array() {
+                    for b in arr {
+                        if b["type"].as_str() == Some("text") {
+                            if let Some(t) = b["text"].as_str() {
+                                assistant_chunks.push_str(t);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(t) = result_text {
+        return Ok(t);
+    }
+    if !assistant_chunks.trim().is_empty() {
+        return Ok(assistant_chunks);
+    }
+    if !ok {
+        let err = if !stderr.trim().is_empty() { stderr } else { stdout };
+        return Err(friendly_cli_error(label, err));
+    }
+    Ok(stdout.to_string())
+}
+
 /// Run one turn through the chosen CLI provider (`cli_chatgpt`, `cli_claude`, `cli_gemini`, `cli_opencode`).
 pub fn chat_cli(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) -> Result<Reply, String> {
     let id = cfg.cli_id.as_str();
     let spec = cli_spec(id).ok_or_else(|| format!("Provedor CLI \"{id}\" não reconhecido."))?;
-    let prompt = build_cli_prompt(system, msgs, tools);
+    let recent_images = collect_recent_images(msgs);
+    let prompt = build_cli_prompt(system, msgs, tools, id);
     let model = cfg.model.trim();
 
     let raw_output = match id {
         "cli_claude" => {
-            let mut args: Vec<String> = vec![
-                "-p".into(),
-                "--output-format".into(),
-                "text".into(),
-                "--no-session-persistence".into(),
-                "--tools".into(),
-                "".into(),
-            ];
+            let mut args: Vec<String> = vec!["-p".into(), "--no-session-persistence".into(), "--tools".into(), "".into()];
             if !model.is_empty() {
                 args.push("--model".into());
                 args.push(model.into());
@@ -1256,12 +1340,37 @@ pub fn chat_cli(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) -
                 args.push("--effort".into());
                 args.push(effort.into());
             }
-            let (ok, stdout, stderr) = run_with_stdin("claude", &args, &prompt)?;
-            if !ok && stdout.trim().is_empty() {
-                let err = if !stderr.trim().is_empty() { stderr } else { stdout };
-                return Err(friendly_cli_error(spec.label, &err));
+            if recent_images.is_empty() {
+                args.push("--output-format".into());
+                args.push("text".into());
+                let (ok, stdout, stderr) = run_with_stdin("claude", &args, &prompt)?;
+                if !ok && stdout.trim().is_empty() {
+                    let err = if !stderr.trim().is_empty() { stderr } else { stdout };
+                    return Err(friendly_cli_error(spec.label, &err));
+                }
+                stdout
+            } else {
+                args.push("--input-format".into());
+                args.push("stream-json".into());
+                args.push("--output-format".into());
+                args.push("stream-json".into());
+                args.push("--verbose".into());
+                let mut content = vec![json!({"type": "text", "text": prompt})];
+                for img in &recent_images {
+                    if let Some((mime, b64)) = crate::storage::encode_image_for_ai(std::path::Path::new(&img.path)) {
+                        content.push(json!({
+                            "type": "image",
+                            "source": {"type": "base64", "media_type": mime, "data": b64}
+                        }));
+                    }
+                }
+                let payload = format!(
+                    "{}\n",
+                    json!({"type": "user", "message": {"role": "user", "content": content}})
+                );
+                let (ok, stdout, stderr) = run_with_stdin("claude", &args, &payload)?;
+                parse_claude_stream_json_output(ok, &stdout, &stderr, spec.label)?
             }
-            stdout
         }
         "cli_chatgpt" => {
             let tmp_out = std::env::temp_dir().join(format!(
@@ -1285,6 +1394,10 @@ pub fn chat_cli(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) -
             if !effort.is_empty() {
                 args.push("-c".into());
                 args.push(format!("model_reasoning_effort=\"{effort}\""));
+            }
+            for img in &recent_images {
+                args.push("-i".into());
+                args.push(img.path.clone());
             }
             args.push("-".into());
             let (ok, stdout, stderr) = run_with_stdin("codex", &args, &prompt)?;
@@ -1312,13 +1425,14 @@ pub fn chat_cli(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) -
             ];
             let effort = cfg.effort.trim();
             let resolved_model = resolve_agy_model_for_effort(model, effort);
+            let effort_flag = agy_effort_flag(&resolved_model, effort);
             if !resolved_model.is_empty() {
                 args.push("--model".into());
                 args.push(resolved_model);
             }
-            if !effort.is_empty() {
+            if let Some(e) = effort_flag {
                 args.push("--effort".into());
-                args.push(effort.into());
+                args.push(e);
             }
             let payload = format!(
                 "{}\n",
@@ -1354,6 +1468,10 @@ pub fn chat_cli(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) -
             let _ = std::fs::write(&tmp_in, prompt.as_bytes());
             args.push("-f".into());
             args.push(tmp_in.to_string_lossy().to_string());
+            for img in &recent_images {
+                args.push("-f".into());
+                args.push(img.path.clone());
+            }
             args.push("Siga exatamente as instruções e a conversa do arquivo anexado.".into());
             let (ok, stdout, stderr) = run_with_stdin("opencode", &args, "")?;
             let _ = std::fs::remove_file(&tmp_in);
@@ -1451,6 +1569,21 @@ claude-opus-5-5-high\tClaude Opus 5.5 (High)
         assert_eq!(resolve_agy_model_for_effort("gemini-4-neon", "xhigh"), "gemini-4-neon-xhigh");
         assert_eq!(resolve_agy_model_for_effort("claude-opus-5-5", "xhigh"), "claude-opus-5-5-high");
         assert_eq!(resolve_agy_model_for_effort("gemini-pro-orchestrator-neon", "low"), "gemini-pro-orchestrator-neon");
+    }
+
+    #[test]
+    fn agy_effort_flag_skips_models_that_already_carry_an_effort() {
+        // Variant ids already encode the effort: `agy` rejects an extra --effort ("conflicts with --effort").
+        assert_eq!(agy_effort_flag("gemini-4-hydrogen-medium", "high"), None);
+        assert_eq!(agy_effort_flag("gemini-4-neon-xhigh", "max"), None);
+        assert_eq!(agy_effort_flag("claude-opus-5-5-high", "xhigh"), None);
+        // Ids without a suffix still receive the chosen effort; empty effort sends nothing.
+        assert_eq!(agy_effort_flag("gemini-pro-orchestrator-neon", "low"), Some("low".to_string()));
+        assert_eq!(agy_effort_flag("gemini-4-neon-high", ""), None);
+        // End to end: the model PackPilot resolves for "max" never pairs with a conflicting flag.
+        let resolved = resolve_agy_model_for_effort("gemini-4-neon", "max");
+        assert_eq!(resolved, "gemini-4-neon-xhigh");
+        assert_eq!(agy_effort_flag(&resolved, "max"), None);
     }
 
     #[test]

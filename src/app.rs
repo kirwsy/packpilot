@@ -1,8 +1,9 @@
-//! The window, laid out like the original Modbot: a top bar (settings, Chat |
+﻿//! The window, laid out like the original Modbot: a top bar (settings, Chat |
 //! Instalados, the mark, Histórico and Nova conversa), the version/loader/mode
 //! row, the home screen with idea chips and popular mods, and the message box.
 //! Settings is where the person picks their own AI.
 
+mod extras;
 mod server_page;
 
 use crate::agent::{self, Event, RunInput};
@@ -188,7 +189,26 @@ impl Default for PortForm {
     }
 }
 
-/// In-app quest tree viewer ("Missões" tab).
+struct EditQuestModal {
+    quest_id: String,
+    source_file: String,
+    system: String,
+    chapter_name: String,
+    title: String,
+    subtitle: String,
+    desc: String,
+    ai_note: String,
+}
+
+struct EditChapterModal {
+    chapter_name: String,
+    source_file: String,
+    system: String,
+    new_name: String,
+    ai_note: String,
+}
+
+/// In-app quest tree viewer ("Missões" tab & "Instalados -> Missões").
 struct QuestViewer {
     source: usize,
     other: String,
@@ -198,6 +218,22 @@ struct QuestViewer {
     selected_id: Option<String>,
     pan: Vec2,
     zoom: f32,
+    fit_needed: bool,
+    drag_offsets: std::collections::HashMap<String, Vec2>,
+    dragging_quest: Option<String>,
+    search: String,
+    notice: Option<(bool, String)>,
+    item_textures: std::collections::HashMap<String, egui::TextureHandle>,
+    item_icons_dir: String,
+    item_icons_rx: Option<Receiver<Vec<(String, usize, usize, Vec<u8>)>>>,
+    item_icons_requested: std::collections::HashSet<String>,
+    add_chapter_open: bool,
+    add_chapter_name: String,
+    add_chapter_prompt: String,
+    edit_quest: Option<EditQuestModal>,
+    edit_chapter: Option<EditChapterModal>,
+    /// Show every chapter tab instead of the first two rows.
+    chapters_expanded: bool,
 }
 
 impl Default for QuestViewer {
@@ -211,6 +247,21 @@ impl Default for QuestViewer {
             selected_id: None,
             pan: Vec2::ZERO,
             zoom: 1.0,
+            fit_needed: true,
+            drag_offsets: std::collections::HashMap::new(),
+            dragging_quest: None,
+            search: String::new(),
+            notice: None,
+            item_textures: std::collections::HashMap::new(),
+            item_icons_dir: String::new(),
+            item_icons_rx: None,
+            item_icons_requested: std::collections::HashSet::new(),
+            add_chapter_open: false,
+            add_chapter_name: String::new(),
+            add_chapter_prompt: String::new(),
+            edit_quest: None,
+            edit_chapter: None,
+            chapters_expanded: false,
         }
     }
 }
@@ -225,6 +276,16 @@ struct InstalledCache {
     mods: Vec<FileEntry>,
     shaders: Vec<FileEntry>,
     packs: Vec<FileEntry>,
+    snaps_count: usize,
+    detected_mc: Option<String>,
+    detected_loader: Option<String>,
+}
+
+struct ModVisualItem {
+    display_name: Option<String>,
+    version: Option<String>,
+    texture: Option<egui::TextureHandle>,
+    circle_texture: Option<egui::TextureHandle>,
 }
 
 struct Pending {
@@ -240,6 +301,21 @@ struct ChatAttachment {
     is_mrpack: bool,
     /// Extracted UTF-8 text content (tail-capped for logs) for text/log/config files.
     content: Option<String>,
+    /// Persisted local screenshot/image ready to send to the AI and preview in chat.
+    image: Option<storage::ImageAttachment>,
+}
+
+enum ChatImageState {
+    Loading,
+    Ready { tex: egui::TextureHandle, size: [usize; 2] },
+    Failed,
+}
+
+#[derive(Clone)]
+struct LightboxState {
+    pack_title: String,
+    photos: Vec<storage::ModpackPhoto>,
+    index: usize,
 }
 
 pub struct App {
@@ -269,10 +345,18 @@ pub struct App {
     profile_idx: usize,
     installed_custom_dir: String,
     installed: Option<InstalledCache>,
+    installed_filter: String,
+    mod_visuals: std::collections::HashMap<String, ModVisualItem>,
+    mod_visuals_dir: String,
+    mod_visuals_rx: Vec<(String, Receiver<Vec<crate::mod_icons::ModVisualMeta>>)>,
     installed_notice: Option<(bool, String)>,
+    installed_scroll_top: bool,
     pending_remove: Option<Pending>,
     health_rx: Option<Receiver<crate::health::HealthReport>>,
     health_report: Option<(String, crate::health::HealthReport)>,
+    /// "Completar sozinho": missing libraries being installed in the background, and its result line.
+    libfix_rx: Option<Receiver<Result<serde_json::Value, String>>>,
+    libfix_msg: Option<(String, bool)>,
     // 1-click Modrinth updater + snapshot backups (Installed page)
     update_check_rx: Option<Receiver<Result<crate::updater::UpdatePlan, String>>>,
     update_plan: Option<(String, crate::updater::UpdatePlan)>,
@@ -280,6 +364,18 @@ pub struct App {
     show_backups: bool,
     backup_busy_rx: Option<Receiver<Result<String, String>>>,
     pending_restore: Option<(String, String, String)>,
+    ram_shader_tier: minecraft::ShaderRamTier,
+    ram_selected_gb: u64,
+    ram_cached: Option<(String, minecraft::ShaderRamTier, minecraft::RamPlan)>,
+    installed_launchers: Option<Vec<minecraft::DetectedLauncher>>,
+    launch_rx: Option<Receiver<Result<serde_json::Value, String>>>,
+    launch_progress_rx: Option<Receiver<String>>,
+    launch_status: Option<String>,
+    pending_delete_pack: Option<minecraft::DeleteModpackSurvey>,
+    delete_pack_rx: Option<Receiver<Result<serde_json::Value, String>>>,
+    import_pack_rx: Option<Receiver<Result<serde_json::Value, String>>>,
+    import_pack_progress_rx: Option<Receiver<String>>,
+    import_pack_status: Option<String>,
     // Settings page
     show_key: bool,
     models: Vec<String>,
@@ -307,6 +403,20 @@ pub struct App {
     brand_tex: Option<egui::TextureHandle>,
     // "Servidor" page (hosting)
     srv: server_page::ServerPage,
+    // Safety check, mod map, CurseForge and the "nova versão" notice
+    ex: extras::Extras,
+    // Chat modpack photo gallery & lightbox
+    chat_images: std::collections::HashMap<String, ChatImageState>,
+    chat_image_tx: std::sync::mpsc::Sender<(String, Option<(usize, usize, Vec<u8>)>)>,
+    chat_image_rx: Receiver<(String, Option<(usize, usize, Vec<u8>)>)>,
+    paste_img_rx: Option<Receiver<(bool, Vec<storage::ImageAttachment>)>>,
+    paste_notice: Option<String>,
+    prev_ctrl_v: bool,
+    last_paste_instant: Option<std::time::Instant>,
+    expanded_pack_cards: std::collections::HashSet<String>,
+    pack_card_filters: std::collections::HashMap<String, String>,
+    pack_card_tabs: std::collections::HashMap<String, String>,
+    lightbox: Option<LightboxState>,
 }
 
 impl App {
@@ -341,11 +451,60 @@ impl App {
             "cli_gemini".into()
         };
         let env_view = std::env::var("MBL_VIEW").ok();
+        let (chat_image_tx, chat_image_rx) = channel();
+        if env_view.as_deref() == Some("modpack-preview") {
+            let mut sample = Chat::new();
+            sample.title = "Isabel's Aeroscapes".into();
+            sample.items = vec![
+                Item::User("Isabel's Aeroscapes me mostra esse aqui e fala o que tem nele".into()),
+                Item::Tool {
+                    label: "Vendo fotos e conteúdo de Isabel's Aeroscapes".into(),
+                    ok: Some(true),
+                    detail: "4 foto(s) · 78 mods principais".into(),
+                },
+                Item::ModpackCard(storage::ModpackPreview {
+                    id: "modrinth:x308hQIU".into(),
+                    title: "Isabel's Aeroscapes [for Create Aeronautics]".into(),
+                    slug: "aeroscapes".into(),
+                    source: "Modrinth".into(),
+                    description: "Sobrevivência imersiva em ilhas flutuantes feita para explorar de dirigível com Create: Aeronautics.".into(),
+                    icon_url: String::new(),
+                    mc_version: "1.21.1".into(),
+                    loader: "NeoForge".into(),
+                    downloads: 15_458,
+                    total_files: 132,
+                    total_mb: 400,
+                    mods_count: 78,
+                    libraries_count: 54,
+                    shaders_count: 1,
+                    resourcepacks_count: 2,
+                    quests_info: "FTB Quests (4 capítulos)".into(),
+                    photos: vec![
+                        storage::ModpackPhoto { url: "sample://sky1".into(), raw_url: "sample://sky1".into(), title: "Pôr do sol nas nuvens".into(), description: "Ilhas flutuantes sobre o mar de nuvens".into() },
+                        storage::ModpackPhoto { url: "sample://sky2".into(), raw_url: "sample://sky2".into(), title: "Cachoeiras aéreas".into(), description: "Aquíferos na base das ilhas".into() },
+                        storage::ModpackPhoto { url: "sample://sky3".into(), raw_url: "sample://sky3".into(), title: "Base nas alturas".into(), description: "Construção e dirigíveis".into() },
+                    ],
+                    contents: vec![
+                        storage::ModpackContentEntry { name: "Create: Aeronautics".into(), summary: "Dirigíveis e máquinas voadoras com física realista".into(), kind: "mod".into() },
+                        storage::ModpackContentEntry { name: "Terralith".into(), summary: "Mais de 150 biomas e geração de mundo".into(), kind: "mod".into() },
+                        storage::ModpackContentEntry { name: "Sodium".into(), summary: "Otimização de FPS e renderização".into(), kind: "mod".into() },
+                        storage::ModpackContentEntry { name: "Complementary Unbound".into(), summary: "Shader realista otimizado".into(), kind: "shader".into() },
+                        storage::ModpackContentEntry { name: "Fresh Animations".into(), summary: "Animações mais vivas para mobs".into(), kind: "resourcepack".into() },
+                        storage::ModpackContentEntry { name: "Architectury API".into(), summary: "Biblioteca de compatibilidade".into(), kind: "library".into() },
+                    ],
+                    page_url: "https://modrinth.com/modpack/aeroscapes".into(),
+                }),
+                Item::Assistant("O **Isabel's Aeroscapes** é um modpack de sobrevivência em ilhas flutuantes para **Minecraft 1.21.1 (NeoForge)** (~400 MB, 132 arquivos).\n\n- **Aeronaves & Tecnologia:** Create e Create: Aeronautics para construir dirigíveis reais.\n- **Exploração & Biomas:** Terralith (+150 biomas), ruínas, planadores e ganchos.\n- **Visual & Missões:** Inclui shader Complementary Unbound, texturas Fresh Animations e livro de missões FTB Quests.\n\nQuer que eu instale ele para você agora?".into()),
+            ];
+            chats[0] = sample;
+        }
         if screenshot.is_none() {
             // Servers marked "turn on with the app", and Docker servers still running.
             crate::hosting::autostart_all();
         }
         let initial_picker_prov = std::env::var("MBL_PICKER").unwrap_or_else(|_| initial_cli_sel.clone());
+        // Ask GitHub once per start for a newer Packpilot (never during a screenshot check).
+        let check_release = screenshot.is_none() && std::env::var("MBL_NO_UPDATE_CHECK").is_err();
         App {
             saved_settings: settings.clone(),
             settings,
@@ -353,7 +512,7 @@ impl App {
             current: 0,
             view: match env_view.as_deref() {
                 Some("settings") => View::Settings,
-                Some("installed") => View::Installed,
+                Some("installed") | Some("modmap") | Some("curseforge") | Some("security") | Some("installed-quests") => View::Installed,
                 Some("port") | Some("share") | Some("export") | Some("serverpack") => View::Port,
                 Some("server") | Some("server-lan") | Some("server-net") => View::Server,
                 Some("quests") => View::Quests,
@@ -393,16 +552,35 @@ impl App {
             profile_idx: 0,
             installed_custom_dir: String::new(),
             installed: None,
+            installed_filter: String::new(),
+            mod_visuals: std::collections::HashMap::new(),
+            mod_visuals_dir: String::new(),
+            mod_visuals_rx: vec![],
             installed_notice: None,
+            installed_scroll_top: false,
             pending_remove: None,
             health_rx: None,
             health_report: None,
+            libfix_rx: None,
+            libfix_msg: None,
             update_check_rx: None,
             update_plan: None,
             update_apply_rx: None,
             show_backups: false,
             backup_busy_rx: None,
             pending_restore: None,
+            ram_shader_tier: minecraft::ShaderRamTier::Auto,
+            ram_selected_gb: 0,
+            ram_cached: None,
+            installed_launchers: None,
+            launch_rx: None,
+            launch_progress_rx: None,
+            launch_status: None,
+            pending_delete_pack: None,
+            delete_pack_rx: None,
+            import_pack_rx: None,
+            import_pack_progress_rx: None,
+            import_pack_status: None,
             show_key: false,
             models: vec![],
             models_rx: None,
@@ -429,6 +607,28 @@ impl App {
                 Some("server-net") => server_page::SrvTab::Network,
                 _ => server_page::SrvTab::Servers,
             }),
+            ex: extras::Extras::new(check_release),
+            chat_images: {
+                let mut map = std::collections::HashMap::new();
+                if env_view.as_deref() == Some("modpack-preview") {
+                    for (idx, key) in ["sample://sky1", "sample://sky2", "sample://sky3"].iter().enumerate() {
+                        let (w, h, px) = sample_preview_image(idx);
+                        let tex = cc.egui_ctx.load_texture(format!("sample-{idx}"), egui::ColorImage::from_rgba_unmultiplied([w, h], &px), egui::TextureOptions::LINEAR);
+                        map.insert((*key).to_string(), ChatImageState::Ready { tex, size: [w, h] });
+                    }
+                }
+                map
+            },
+            chat_image_tx,
+            chat_image_rx,
+            paste_img_rx: None,
+            paste_notice: None,
+            prev_ctrl_v: false,
+            last_paste_instant: None,
+            expanded_pack_cards: std::collections::HashSet::new(),
+            pack_card_filters: std::collections::HashMap::new(),
+            pack_card_tabs: std::collections::HashMap::new(),
+            lightbox: None,
         }
     }
 
@@ -649,6 +849,142 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(180));
             }
         }
+        if !self.mod_visuals_rx.is_empty() {
+            let mut idx = 0;
+            while idx < self.mod_visuals_rx.len() {
+                let mut disconnected = false;
+                let dir_key = self.mod_visuals_rx[idx].0.clone();
+                loop {
+                    match self.mod_visuals_rx[idx].1.try_recv() {
+                        Ok(batch) => {
+                            for m in batch {
+                                let k = format!("{dir_key}\n{}", crate::mod_icons::canonical_filename(&m.file));
+                                let (tex, circle_tex) = match m.icon_rgba {
+                                    Some((w, h, px)) => {
+                                        let sq = ctx.load_texture(
+                                            format!("modicon-{k}"),
+                                            egui::ColorImage::from_rgba_unmultiplied([w, h], &px),
+                                            egui::TextureOptions::LINEAR,
+                                        );
+                                        let circ_px = crate::mod_icons::circle_masked_rgba(w, h, &px);
+                                        let circ = ctx.load_texture(
+                                            format!("modicon-circle-{k}"),
+                                            egui::ColorImage::from_rgba_unmultiplied([w, h], &circ_px),
+                                            egui::TextureOptions::LINEAR,
+                                        );
+                                        (Some(sq), Some(circ))
+                                    }
+                                    None => (None, None),
+                                };
+                                let entry = self.mod_visuals.entry(k).or_insert_with(|| ModVisualItem {
+                                    display_name: None,
+                                    version: None,
+                                    texture: None,
+                                    circle_texture: None,
+                                });
+                                if m.display_name.is_some() {
+                                    entry.display_name = m.display_name;
+                                }
+                                if m.version.is_some() {
+                                    entry.version = m.version;
+                                }
+                                if tex.is_some() {
+                                    entry.texture = tex;
+                                }
+                                if circle_tex.is_some() {
+                                    entry.circle_texture = circle_tex;
+                                }
+                            }
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+                if disconnected {
+                    self.mod_visuals_rx.remove(idx);
+                } else {
+                    idx += 1;
+                }
+            }
+            if !self.mod_visuals_rx.is_empty() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(90));
+            }
+        }
+        if let Some(rx) = &self.quests.item_icons_rx {
+            let mut disconnected = false;
+            loop {
+                match rx.try_recv() {
+                    Ok(batch) => {
+                        for (id, w, h, px) in batch {
+                            let tex = ctx.load_texture(
+                                format!("qitem-{id}"),
+                                egui::ColorImage::from_rgba_unmultiplied([w, h], &px),
+                                egui::TextureOptions::NEAREST,
+                            );
+                            self.quests.item_textures.insert(id, tex);
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            if disconnected {
+                self.quests.item_icons_rx = None;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(80));
+            }
+        }
+        let mut loading_chat_img = false;
+        loop {
+            match self.chat_image_rx.try_recv() {
+                Ok((url, Some((w, h, px)))) => {
+                    let tex = ctx.load_texture(
+                        format!("chatimg-{url}"),
+                        egui::ColorImage::from_rgba_unmultiplied([w, h], &px),
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.chat_images.insert(url, ChatImageState::Ready { tex, size: [w, h] });
+                    loading_chat_img = true;
+                }
+                Ok((url, None)) => {
+                    self.chat_images.insert(url, ChatImageState::Failed);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) | Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        if loading_chat_img || self.chat_images.values().any(|s| matches!(s, ChatImageState::Loading)) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(90));
+        }
+        if let Some(rx) = &self.paste_img_rx {
+            if let Ok((explicit, imgs)) = rx.try_recv() {
+                if !imgs.is_empty() {
+                    self.paste_notice = None;
+                    for img in imgs {
+                        let key = format!("file://{}", img.path);
+                        self.ensure_chat_image(&key);
+                        self.attachments.push(ChatAttachment {
+                            name: img.name.clone(),
+                            path: img.path.clone(),
+                            is_mrpack: false,
+                            content: None,
+                            image: Some(img),
+                        });
+                    }
+                    ctx.request_repaint();
+                } else if explicit {
+                    self.paste_notice = Some("Nenhuma imagem na área de transferência — tire um print (Win+Shift+S) e aperte Ctrl+V.".into());
+                }
+                self.paste_img_rx = None;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(40));
+            }
+        }
         let mut finished = false;
         if let Some(run) = &self.running {
             let id = run.chat_id.clone();
@@ -663,6 +999,29 @@ impl App {
                             *d = detail;
                         }
                         self.progress = None;
+                    }
+                    Event::ModpackPreview(preview) => {
+                        let last_user_pos = chat
+                            .items
+                            .iter()
+                            .rposition(|i| matches!(i, Item::User(_) | Item::UserMedia { .. }))
+                            .unwrap_or(0);
+                        let matched = chat.items[last_user_pos..].iter_mut().rev().find_map(|item| {
+                            if let Item::ModpackCard(existing) = item {
+                                let same_id = !existing.id.is_empty() && existing.id == preview.id;
+                                let same_slug = !existing.slug.is_empty() && existing.slug.eq_ignore_ascii_case(&preview.slug);
+                                let same_title = !existing.title.is_empty() && existing.title.eq_ignore_ascii_case(&preview.title);
+                                if same_id || same_slug || same_title {
+                                    return Some(existing);
+                                }
+                            }
+                            None
+                        });
+                        if let Some(existing) = matched {
+                            storage::merge_modpack_preview(existing, preview);
+                        } else {
+                            chat.items.push(Item::ModpackCard(preview));
+                        }
                     }
                     Event::Progress(p) => self.progress = Some(p),
                     Event::Done { history, note } => {
@@ -705,6 +1064,20 @@ impl App {
         if self.attachments.iter().any(|a| a.path == path_str) {
             return;
         }
+        if storage::is_image_extension(&name) {
+            if let Ok(img) = storage::persist_image_attachment(path) {
+                let key = format!("file://{}", img.path);
+                self.ensure_chat_image(&key);
+                self.attachments.push(ChatAttachment {
+                    name: img.name.clone(),
+                    path: img.path.clone(),
+                    is_mrpack: false,
+                    content: None,
+                    image: Some(img),
+                });
+            }
+            return;
+        }
         let low = name.to_lowercase();
         let is_mrpack = low.ends_with(".mrpack");
         let is_text = low.ends_with(".txt")
@@ -733,7 +1106,23 @@ impl App {
         } else {
             None
         };
-        self.attachments.push(ChatAttachment { name, path: path_str, is_mrpack, content });
+        self.attachments.push(ChatAttachment { name, path: path_str, is_mrpack, content, image: None });
+    }
+
+    fn try_paste_clipboard_image(&mut self, ctx: &egui::Context, explicit: bool) {
+        if self.paste_img_rx.is_some() {
+            return;
+        }
+        self.paste_notice = None;
+        let (tx, rx) = channel();
+        self.paste_img_rx = Some(rx);
+        let repaint_ctx = ctx.clone();
+        ctx.request_repaint();
+        std::thread::spawn(move || {
+            let imgs = grab_clipboard_images();
+            let _ = tx.send((explicit, imgs));
+            repaint_ctx.request_repaint();
+        });
     }
 
     fn send(&mut self, text: String) {
@@ -752,8 +1141,12 @@ impl App {
             self.status = Some((false, "Conecte um provedor (ChatGPT, Claude, Gemini…) ou configure sua IA antes de conversar.".into()));
             return;
         }
+        let img_atts: Vec<storage::ImageAttachment> = attached.iter().filter_map(|a| a.image.clone()).collect();
+        let non_img: Vec<&ChatAttachment> = attached.iter().filter(|a| a.image.is_none()).collect();
         if text.is_empty() {
-            if attached.iter().any(|a| a.is_mrpack) {
+            if !img_atts.is_empty() {
+                text = "Analise esta imagem/print de erro e me diga o que aconteceu e como resolver.".into();
+            } else if non_img.iter().any(|a| a.is_mrpack) {
                 text = "Analise este modpack (.mrpack) anexado e me diga se quer importar.".into();
             } else {
                 text = "Analise o arquivo anexado e me diga o que aconteceu ou como resolver.".into();
@@ -761,10 +1154,10 @@ impl App {
         }
         let mut visible_msg = text.clone();
         let mut model_msg = text.clone();
-        if !attached.is_empty() {
-            let names: Vec<&str> = attached.iter().map(|a| a.name.as_str()).collect();
+        if !non_img.is_empty() {
+            let names: Vec<&str> = non_img.iter().map(|a| a.name.as_str()).collect();
             visible_msg.push_str(&format!("\n\nAnexos: {}", names.join(", ")));
-            for a in &attached {
+            for a in &non_img {
                 if let Some(body) = &a.content {
                     model_msg.push_str(&format!(
                         "\n\n<attached_file name=\"{}\" path=\"{}\">\n{}\n</attached_file>",
@@ -789,13 +1182,18 @@ impl App {
                 chat.title.push('…');
             }
         }
-        chat.items.push(Item::User(visible_msg));
+        if img_atts.is_empty() {
+            chat.items.push(Item::User(visible_msg));
+        } else {
+            chat.items.push(Item::UserMedia { text: visible_msg, images: img_atts.clone() });
+        }
         let (tx, rx) = channel();
         let abort = Arc::new(AtomicBool::new(false));
         let input = RunInput {
             cfg,
             history: chat.history.clone(),
             user_message: model_msg,
+            images: img_atts,
             mc_version: self.settings.mc_version.clone(),
             loader: self.settings.loader.clone(),
             mode: self.mode.clone(),
@@ -822,7 +1220,9 @@ impl App {
     fn header(&mut self, ui: &mut egui::Ui) {
         let p = self.pal();
         let full = ui.max_rect();
-        draw_brand(ui, full.center(), &p, self.brand_tex.as_ref());
+        // Space the left (gear + tabs) and right (history + new chat) groups leave for the logo.
+        let mut left_edge = full.min.x;
+        let mut right_edge = full.max.x;
         ui.horizontal_centered(|ui| {
             let in_settings = self.view == View::Settings;
             let gear = egui::Button::new(RichText::new("⚙").size(16.0).color(if in_settings { p.accent } else { p.muted }))
@@ -848,6 +1248,9 @@ impl App {
                             if v != self.view && matches!(v, View::Installed | View::Port | View::Quests | View::Server) {
                                 self.installed = None;
                                 self.detection = None;
+                                if v == View::Installed {
+                                    self.installed_scroll_top = true;
+                                }
                                 if v == View::Quests {
                                     self.quests.scanned.clear();
                                 }
@@ -857,6 +1260,7 @@ impl App {
                     }
                 });
             });
+            left_edge = ui.min_rect().max.x;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let empty = self.chats[self.current].items.is_empty() && self.view == View::Chat;
                 let nb = egui::Button::new(RichText::new("Nova conversa").size(13.5).color(if empty { p.muted } else { p.text }))
@@ -866,6 +1270,23 @@ impl App {
                     .min_size(Vec2::new(0.0, 30.0));
                 if ui.add(nb).clicked() {
                     self.new_chat();
+                }
+                let cf_on = !self.settings.curseforge_key().is_empty();
+                let cfb = egui::Button::new(
+                    RichText::new(if cf_on { "● CurseForge" } else { "○ CurseForge" })
+                        .size(13.0)
+                        .color(if cf_on { p.accent } else { hex(0xd99a2b) }),
+                )
+                .fill(if self.ex.cf_popup { p.subtle } else { Color32::TRANSPARENT })
+                .stroke(Stroke::NONE)
+                .corner_radius(8)
+                .min_size(Vec2::new(0.0, 30.0));
+                if ui
+                    .add(cfb)
+                    .on_hover_text(if cf_on { "CurseForge conectado: a IA instala mods e modpacks de lá." } else { "Conecte sua chave grátis do CurseForge para a IA instalar mods e modpacks completos de lá." })
+                    .clicked()
+                {
+                    self.ex.cf_popup = !self.ex.cf_popup;
                 }
                 let hb = egui::Button::new(RichText::new("      Histórico").size(13.5))
                     .fill(if self.show_history { p.subtle } else { Color32::TRANSPARENT })
@@ -882,8 +1303,19 @@ impl App {
                 if r.clicked() {
                     self.show_history = !self.show_history;
                 }
+                right_edge = r.rect.min.x;
             });
         });
+        // Centred logo when it fits between the two groups; otherwise centred in the gap, or
+        // hidden when the window is too narrow (it used to sit under the tabs).
+        let bw = brand_width(ui);
+        let pad = 12.0;
+        let gap = (left_edge + pad, right_edge - pad);
+        if gap.1 - gap.0 >= bw {
+            let half = bw / 2.0;
+            let cx = full.center().x.clamp(gap.0 + half, gap.1 - half);
+            draw_brand(ui, egui::pos2(cx, full.center().y), &p, self.brand_tex.as_ref());
+        }
         ui.painter().line_segment(
             [egui::pos2(full.min.x, full.max.y - 0.5), egui::pos2(full.max.x, full.max.y - 0.5)],
             Stroke::new(1.0_f32, p.border_soft),
@@ -907,7 +1339,7 @@ impl App {
                 }
             }
         }
-        ui.horizontal(|ui| {
+        hrow(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             ui.label(RichText::new("Versão:").size(12.0).color(p.muted));
             let v_text = if self.settings.mc_version.is_empty() { "Auto".to_string() } else { self.settings.mc_version.clone() };
@@ -1010,8 +1442,8 @@ impl App {
         let viewport_h = ui.available_height();
         let mut picked = None;
         let running_here = self.running.as_ref().map(|r| r.chat_id == self.chats[self.current].id).unwrap_or(false);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(!empty).show(ui, |ui| {
-            let width = ui.available_width().min(if empty { 920.0 } else { 820.0 });
+        egui::ScrollArea::vertical().id_salt("chat_scroll").auto_shrink([false, false]).stick_to_bottom(!empty).show(ui, |ui| {
+            let width = ui.available_width().min(if empty { 920.0 } else { 1100.0 });
             let pad = ((ui.available_width() - width) / 2.0).max(0.0);
             ui.horizontal(|ui| {
                 ui.add_space(pad);
@@ -1023,8 +1455,10 @@ impl App {
                     }
                     ui.add_space(14.0);
                     let items = self.chats[self.current].items.clone();
-                    for item in &items {
-                        draw_item(ui, item, &p, width);
+                    for (idx, item) in items.iter().enumerate() {
+                        if let Some(prompt) = self.draw_item(ui, idx, item, &p, width) {
+                            picked = Some(prompt);
+                        }
                         ui.add_space(6.0);
                     }
                     if running_here {
@@ -1057,7 +1491,11 @@ impl App {
     fn home(&mut self, ui: &mut egui::Ui, width: f32, viewport_h: f32) -> Option<String> {
         let p = self.pal();
         let mut picked = None;
-        ui.add_space(((viewport_h - 600.0) * 0.5).clamp(10.0, 110.0));
+        // Short windows (the default size) get tighter spacing so the popular cards fit whole.
+        let compact = viewport_h < 700.0;
+        let sp = |full: f32, tight: f32| if compact { tight } else { full };
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("composer_compact"), compact));
+        ui.add_space(((viewport_h - 600.0) * 0.5).clamp(sp(10.0, 14.0), 110.0));
         let word = match MODES.iter().find(|m| m.0 == self.mode && !m.0.is_empty()) {
             Some(m) => m.2,
             None => {
@@ -1069,7 +1507,7 @@ impl App {
         };
         ui.vertical_centered(|ui| {
             let mut job = egui::text::LayoutJob::default();
-            let f = |c: Color32| TextFormat { font_id: FontId::proportional(32.0), color: c, ..Default::default() };
+            let f = |c: Color32| TextFormat { font_id: FontId::proportional(sp(32.0, 28.0)), color: c, ..Default::default() };
             match self.mode.as_str() {
                 "custom_pack" => {
                     job.append("Qual ", 0.0, f(p.text));
@@ -1096,9 +1534,10 @@ impl App {
             ui.add_space(2.0);
             ui.label(RichText::new("É só descrever como você quer mudar o Minecraft...").size(14.5).color(p.muted));
         });
-        ui.add_space(20.0);
+        ui.add_space(sp(20.0, 14.0));
         self.composer(ui, &p);
-        ui.add_space(16.0);
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("composer_compact"), false));
+        ui.add_space(sp(16.0, 12.0));
 
         let font = FontId::proportional(13.0);
         let gap = 8.0;
@@ -1124,7 +1563,7 @@ impl App {
                         .fill(Color32::TRANSPARENT)
                         .stroke(Stroke::new(1.0_f32, p.border))
                         .corner_radius(17)
-                        .min_size(Vec2::new(w, 34.0));
+                        .min_size(Vec2::new(w, sp(34.0, 30.0)));
                     if ui.add(button).clicked() {
                         picked = Some((*s).to_string());
                     }
@@ -1133,7 +1572,7 @@ impl App {
             ui.add_space(2.0);
         }
 
-        ui.add_space(18.0);
+        ui.add_space(sp(18.0, 12.0));
         let cols = 4;
         let block = width.min(920.0);
         let lead = ((width - block) / 2.0).max(0.0);
@@ -1152,7 +1591,7 @@ impl App {
                 ui.add_space(lead);
                 for (c, m) in chunk.iter().enumerate() {
                     let tex = self.popular_tex.get(r * cols + c).and_then(|t| t.as_ref());
-                    if popular_card(ui, m, tex, Vec2::new(cw, 158.0), &p) {
+                    if popular_card(ui, m, tex, Vec2::new(cw, sp(158.0, 150.0)), &p) {
                         picked = Some(format!("Instale o {}", m.title));
                     }
                 }
@@ -1168,11 +1607,13 @@ impl App {
         let is_cli = self.settings.format() == storage::ApiFormat::Cli;
         let current_chat_id = &self.chats[self.current].id;
         let running_here = self.running.as_ref().map(|r| &r.chat_id == current_chat_id).unwrap_or(false);
-        let width = ui.available_width().min(780.0);
+        let empty = self.chats[self.current].items.is_empty();
+        let width = ui.available_width().min(if empty { 780.0 } else { 1100.0 });
         let mut send_now = false;
         let mut stop_now = false;
         let mut toggle_switcher = false;
         let mut pill_rect = egui::Rect::NOTHING;
+        let compact = ui.data(|d| d.get_temp::<bool>(egui::Id::new("composer_compact")).unwrap_or(false));
 
         ui.vertical_centered(|ui| {
             let id = egui::Id::new("composer_input");
@@ -1191,24 +1632,82 @@ impl App {
                         if focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
                             send_now = true;
                         }
+                        // Ctrl+V clipboard screenshot paste (Win+Shift+S / PrintScreen / Copy image / Explorer Ctrl+C).
+                        // Note: egui-winit swallows Key::V pressed=true on Ctrl+V when the clipboard has no text,
+                        // so we detect BOTH the Win32 Ctrl+V rising edge AND egui's Key::V press/release events.
+                        let (win_focused, has_text_paste, egui_paste_key) = ui.input(|i| {
+                            let focused_win = i.focused;
+                            let text_pasted = i.events.iter().any(|e| matches!(e, egui::Event::Paste(s) if !s.is_empty()));
+                            let key_v = i.events.iter().any(|e| {
+                                matches!(e, egui::Event::Key { key: egui::Key::V, modifiers, .. } if modifiers.command)
+                            });
+                            (focused_win, text_pasted, key_v)
+                        });
+                        let win_ctrl_v_now = if win_focused { is_windows_ctrl_v_down() } else { false };
+                        let win_ctrl_v_edge = win_ctrl_v_now && !self.prev_ctrl_v;
+                        self.prev_ctrl_v = win_ctrl_v_now;
+                        if has_text_paste {
+                            self.last_paste_instant = Some(std::time::Instant::now());
+                        } else if win_focused && (win_ctrl_v_edge || egui_paste_key) {
+                            let debounce_ok = self
+                                .last_paste_instant
+                                .map(|t| t.elapsed().as_millis() > 280)
+                                .unwrap_or(true);
+                            if debounce_ok {
+                                self.last_paste_instant = Some(std::time::Instant::now());
+                                self.try_paste_clipboard_image(ui.ctx(), false);
+                            }
+                        }
+                        if let Some(notice) = self.paste_notice.clone() {
+                            ui.label(RichText::new(notice).size(11.5).color(p.muted));
+                            ui.add_space(4.0);
+                        }
                         if !self.attachments.is_empty() {
                             let mut remove_att: Option<usize> = None;
+                            let att_snapshot: Vec<ChatAttachment> = self.attachments.clone();
+                            let mut img_texs: Vec<Option<(egui::TextureId, [usize; 2])>> = Vec::with_capacity(att_snapshot.len());
+                            for att in &att_snapshot {
+                                if let Some(img) = &att.image {
+                                    img_texs.push(self.ensure_chat_image(&format!("file://{}", img.path)));
+                                } else {
+                                    img_texs.push(None);
+                                }
+                            }
                             ui.horizontal_wrapped(|ui| {
-                                for (i, att) in self.attachments.iter().enumerate() {
-                                    egui::Frame::new()
-                                        .fill(p.subtle)
-                                        .stroke(Stroke::new(1.0_f32, p.border))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(egui::Margin::symmetric(8, 3))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 5.0;
-                                                ui.label(RichText::new(&att.name).size(12.0).color(p.secondary));
-                                                if ui.add(egui::Button::new(RichText::new("×").size(12.5).color(p.muted)).frame(false)).clicked() {
-                                                    remove_att = Some(i);
-                                                }
+                                for (i, att) in att_snapshot.iter().enumerate() {
+                                    if att.image.is_some() {
+                                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(64.0, 54.0), egui::Sense::hover());
+                                        ui.painter().rect_filled(rect, CornerRadius::same(8), p.subtle);
+                                        if let Some((tid, sz)) = img_texs.get(i).and_then(|x| *x) {
+                                            draw_cover_image(ui, rect.shrink(1.0), tid, sz, CornerRadius::same(7));
+                                        }
+                                        ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
+                                        let x_rect = egui::Rect::from_min_size(egui::pos2(rect.max.x - 18.0, rect.min.y + 2.0), Vec2::splat(16.0));
+                                        ui.painter().circle_filled(x_rect.center(), 8.0, Color32::from_black_alpha(180));
+                                        if ui
+                                            .put(x_rect, egui::Button::new(RichText::new("×").size(11.0).color(Color32::WHITE)).frame(false))
+                                            .on_hover_text("Remover imagem")
+                                            .clicked()
+                                        {
+                                            remove_att = Some(i);
+                                        }
+                                        resp.on_hover_text(&att.name);
+                                    } else {
+                                        egui::Frame::new()
+                                            .fill(p.subtle)
+                                            .stroke(Stroke::new(1.0_f32, p.border))
+                                            .corner_radius(CornerRadius::same(8))
+                                            .inner_margin(egui::Margin::symmetric(8, 3))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    ui.label(RichText::new(&att.name).size(12.0).color(p.secondary));
+                                                    if ui.add(egui::Button::new(RichText::new("×").size(12.5).color(p.muted)).frame(false)).clicked() {
+                                                        remove_att = Some(i);
+                                                    }
+                                                });
                                             });
-                                        });
+                                    }
                                 }
                             });
                             if let Some(i) = remove_att {
@@ -1219,9 +1718,9 @@ impl App {
                         let te = ui.add(
                             egui::TextEdit::multiline(&mut self.input)
                                 .id(id)
-                                .hint_text(RichText::new("Diga quais mods você quer...").color(p.muted))
-                                .desired_rows(2)
-                                .min_size(Vec2::new(0.0, 58.0))
+                                .hint_text(RichText::new("Diga quais mods você quer... (ou cole um print de erro com Ctrl+V)").color(p.muted))
+                                .desired_rows(if compact { 1 } else { 2 })
+                                .min_size(Vec2::new(0.0, if compact { 40.0 } else { 58.0 }))
                                 .frame(false)
                                 .desired_width(f32::INFINITY)
                                 .font(FontId::proportional(15.0)),
@@ -1248,19 +1747,39 @@ impl App {
                                 ui.painter().line_segment([c - Vec2::new(0.0, 5.0), c + Vec2::new(0.0, 5.0)], Stroke::new(1.6_f32, col));
                                 if att_resp
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text("Anexar log de crash, config ou .mrpack (ou arraste para a janela)")
+                                    .on_hover_text("Anexar print de erro (imagem), log, config ou .mrpack — ou cole um print com Ctrl+V / arraste para a janela")
                                     .clicked()
                                 {
                                     if let Some(path) = rfd::FileDialog::new()
-                                        .set_title("Anexar arquivo ao chat")
-                                        .add_filter("Logs, configs e modpacks", &["txt", "log", "mrpack", "toml", "json", "cfg", "properties", "snbt"])
+                                        .set_title("Anexar imagem ou arquivo ao chat")
+                                        .add_filter(
+                                            "Imagens, logs, configs e modpacks",
+                                            &["png", "jpg", "jpeg", "webp", "txt", "log", "mrpack", "toml", "json", "cfg", "properties", "snbt"],
+                                        )
+                                        .add_filter("Imagens (prints de erro)", &["png", "jpg", "jpeg", "webp"])
                                         .pick_file()
                                     {
+                                        self.paste_notice = None;
                                         self.attach_path(&path);
                                     }
                                 }
                                 ui.add_space(2.0);
                             }
+                            // Direct 1-click button to paste a screenshot / image from clipboard (also works via Ctrl+V)
+                            let paste_btn = egui::Button::new(RichText::new("Colar print").size(11.5).color(p.secondary))
+                                .fill(p.subtle)
+                                .stroke(Stroke::new(1.0_f32, p.border_soft))
+                                .corner_radius(7)
+                                .min_size(Vec2::new(0.0, 24.0));
+                            if ui
+                                .add_enabled(self.paste_img_rx.is_none(), paste_btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Colar imagem ou print de erro da área de transferência (atalho: Ctrl+V)")
+                                .clicked()
+                            {
+                                self.try_paste_clipboard_image(ui.ctx(), true);
+                            }
+                            ui.add_space(2.0);
                             self.version_bar(ui, p);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let can_send = (!self.input.trim().is_empty() || !self.attachments.is_empty()) && self.running.is_none();
@@ -1937,22 +2456,111 @@ impl App {
             .parent()
             .map(|x| x.to_string_lossy().to_string())
             .unwrap_or_default();
-        if cur_mc.is_none() || cur_loader.is_none() {
-            if let Ok((src, _, _)) = crate::port::local_info(&minecraft::resolve_env(&self.prefs()), &cur_game_dir, false) {
-                if cur_mc.is_none() {
-                    cur_mc = src.mc;
+        if self.installed.is_none() {
+            let mods = minecraft::list_files(&mods_dir, ".jar").1;
+            let shaders = minecraft::list_files(&sh_dir, ".zip").1;
+            let packs = minecraft::list_files(&rp_dir, ".zip").1;
+            let snaps_count = crate::backup::list_snapshots(std::path::Path::new(&cur_game_dir)).len();
+            let (detected_mc, detected_loader) = if cur_mc.is_none() || cur_loader.is_none() {
+                if let Ok((src, _, _)) = crate::port::local_info(&minecraft::resolve_env(&self.prefs()), &cur_game_dir, false) {
+                    (cur_mc.clone().or(src.mc), cur_loader.clone().or(src.loader))
+                } else {
+                    (cur_mc.clone(), cur_loader.clone())
                 }
-                if cur_loader.is_none() {
-                    cur_loader = src.loader;
-                }
+            } else {
+                (cur_mc.clone(), cur_loader.clone())
+            };
+            if self.mod_visuals_dir != mods_dir {
+                self.mod_visuals.clear();
+                self.mod_visuals_rx.clear();
+                self.mod_visuals_dir = mods_dir.clone();
+            }
+            let missing_mods: Vec<FileEntry> = mods
+                .iter()
+                .filter(|f| {
+                    let k = format!("{mods_dir}\n{}", crate::mod_icons::canonical_filename(&f.name));
+                    !self.mod_visuals.contains_key(&k)
+                })
+                .cloned()
+                .collect();
+            if !missing_mods.is_empty() {
+                let rx = crate::mod_icons::spawn_loader(
+                    PathBuf::from(&mods_dir),
+                    missing_mods,
+                    true,
+                    self.screenshot.is_none(),
+                    ui.ctx().clone(),
+                );
+                self.mod_visuals_rx.push((mods_dir.clone(), rx));
+            }
+            let missing_packs: Vec<FileEntry> = packs
+                .iter()
+                .filter(|f| {
+                    let k = format!("{rp_dir}\n{}", crate::mod_icons::canonical_filename(&f.name));
+                    !self.mod_visuals.contains_key(&k)
+                })
+                .cloned()
+                .collect();
+            if !missing_packs.is_empty() {
+                let rx = crate::mod_icons::spawn_loader(
+                    PathBuf::from(&rp_dir),
+                    missing_packs,
+                    false,
+                    false,
+                    ui.ctx().clone(),
+                );
+                self.mod_visuals_rx.push((rp_dir.clone(), rx));
+            }
+            self.installed = Some(InstalledCache {
+                mods,
+                shaders,
+                packs,
+                snaps_count,
+                detected_mc,
+                detected_loader,
+            });
+        }
+        if let Some(c) = &self.installed {
+            if cur_mc.is_none() {
+                cur_mc = c.detected_mc.clone();
+            }
+            if cur_loader.is_none() {
+                cur_loader = c.detected_loader.clone();
             }
         }
-        if self.installed.is_none() {
-            self.installed = Some(InstalledCache {
-                mods: minecraft::list_files(&mods_dir, ".jar").1,
-                shaders: minecraft::list_files(&sh_dir, ".zip").1,
-                packs: minecraft::list_files(&rp_dir, ".zip").1,
-            });
+        if let Some(rx) = &self.libfix_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.libfix_rx = None;
+                self.libfix_msg = Some(match res {
+                    Ok(v) => {
+                        let added: Vec<String> = v["installed"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|x| x["file"].as_str().map(String::from)).collect())
+                            .unwrap_or_default();
+                        let left: Vec<String> = v["stillMissing"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|x| x["modId"].as_str().map(String::from)).collect())
+                            .unwrap_or_default();
+                        if left.is_empty() {
+                            (format!("Pronto! Adicionei {} biblioteca(s) que faltavam: {}. Nenhum mod foi removido. Pode abrir o jogo.", added.len(), added.join(", ")), true)
+                        } else {
+                            (format!("Adicionei {}, mas ainda faltam: {}. Essas não estão no Modrinth nem no servidor da FTB.", if added.is_empty() { "nada".to_string() } else { added.join(", ") }, left.join(", ")), false)
+                        }
+                    }
+                    Err(e) => (e, false),
+                });
+                self.installed = None;
+                // Check again so the card shows the pack as it is now.
+                let gd = std::path::PathBuf::from(&cur_game_dir);
+                let ld = cur_loader.clone();
+                let (tx, rx) = channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::health::check_modpack_health(&gd, ld.as_deref()));
+                });
+                self.health_rx = Some(rx);
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            }
         }
         if let Some(rx) = &self.health_rx {
             if let Ok(rep) = rx.try_recv() {
@@ -2018,12 +2626,129 @@ impl App {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(140));
             }
         }
+        if let Some(prx) = &self.launch_progress_rx {
+            while let Ok(msg) = prx.try_recv() {
+                self.launch_status = Some(msg);
+            }
+        }
+        if let Some(rx) = &self.launch_rx {
+            if let Ok(res) = rx.try_recv() {
+                match res {
+                    Ok(v) => {
+                        let msg = v["message"].as_str().unwrap_or("Launcher aberto!").to_string();
+                        let provisioned = v["provisioned"].as_bool() == Some(true);
+                        let loader_fixed = v["loaderFixed"].as_bool() == Some(true);
+                        self.installed_notice = Some((true, msg));
+                        if provisioned || loader_fixed {
+                            self.detection = None;
+                        }
+                    }
+                    Err(e) => self.installed_notice = Some((false, e)),
+                }
+                self.launch_rx = None;
+                self.launch_progress_rx = None;
+                self.launch_status = None;
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+            }
+        }
+        if let Some(rx) = &self.delete_pack_rx {
+            if let Ok(res) = rx.try_recv() {
+                match res {
+                    Ok(v) => {
+                        let msg = v["message"].as_str().unwrap_or("Modpack excluído com sucesso!").to_string();
+                        self.installed_notice = Some((true, msg));
+                        self.profile_idx = 0;
+                        self.installed_custom_dir.clear();
+                        self.detection = None;
+                        self.installed = None;
+                        self.ram_cached = None;
+                        self.health_report = None;
+                        self.update_plan = None;
+                        self.ex.profile_changed();
+                    }
+                    Err(e) => self.installed_notice = Some((false, e)),
+                }
+                self.delete_pack_rx = None;
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+            }
+        }
+        if let Some(prx) = &self.import_pack_progress_rx {
+            while let Ok(msg) = prx.try_recv() {
+                self.import_pack_status = Some(msg);
+            }
+        }
+        if let Some(rx) = &self.import_pack_rx {
+            if let Ok(res) = rx.try_recv() {
+                match res {
+                    Ok(v) => {
+                        let msg = if let Some(m) = v["message"].as_str() {
+                            m.to_string()
+                        } else {
+                            let name = v["name"].as_str().unwrap_or("Modpack");
+                            let files = v["filesInstalled"].as_u64().unwrap_or(0);
+                            let ram_note = v["ramAllocatedGb"]
+                                .as_u64()
+                                .map(|g| format!(" · RAM ajustada para {g} GB"))
+                                .unwrap_or_default();
+                            format!("Pronto! \"{name}\" importado ({files} arquivo(s){ram_note}). Clique em ▶ Jogar para abrir!")
+                        };
+                        let new_gd = v["gameDir"].as_str().unwrap_or("").to_string();
+                        self.installed_notice = Some((true, msg));
+                        let env = minecraft::resolve_env(&self.prefs());
+                        let fresh = minecraft::detect_profiles(&env);
+                        if !new_gd.is_empty() {
+                            let target = new_gd.trim_end_matches(['/', '\\']).to_lowercase().replace('\\', "/");
+                            if let Some(idx) = fresh.profiles.iter().position(|pr| {
+                                pr.game_dir
+                                    .as_deref()
+                                    .map(|g| g.trim_end_matches(['/', '\\']).to_lowercase().replace('\\', "/") == target)
+                                    .unwrap_or(false)
+                            }) {
+                                self.profile_idx = idx;
+                            }
+                        }
+                        self.detection = Some(fresh);
+                        self.installed = None;
+                        self.ram_cached = None;
+                        self.ex.profile_changed();
+                    }
+                    Err(e) => self.installed_notice = Some((false, e)),
+                }
+                self.import_pack_rx = None;
+                self.import_pack_progress_rx = None;
+                self.import_pack_status = None;
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+            }
+        }
 
         let mut ask_ai_health: Option<String> = None;
+        let mut start_libfix = false;
+        let mut ask_ai_inspect: Option<String> = None;
+        let mut ask_ai_crash: Option<String> = None;
         let mut ask_ai_new_pack = false;
         let is_real_profile = self.profile_idx + 1 < options.len();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let width = ui.available_width().min(860.0);
+        let cur_is_isolated = self
+            .detection
+            .as_ref()
+            .and_then(|d| d.profiles.get(self.profile_idx))
+            .map(|pr| pr.isolated)
+            .unwrap_or(is_real_profile);
+        let mut installed_scroll = egui::ScrollArea::vertical()
+            .id_salt("installed_scroll")
+            .auto_shrink([false, false]);
+        if self.installed_scroll_top {
+            installed_scroll = installed_scroll.vertical_scroll_offset(0.0);
+            self.installed_scroll_top = false;
+        }
+        installed_scroll.show(ui, |ui| {
+            let width = if self.ex.show_quests || self.ex.show_map {
+                ui.available_width()
+            } else {
+                ui.available_width().min(1360.0)
+            };
             let pad = ((ui.available_width() - width) / 2.0).max(0.0);
             ui.horizontal(|ui| {
                 ui.add_space(pad);
@@ -2034,8 +2759,19 @@ impl App {
                     ui.label(RichText::new("Gerencie mods, atualizações e backups das instalações do Launcher oficial, Prism, Modrinth App e CurseForge.").color(p.muted));
                     ui.add_space(10.0);
                     let mut changed = false;
-                    ui.horizontal_wrapped(|ui| {
-                        egui::ComboBox::from_id_salt("profile").width(250.0).selected_text(options[self.profile_idx].0.clone()).show_ui(ui, |ui| {
+                    if self.installed_launchers.is_none() {
+                        self.installed_launchers = Some(minecraft::detect_installed_launchers());
+                    }
+                    let launchers_list = self.installed_launchers.clone().unwrap_or_default();
+                    let selected_profile_label = options[self.profile_idx].0.clone();
+                    hrow(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let short_profile_label = if selected_profile_label.chars().count() > 34 {
+                            format!("{}…", selected_profile_label.chars().take(33).collect::<String>())
+                        } else {
+                            selected_profile_label.clone()
+                        };
+                        egui::ComboBox::from_id_salt("profile").width(230.0).selected_text(short_profile_label).show_ui(ui, |ui| {
                             for (i, o) in options.iter().enumerate() {
                                 if ui.selectable_label(i == self.profile_idx, &o.0).clicked() {
                                     self.profile_idx = i;
@@ -2043,6 +2779,98 @@ impl App {
                                 }
                             }
                         });
+                        ui.label(RichText::new("Launcher:").size(12.5).color(p.muted));
+                        if self.settings.play_launcher.trim().is_empty() {
+                            self.settings.play_launcher = "auto".into();
+                        }
+                        let prev_play_launcher = self.settings.play_launcher.clone();
+                        let cur_play_label = minecraft::launcher_display_name(&self.settings.play_launcher);
+                        egui::ComboBox::from_id_salt("play_launcher_pick")
+                            .width(132.0)
+                            .selected_text(cur_play_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.settings.play_launcher, "auto".to_string(), "Auto (do pack)");
+                                for l in &launchers_list {
+                                    let lbl = if l.installed {
+                                        l.label.to_string()
+                                    } else {
+                                        format!("{} (não instalado)", l.label)
+                                    };
+                                    ui.add_enabled_ui(l.installed, |ui| {
+                                        ui.selectable_value(&mut self.settings.play_launcher, l.id.to_string(), lbl);
+                                    });
+                                }
+                            });
+                        if self.settings.play_launcher != prev_play_launcher {
+                            let _ = storage::save_settings(&self.settings);
+                            self.saved_settings = self.settings.clone();
+                        }
+                        let play_busy = self.launch_rx.is_some() || self.delete_pack_rx.is_some() || self.import_pack_rx.is_some();
+                        let play_btn = egui::Button::new(RichText::new(if self.launch_rx.is_some() { "Preparando…" } else { "▶ Jogar" }).strong().size(13.5).color(Color32::WHITE))
+                            .fill(p.accent)
+                            .corner_radius(8);
+                        if ui
+                            .add_enabled(!cur_game_dir.is_empty() && !play_busy, play_btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Preparar e executar este modpack no launcher escolhido (no Prism, cria a instância com mods, loader e RAM automaticamente)")
+                            .clicked()
+                        {
+                            let env = minecraft::resolve_env(&self.prefs());
+                            let gd = std::path::PathBuf::from(&cur_game_dir);
+                            let chosen = self.settings.play_launcher.clone();
+                            let lv_hint = self
+                                .detection
+                                .as_ref()
+                                .and_then(|d| d.profiles.get(self.profile_idx))
+                                .and_then(|pr| pr.loader_version.clone());
+                            let hints = minecraft::LaunchHints {
+                                name: Some(selected_profile_label.clone()),
+                                mc_version: cur_mc.clone(),
+                                loader: cur_loader.clone(),
+                                loader_version: lv_hint,
+                            };
+                            let (tx, rx) = channel();
+                            let (ptx, prx) = channel();
+                            self.launch_rx = Some(rx);
+                            self.launch_progress_rx = Some(prx);
+                            self.launch_status = Some("Preparando o modpack no launcher escolhido…".into());
+                            self.installed_notice = None;
+                            std::thread::spawn(move || {
+                                let progress = |s: String| {
+                                    let _ = ptx.send(s);
+                                };
+                                let res = minecraft::launch_profile_with_hints(&env, &gd, &chosen, &hints, &progress);
+                                let _ = tx.send(res);
+                            });
+                        }
+                        #[cfg(any(windows, target_os = "macos"))]
+                        if ui
+                            .add_enabled(!play_busy, egui::Button::new("Importar pack…"))
+                            .on_hover_text("Instalar e deixar pronto para jogar um modpack já baixado (.mrpack do Modrinth ou .zip do CurseForge)")
+                            .clicked()
+                        {
+                            if let Some(file) = rfd::FileDialog::new()
+                                .set_title("Escolha o modpack baixado (.mrpack ou .zip)")
+                                .add_filter("Modpack (.mrpack, .zip)", &["mrpack", "zip"])
+                                .pick_file()
+                            {
+                                let prefs = self.prefs();
+                                let play_l = self.settings.play_launcher.clone();
+                                let (tx, rx) = channel();
+                                let (ptx, prx) = channel();
+                                self.import_pack_rx = Some(rx);
+                                self.import_pack_progress_rx = Some(prx);
+                                self.import_pack_status = Some("Lendo o arquivo do modpack…".into());
+                                self.installed_notice = None;
+                                std::thread::spawn(move || {
+                                    let progress = |s: String| {
+                                        let _ = ptx.send(s);
+                                    };
+                                    let res = crate::modrinth::import_local_modpack_archive(&prefs, &play_l, &file, &progress);
+                                    let _ = tx.send(res);
+                                });
+                            }
+                        }
                         #[cfg(any(windows, target_os = "macos"))]
                         if ui.button("Escolher pasta…").on_hover_text("Abrir qualquer pasta de modpack neste computador").clicked() {
                             if let Some(d) = rfd::FileDialog::new().set_title("Escolha a pasta do modpack").pick_folder() {
@@ -2053,8 +2881,15 @@ impl App {
                         }
                         if ui.button("⟳ Atualizar").clicked() {
                             self.detection = None;
+                            self.installed_launchers = None;
+                            self.mod_visuals.clear();
+                            self.mod_visuals_dir.clear();
+                            self.mod_visuals_rx.clear();
                             changed = true;
                         }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
                         if ui.button("Abrir pasta").clicked() {
                             minecraft::open_folder(&mods_dir);
                         }
@@ -2085,7 +2920,7 @@ impl App {
                             self.update_check_rx = Some(rx);
                             self.installed_notice = None;
                         }
-                        let snaps_count = crate::backup::list_snapshots(std::path::Path::new(&cur_game_dir)).len();
+                        let snaps_count = self.installed.as_ref().map(|c| c.snaps_count).unwrap_or(0);
                         let bak_label = if snaps_count > 0 { format!("Backups ({snaps_count})") } else { "Backups".into() };
                         let bak_btn = if self.show_backups {
                             egui::Button::new(RichText::new(bak_label).color(p.accent))
@@ -2095,10 +2930,38 @@ impl App {
                         if ui.add(bak_btn).clicked() {
                             self.show_backups = !self.show_backups;
                         }
+                        self.installed_extra_buttons(ui, &p, &mods_dir);
+                        if !cur_game_dir.is_empty() && ui.add_enabled(self.running.is_none(), egui::Button::new("O que tem no pack?")).on_hover_text("Mostra fotos e um resumo explicado do que está instalado neste modpack").clicked() {
+                            ask_ai_inspect = Some(cur_game_dir.clone());
+                        }
+                        if !cur_game_dir.is_empty() && ui.add_enabled(self.running.is_none(), egui::Button::new("Corrigir crash")).on_hover_text("Lê o último relatório de crash/log deste modpack e explica como corrigir").clicked() {
+                            ask_ai_crash = Some(cur_game_dir.clone());
+                        }
                         if is_real_profile && ui.add(egui::Button::new(RichText::new("Portar / Exportar").color(Color32::WHITE)).fill(p.accent)).clicked() {
                             self.port.preselect = Some(cur_game_dir.clone());
                             self.port.tab = PortTab::Port;
                             self.view = View::Port;
+                        }
+                        let del_busy = self.delete_pack_rx.is_some() || self.launch_rx.is_some() || self.import_pack_rx.is_some();
+                        let del_btn = egui::Button::new(RichText::new("Excluir modpack").color(p.danger))
+                            .fill(p.soft)
+                            .stroke(Stroke::new(1.0_f32, p.danger.gamma_multiply(0.55)));
+                        if ui
+                            .add_enabled(is_real_profile && cur_is_isolated && !cur_game_dir.is_empty() && !del_busy, del_btn)
+                            .on_hover_text("Remover este modpack do computador e do launcher para liberar espaço (mostra confirmação e avisa sobre mundos antes)")
+                            .on_disabled_hover_text("Apenas modpacks isolados podem ser excluídos (a pasta compartilhada .minecraft é protegida).")
+                            .clicked()
+                        {
+                            let env = minecraft::resolve_env(&self.prefs());
+                            let survey = minecraft::survey_delete_modpack(&env, std::path::Path::new(&cur_game_dir));
+                            if survey.can_delete {
+                                self.pending_delete_pack = Some(survey);
+                            } else {
+                                self.installed_notice = Some((
+                                    false,
+                                    survey.block_reason.unwrap_or_else(|| "Não é possível excluir esta pasta.".into()),
+                                ));
+                            }
                         }
                     });
                     if changed {
@@ -2106,16 +2969,180 @@ impl App {
                         self.health_report = None;
                         self.update_plan = None;
                         self.installed_notice = None;
+                        self.ram_cached = None;
+                        self.ram_selected_gb = 0;
+                        self.installed_scroll_top = true;
+                        self.ex.profile_changed();
+                    }
+                    if !cur_game_dir.is_empty() && !self.ex.show_quests && !self.ex.show_map {
+                        let needs_refresh = self
+                            .ram_cached
+                            .as_ref()
+                            .map(|(gd, tier, _)| gd != &cur_game_dir || *tier != self.ram_shader_tier)
+                            .unwrap_or(true);
+                        if needs_refresh {
+                            let env = minecraft::resolve_env(&self.prefs());
+                            let plan = minecraft::recommend_profile_ram(&env, std::path::Path::new(&cur_game_dir), None, self.ram_shader_tier, None);
+                            self.ram_selected_gb = plan.recommended_gb;
+                            self.ram_cached = Some((cur_game_dir.clone(), self.ram_shader_tier, plan));
+                        }
+                        if let Some((_, _, plan)) = self.ram_cached.clone() {
+                            ui.add_space(8.0);
+                            egui::Frame::new()
+                                .fill(p.soft)
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .corner_radius(12)
+                                .inner_margin(egui::Margin::symmetric(14, 10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    let mut apply_gb: Option<u64> = None;
+                                    let mut tier_changed = false;
+                                    hrow(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        ui.label(RichText::new("RAM do Minecraft").strong().size(13.5).color(p.text));
+                                        let cur_txt = match plan.current_ram_gb() {
+                                            Some(g) => format!("Atual: {g} GB"),
+                                            None => "Atual: padrão".into(),
+                                        };
+                                        egui::Frame::new()
+                                            .fill(p.subtle)
+                                            .stroke(Stroke::new(1.0_f32, p.border_soft))
+                                            .corner_radius(6)
+                                            .inner_margin(egui::Margin::symmetric(8, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(RichText::new(cur_txt).size(12.0).color(p.secondary));
+                                            });
+                                        egui::Frame::new()
+                                            .fill(p.accent_bg)
+                                            .stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.45)))
+                                            .corner_radius(6)
+                                            .inner_margin(egui::Margin::symmetric(8, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(RichText::new(format!("Recomendado: {} GB", plan.recommended_gb)).size(12.0).color(p.accent))
+                                                    .on_hover_text(plan.reasons.join("\n"));
+                                            });
+                                        ui.label(RichText::new("Shaders:").size(12.0).color(p.muted));
+                                        let tier_label = |t: minecraft::ShaderRamTier| match t {
+                                            minecraft::ShaderRamTier::Auto => "Automático",
+                                            minecraft::ShaderRamTier::None => "Sem shader",
+                                            minecraft::ShaderRamTier::Standard => "Normal (+2 GB)",
+                                            minecraft::ShaderRamTier::Heavy => "Pesado (+4 GB)",
+                                        };
+                                        let before_tier = self.ram_shader_tier;
+                                        egui::ComboBox::from_id_salt("ram_shader_tier")
+                                            .width(126.0)
+                                            .selected_text(tier_label(self.ram_shader_tier))
+                                            .show_ui(ui, |ui| {
+                                                for t in [
+                                                    minecraft::ShaderRamTier::Auto,
+                                                    minecraft::ShaderRamTier::None,
+                                                    minecraft::ShaderRamTier::Standard,
+                                                    minecraft::ShaderRamTier::Heavy,
+                                                ] {
+                                                    ui.selectable_value(&mut self.ram_shader_tier, t, tier_label(t));
+                                                }
+                                            });
+                                        if self.ram_shader_tier != before_tier {
+                                            tier_changed = true;
+                                        }
+                                        ui.label(RichText::new("Alocar:").size(12.0).color(p.muted));
+                                        let mut choices: Vec<u64> = vec![4, 6, 8, 10, 12, 14, 16];
+                                        if plan.recommended_gb >= 2 && !choices.contains(&plan.recommended_gb) {
+                                            choices.push(plan.recommended_gb);
+                                            choices.sort_unstable();
+                                        }
+                                        if self.ram_selected_gb < 2 {
+                                            self.ram_selected_gb = plan.recommended_gb;
+                                        }
+                                        egui::ComboBox::from_id_salt("ram_gb_pick")
+                                            .width(72.0)
+                                            .selected_text(format!("{} GB", self.ram_selected_gb))
+                                            .show_ui(ui, |ui| {
+                                                for g in &choices {
+                                                    if plan.system_ram_gb == 0 || *g <= plan.system_ram_gb.saturating_sub(2).max(4) {
+                                                        let lbl = if *g == plan.recommended_gb {
+                                                            format!("{g} GB (rec.)")
+                                                        } else {
+                                                            format!("{g} GB")
+                                                        };
+                                                        ui.selectable_value(&mut self.ram_selected_gb, *g, lbl);
+                                                    }
+                                                }
+                                            });
+                                        let can_save = plan.launcher != "unknown";
+                                        let already_set = plan.current_ram_gb() == Some(self.ram_selected_gb);
+                                        let btn_lbl = if already_set {
+                                            format!("✔ {} GB ativo", self.ram_selected_gb)
+                                        } else {
+                                            format!("Aplicar {} GB", self.ram_selected_gb)
+                                        };
+                                        let btn = egui::Button::new(RichText::new(btn_lbl).size(12.5).color(if can_save && !already_set { Color32::WHITE } else { p.secondary }))
+                                            .fill(if can_save && !already_set { p.accent } else { p.subtle })
+                                            .corner_radius(7);
+                                        if ui
+                                            .add_enabled(can_save && !already_set, btn)
+                                            .on_disabled_hover_text(if !can_save {
+                                                "Esta pasta não está ligada a um launcher reconhecido (Oficial, Prism, Modrinth ou CurseForge)."
+                                            } else {
+                                                "Este perfil já está configurado com essa quantidade de RAM."
+                                            })
+                                            .clicked()
+                                        {
+                                            apply_gb = Some(self.ram_selected_gb);
+                                        }
+                                    });
+                                    ui.add_space(3.0);
+                                    let mut summary = plan.reasons.join(" · ");
+                                    if plan.system_ram_gb > 0 {
+                                        summary.push_str(&format!(" · Seu PC: {} GB (máx. seguro: {} GB)", plan.system_ram_gb, plan.safe_max_gb));
+                                    }
+                                    ui.label(RichText::new(summary).size(11.5).color(p.muted));
+                                    if tier_changed {
+                                        self.ram_cached = None;
+                                    }
+                                    if let Some(gb) = apply_gb {
+                                        let env = minecraft::resolve_env(&self.prefs());
+                                        match minecraft::set_profile_ram(&env, std::path::Path::new(&cur_game_dir), gb) {
+                                            Ok(res) => {
+                                                let msg = match res["previousRamGb"].as_u64() {
+                                                    Some(prev) if prev != gb => format!(
+                                                        "Pronto! RAM alterada de {prev} GB para {gb} GB — na próxima vez que abrir o Minecraft já entra com {gb} GB. {}",
+                                                        res["note"].as_str().unwrap_or("")
+                                                    ),
+                                                    _ => format!(
+                                                        "Pronto! RAM definida em {gb} GB — na próxima vez que abrir o Minecraft já entra com {gb} GB. {}",
+                                                        res["note"].as_str().unwrap_or("")
+                                                    ),
+                                                };
+                                                self.installed_notice = Some((true, msg));
+                                                self.ram_cached = None;
+                                            }
+                                            Err(e) => {
+                                                self.installed_notice = Some((false, e));
+                                            }
+                                        }
+                                    }
+                                });
+                        }
                     }
                     if let Some((ok, msg)) = &self.installed_notice {
                         ui.add_space(6.0);
                         ui.label(RichText::new(msg).size(13.0).color(if *ok { p.accent } else { p.danger }));
                     }
-                    if self.health_rx.is_some() || self.update_check_rx.is_some() || self.update_apply_rx.is_some() || self.backup_busy_rx.is_some() {
+                    let extra_busy = self.installed_extra_busy();
+                    if self.import_pack_rx.is_some() || self.delete_pack_rx.is_some() || self.launch_rx.is_some() || self.health_rx.is_some() || self.update_check_rx.is_some() || self.update_apply_rx.is_some() || self.backup_busy_rx.is_some() || extra_busy.is_some() {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.add(egui::Spinner::new().color(p.accent));
-                            let busy_msg = if self.update_apply_rx.is_some() {
+                            let busy_msg = if self.import_pack_rx.is_some() {
+                                self.import_pack_status.as_deref().unwrap_or("Importando modpack baixado…")
+                            } else if self.delete_pack_rx.is_some() {
+                                "Excluindo modpack e limpando o perfil no launcher…"
+                            } else if self.launch_rx.is_some() {
+                                self.launch_status.as_deref().unwrap_or("Preparando o modpack no launcher…")
+                            } else if let Some(m) = extra_busy {
+                                m
+                            } else if self.update_apply_rx.is_some() {
                                 "Salvando backup automático e atualizando mods no Modrinth…"
                             } else if self.update_check_rx.is_some() {
                                 "Consultando versões mais novas no Modrinth…"
@@ -2233,6 +3260,7 @@ impl App {
                                 }
                                 if let Some(id) = del_id {
                                     let _ = crate::backup::delete_snapshot(std::path::Path::new(&cur_game_dir), &id);
+                                    self.installed = None;
                                 }
                             }
                         });
@@ -2257,6 +3285,28 @@ impl App {
                                     });
                                 });
                                 ui.label(RichText::new(&rep.summary).color(p.muted).size(13.0));
+                                if !rep.missing.is_empty() || self.libfix_rx.is_some() {
+                                    ui.add_space(6.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        let busy = self.libfix_rx.is_some();
+                                        let label = if busy { "Instalando o que falta…" } else { "🔧 Completar sozinho (sem chave)" };
+                                        if ui
+                                            .add_enabled(!busy, egui::Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(p.accent))
+                                            .on_hover_text("Baixa as bibliotecas que faltam (mods da FTB direto do servidor da FTB, o resto do Modrinth). Não remove nada.")
+                                            .clicked()
+                                        {
+                                            start_libfix = true;
+                                        }
+                                        if busy {
+                                            ui.spinner();
+                                        } else {
+                                            ui.label(RichText::new(format!("{} biblioteca(s) faltando — o jogo fecha ao abrir sem elas.", rep.missing.len())).size(12.5).color(p.danger));
+                                        }
+                                    });
+                                }
+                                if let Some((msg, ok)) = &self.libfix_msg {
+                                    ui.label(RichText::new(msg).size(13.0).color(if *ok { p.accent } else { hex(0xd99a2b) }));
+                                }
                                 for iss in &rep.issues {
                                     ui.label(RichText::new(format!("✖  {iss}")).color(p.danger).size(13.0));
                                 }
@@ -2273,6 +3323,8 @@ impl App {
                             });
                         }
                     }
+
+                    self.installed_extra_panels(ui, &p, &mods_dir, &sh_dir, &rp_dir, cur_mc.clone(), cur_loader.clone());
 
                     // Helpful inviting empty-state card when no launcher profiles exist yet
                     if options.len() == 1 && self.installed.as_ref().map(|c| c.mods.is_empty() && c.shaders.is_empty() && c.packs.is_empty()).unwrap_or(false) {
@@ -2302,18 +3354,23 @@ impl App {
                     }
 
                     ui.add_space(10.0);
+                    let mut filter = std::mem::take(&mut self.installed_filter);
+                    let q_filter = filter.trim().to_ascii_lowercase();
                     let cache = self.installed.as_ref();
-                    let sections: [(&str, &Vec<FileEntry>, &String, &'static str, bool); 3] = match cache {
+                    let sections: [(&str, &Vec<FileEntry>, &String, &'static str, bool, bool); 3] = match cache {
                         Some(c) => [
-                            ("Mods", &c.mods, &mods_dir, ".jar", true),
-                            ("Shaders", &c.shaders, &sh_dir, ".zip", false),
-                            ("Pacotes de textura", &c.packs, &rp_dir, ".zip", false),
+                            ("Mods", &c.mods, &mods_dir, ".jar", true, true),
+                            ("Shaders", &c.shaders, &sh_dir, ".zip", false, false),
+                            ("Pacotes de textura", &c.packs, &rp_dir, ".zip", false, true),
                         ],
-                        None => return,
+                        None => {
+                            self.installed_filter = filter;
+                            return;
+                        }
                     };
                     let mut remove = None;
                     let mut toggle_mod: Option<(String, String)> = None;
-                    for (title, files, dir, ext, allow_toggle) in sections {
+                    for (title, files, dir, ext, allow_toggle, show_icons) in sections {
                         egui::Frame::new().fill(p.soft).stroke(Stroke::new(1.0_f32, p.border)).corner_radius(12).inner_margin(14).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
@@ -2324,50 +3381,205 @@ impl App {
                                     if disabled_cnt > 0 {
                                         ui.label(RichText::new(format!("({disabled_cnt} desativado(s))")).size(12.0).color(p.muted));
                                     }
+                                    if files.len() > 6 {
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if !filter.is_empty()
+                                                && ui.add(egui::Button::new(RichText::new("×").size(14.0).color(p.muted)).frame(false)).clicked()
+                                            {
+                                                filter.clear();
+                                            }
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut filter)
+                                                    .hint_text("Filtrar mods…")
+                                                    .desired_width(175.0),
+                                            );
+                                        });
+                                    }
                                 }
                             });
                             if files.is_empty() {
                                 ui.label(RichText::new("Nada aqui ainda.").color(p.muted));
                             }
-                            for f in files.iter() {
-                                let disabled = allow_toggle && f.name.to_lowercase().ends_with(".disabled");
-                                let shown_name = if disabled {
-                                    f.name[..f.name.len() - ".disabled".len()].to_string()
+                            if show_icons && !files.is_empty() {
+                                ui.add_space(6.0);
+                                let filtered: Vec<&FileEntry> = if allow_toggle && !q_filter.is_empty() {
+                                    files
+                                        .iter()
+                                        .filter(|f| {
+                                            let vis_key = format!("{dir}\n{}", crate::mod_icons::canonical_filename(&f.name));
+                                            let dn = self
+                                                .mod_visuals
+                                                .get(&vis_key)
+                                                .and_then(|v| v.display_name.as_deref())
+                                                .unwrap_or("");
+                                            f.name.to_ascii_lowercase().contains(&q_filter)
+                                                || dn.to_ascii_lowercase().contains(&q_filter)
+                                        })
+                                        .collect()
                                 } else {
-                                    f.name.clone()
+                                    files.iter().collect()
                                 };
-                                ui.horizontal(|ui| {
-                                    if allow_toggle {
-                                        let pill_lbl = if disabled { "Desligado" } else { "Ativo" };
-                                        let pill_fill = if disabled { p.subtle } else { p.accent_bg };
-                                        let pill_fg = if disabled { p.muted } else { p.accent };
-                                        let pill_stroke = if disabled { p.border } else { p.accent.gamma_multiply(0.55) };
-                                        let btn = egui::Button::new(RichText::new(pill_lbl).size(11.5).color(pill_fg))
-                                            .fill(pill_fill)
-                                            .stroke(Stroke::new(1.0_f32, pill_stroke))
-                                            .corner_radius(CornerRadius::same(10))
-                                            .min_size(Vec2::new(66.0, 20.0));
-                                        if ui
-                                            .add(btn)
-                                            .on_hover_text(if disabled { "Clique para ativar este mod" } else { "Clique para desativar sem apagar" })
-                                            .clicked()
-                                        {
-                                            toggle_mod = Some((dir.clone(), f.name.clone()));
-                                        }
+                                if filtered.is_empty() {
+                                    ui.label(RichText::new("Nenhum mod encontrado com esse filtro.").color(p.muted));
+                                }
+                                const ROW_H: f32 = 46.0;
+                                let row_w = ui.available_width();
+                                let total = filtered.len();
+                                for (row_idx, f) in filtered.into_iter().enumerate() {
+                                    let disabled = allow_toggle && f.name.to_lowercase().ends_with(".disabled");
+                                    let shown_name = if disabled {
+                                        f.name[..f.name.len() - ".disabled".len()].to_string()
+                                    } else {
+                                        f.name.clone()
+                                    };
+                                    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(row_w, ROW_H), egui::Sense::hover());
+                                    if !ui.is_rect_visible(row_rect) {
+                                        continue;
                                     }
-                                    let name_col = if disabled { p.muted } else { p.text };
-                                    ui.add(egui::Label::new(RichText::new(shown_name).color(name_col)).truncate());
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui.add(egui::Button::new(RichText::new("Remover").size(12.5).color(p.danger)).frame(false)).clicked() {
-                                            remove = Some(Pending { dir: dir.clone(), file: f.name.clone(), ext });
-                                        }
-                                        ui.label(RichText::new(format_size(f.size)).size(12.0).color(p.muted));
+                                    let painter = ui.painter();
+                                    if ui.rect_contains_pointer(row_rect) {
+                                        painter.rect_filled(
+                                            row_rect.shrink2(Vec2::new(0.0, 1.0)),
+                                            CornerRadius::same(8),
+                                            p.subtle.gamma_multiply(0.55),
+                                        );
+                                    }
+                                    if row_idx + 1 < total {
+                                        painter.line_segment(
+                                            [
+                                                egui::pos2(row_rect.min.x + 4.0, row_rect.max.y),
+                                                egui::pos2(row_rect.max.x - 4.0, row_rect.max.y),
+                                            ],
+                                            Stroke::new(1.0_f32, p.border_soft),
+                                        );
+                                    }
+
+                                    // Right-aligned controls first so we know exact available width for mod name/file.
+                                    let mut right_left_x = row_rect.max.x - 8.0;
+                                    let right_rect = egui::Rect::from_min_max(
+                                        egui::pos2((row_rect.min.x + 120.0).min(row_rect.max.x - 10.0), row_rect.min.y),
+                                        egui::pos2(row_rect.max.x - 6.0, row_rect.max.y),
+                                    );
+                                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(right_rect), |ui| {
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if ui.add(egui::Button::new(RichText::new("Remover").size(12.5).color(p.danger)).frame(false)).clicked() {
+                                                remove = Some(Pending { dir: dir.clone(), file: f.name.clone(), ext });
+                                            }
+                                            ui.add_space(6.0);
+                                            // Fixed-width size column so the "Ativo" pills line up.
+                                            let sz = ui.add_sized([58.0, 20.0], egui::Label::new(RichText::new(format_size(f.size)).size(12.0).color(p.muted)));
+                                            right_left_x = sz.rect.min.x;
+                                            if allow_toggle {
+                                                ui.add_space(6.0);
+                                                let pill_lbl = if disabled { "Desligado" } else { "Ativo" };
+                                                let pill_fill = if disabled { p.subtle } else { p.accent_bg };
+                                                let pill_fg = if disabled { p.muted } else { p.accent };
+                                                let pill_stroke = if disabled { p.border } else { p.accent.gamma_multiply(0.55) };
+                                                let btn = egui::Button::new(RichText::new(pill_lbl).size(11.5).color(pill_fg))
+                                                    .fill(pill_fill)
+                                                    .stroke(Stroke::new(1.0_f32, pill_stroke))
+                                                    .corner_radius(CornerRadius::same(10))
+                                                    .min_size(Vec2::new(66.0, 20.0));
+                                                let pill_resp = ui
+                                                    .add(btn)
+                                                    .on_hover_text(if disabled { "Clique para ativar este mod" } else { "Clique para desativar sem apagar" });
+                                                right_left_x = pill_resp.rect.min.x;
+                                                if pill_resp.clicked() {
+                                                    toggle_mod = Some((dir.clone(), f.name.clone()));
+                                                }
+                                                if let Some((txt, lvl, why)) = self.sec_badge(dir, &f.name) {
+                                                    ui.add_space(6.0);
+                                                    let col = match lvl {
+                                                        crate::security::RiskLevel::Critical => p.danger,
+                                                        crate::security::RiskLevel::Warning => hex(0xd99a2b),
+                                                        crate::security::RiskLevel::Safe => p.accent,
+                                                    };
+                                                    let sb = ui.label(RichText::new(txt).size(11.5).color(col)).on_hover_text(why);
+                                                    right_left_x = sb.rect.min.x;
+                                                }
+                                            }
+                                        });
                                     });
-                                });
+
+                                    let vis_key = format!("{dir}\n{}", crate::mod_icons::canonical_filename(&f.name));
+                                    let vis = self.mod_visuals.get(&vis_key);
+                                    let title_text = vis
+                                        .and_then(|v| v.display_name.as_deref())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or(&shown_name);
+                                    let version_text = vis.and_then(|v| v.version.as_deref());
+                                    let tex = vis.and_then(|v| v.texture.as_ref());
+
+                                    let icon_rect = egui::Rect::from_min_size(
+                                        egui::pos2(row_rect.min.x + 6.0, row_rect.center().y - 16.0),
+                                        Vec2::splat(32.0),
+                                    );
+                                    let painter = ui.painter();
+                                    if let Some(t) = tex {
+                                        painter.rect(icon_rect, CornerRadius::same(7), p.bg, Stroke::new(1.0_f32, p.border_soft), egui::StrokeKind::Inside);
+                                        let tint = if disabled { Color32::from_white_alpha(125) } else { Color32::WHITE };
+                                        painter.image(
+                                            t.id(),
+                                            icon_rect.shrink(1.0),
+                                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                            tint,
+                                        );
+                                    } else {
+                                        let accent_col = fallback_mod_color(title_text);
+                                        let fill = if disabled { p.subtle } else { accent_col.gamma_multiply(0.22) };
+                                        let stroke_col = if disabled { p.border_soft } else { accent_col.gamma_multiply(0.45) };
+                                        let letter_col = if disabled { p.muted } else { accent_col };
+                                        painter.rect(icon_rect, CornerRadius::same(7), fill, Stroke::new(1.0_f32, stroke_col), egui::StrokeKind::Inside);
+                                        let initials: String = title_text
+                                            .split(|c: char| !c.is_alphanumeric())
+                                            .filter(|w| !w.is_empty())
+                                            .take(2)
+                                            .filter_map(|w| w.chars().next())
+                                            .collect::<String>()
+                                            .to_uppercase();
+                                        let initials = if initials.is_empty() { "M".into() } else { initials };
+                                        painter.text(icon_rect.center(), egui::Align2::CENTER_CENTER, initials, FontId::proportional(12.5), letter_col);
+                                    }
+
+                                    let text_x = row_rect.min.x + 48.0;
+                                    let max_text_w = (right_left_x - text_x - 12.0).max(60.0);
+                                    let name_col = if disabled { p.muted } else { p.text };
+                                    let has_distinct_title = title_text != shown_name;
+                                    if has_distinct_title {
+                                        let g_title = clipped(ui, title_text, 13.5, name_col, max_text_w, 1, false);
+                                        let sub = match version_text {
+                                            Some(ver) if !shown_name.contains(ver) => format!("v{ver} · {shown_name}"),
+                                            _ => shown_name.clone(),
+                                        };
+                                        let g_sub = clipped(ui, &sub, 11.5, p.muted, max_text_w, 1, false);
+                                        let top_y = row_rect.center().y - (g_title.size().y + g_sub.size().y + 1.0) / 2.0;
+                                        let painter = ui.painter();
+                                        painter.galley(egui::pos2(text_x, top_y), g_title.clone(), name_col);
+                                        painter.galley(egui::pos2(text_x + 0.3, top_y), g_title, name_col);
+                                        painter.galley(egui::pos2(text_x, top_y + 17.0), g_sub, p.muted);
+                                    } else {
+                                        let g_title = clipped(ui, &shown_name, 13.5, name_col, max_text_w, 1, false);
+                                        let y = row_rect.center().y - g_title.size().y / 2.0;
+                                        ui.painter().galley(egui::pos2(text_x, y), g_title, name_col);
+                                    }
+                                }
+                            } else {
+                                for f in files.iter() {
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::Label::new(RichText::new(&f.name).color(p.text)).truncate());
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if ui.add(egui::Button::new(RichText::new("Remover").size(12.5).color(p.danger)).frame(false)).clicked() {
+                                                remove = Some(Pending { dir: dir.clone(), file: f.name.clone(), ext });
+                                            }
+                                            ui.label(RichText::new(format_size(f.size)).size(12.0).color(p.muted));
+                                        });
+                                    });
+                                }
                             }
                         });
                         ui.add_space(10.0);
                     }
+                    self.installed_filter = filter;
                     if let Some((dir, file)) = toggle_mod {
                         match minecraft::toggle_mod_file(&dir, &file) {
                             Ok(new_name) => {
@@ -2386,12 +3598,127 @@ impl App {
         });
         self.remove_dialog(ui.ctx(), &p);
         self.restore_dialog(ui.ctx(), &p);
+        self.delete_pack_dialog(ui.ctx(), &p);
+        if start_libfix && self.libfix_rx.is_none() {
+            let gd = std::path::PathBuf::from(&cur_game_dir);
+            let mc = cur_mc.clone();
+            let ld = cur_loader.clone();
+            let (tx, rx) = channel();
+            let repaint = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::libfix::complete_pack(&gd, mc.as_deref(), ld.as_deref(), &|_| {}));
+                repaint.request_repaint();
+            });
+            self.libfix_rx = Some(rx);
+            self.libfix_msg = None;
+        }
         if let Some(msg) = ask_ai_health {
             self.view = View::Chat;
             self.send(msg);
+        } else if let Some(dir) = ask_ai_inspect {
+            self.view = View::Chat;
+            self.send(format!("Mostre fotos e me diga o que tem no meu modpack instalado em {dir}"));
+        } else if let Some(dir) = ask_ai_crash {
+            self.view = View::Chat;
+            self.send(format!("Leia o último crash report e log do meu modpack em {dir}, me explique o motivo do erro e me ajude a corrigir."));
         } else if ask_ai_new_pack {
             self.view = View::Chat;
             self.input = "Quero montar um modpack novo para o meu Minecraft — me sugira algumas ideias legais!".into();
+        }
+    }
+
+    fn delete_pack_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(survey) = self.pending_delete_pack.clone() else { return };
+        let mut close = false;
+        let mut confirm = false;
+        let size_txt = if survey.size_mb() >= 1024.0 {
+            format!("{:.2} GB", survey.size_mb() / 1024.0)
+        } else {
+            format!("{:.0} MB", survey.size_mb())
+        };
+        let launcher_lbl = minecraft::launcher_display_name(&survey.launcher);
+        egui::Window::new("Excluir modpack?")
+            .collapsible(false)
+            .resizable(false)
+            .max_width(460.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!("Tem certeza que deseja excluir \"{}\"?", survey.name))
+                        .strong()
+                        .size(14.5),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Launcher: {launcher_lbl} · {} mod(s) · {size_txt} serão liberados no disco.",
+                        survey.mod_count
+                    ))
+                    .size(12.5)
+                    .color(p.secondary),
+                );
+                if !survey.worlds.is_empty() {
+                    ui.add_space(8.0);
+                    egui::Frame::new()
+                        .fill(p.danger.gamma_multiply(0.14))
+                        .stroke(Stroke::new(1.0_f32, p.danger.gamma_multiply(0.55)))
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Atenção: {} mundo(s) salvo(s) serão apagados junto com este modpack:",
+                                    survey.worlds.len()
+                                ))
+                                .strong()
+                                .size(12.5)
+                                .color(p.danger),
+                            );
+                            let listed: Vec<String> = survey.worlds.iter().take(6).cloned().collect();
+                            let mut txt = listed.join(", ");
+                            if survey.worlds.len() > 6 {
+                                txt.push_str(&format!(" e mais {}", survey.worlds.len() - 6));
+                            }
+                            ui.label(RichText::new(txt).size(12.0).color(p.text));
+                            ui.label(
+                                RichText::new("Se quiser guardar algum mundo, use Portar / Exportar antes de excluir.")
+                                    .size(11.5)
+                                    .color(p.muted),
+                            );
+                        });
+                } else {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Nenhum mundo salvo encontrado neste modpack. Esta ação não pode ser desfeita.")
+                            .size(12.0)
+                            .color(p.muted),
+                    );
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancelar").clicked() {
+                        close = true;
+                    }
+                    let btn = egui::Button::new(RichText::new("Excluir permanentemente").strong().color(Color32::WHITE))
+                        .fill(p.danger)
+                        .corner_radius(7);
+                    if ui.add(btn).clicked() {
+                        confirm = true;
+                    }
+                });
+            });
+        if confirm {
+            let env = minecraft::resolve_env(&self.prefs());
+            let gd = std::path::PathBuf::from(survey.game_dir);
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(minecraft::delete_modpack(&env, &gd, true));
+            });
+            self.delete_pack_rx = Some(rx);
+            self.pending_delete_pack = None;
+            self.installed_notice = None;
+        } else if close {
+            self.pending_delete_pack = None;
         }
     }
 
@@ -2526,8 +3853,8 @@ impl App {
             };
         }
         let mut go = false;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let width = ui.available_width().min(780.0);
+        egui::ScrollArea::vertical().id_salt("port_scroll").auto_shrink([false, false]).show(ui, |ui| {
+            let width = ui.available_width().min(1180.0);
             let pad = ((ui.available_width() - width) / 2.0).max(0.0);
             ui.horizontal(|ui| {
                 ui.add_space(pad);
@@ -2579,7 +3906,7 @@ impl App {
                         ui.label(RichText::new(if self.port.tab == PortTab::Share { "1. De qual modpack ou Minecraft?" } else { "1. Qual modpack?" }).strong().size(16.0));
                         ui.add_space(2.0);
                         let current = if self.port.source < sources.len() { sources[self.port.source].0.clone() } else { "Outra pasta…".to_string() };
-                        egui::ComboBox::from_id_salt("port_src").width(width - 60.0).selected_text(current).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt("port_src").width(ui.available_width()).selected_text(current).show_ui(ui, |ui| {
                             for (i, (label, _)) in sources.iter().enumerate() {
                                 ui.selectable_value(&mut self.port.source, i, label);
                             }
@@ -2647,7 +3974,7 @@ impl App {
                     }
                     card(ui, &p, |ui| {
                         ui.label(RichText::new("2. Para qual versão?").strong().size(16.0));
-                        ui.horizontal(|ui| {
+                        hrow(ui, |ui| {
                             ui.label("Minecraft");
                             let t = if self.port.target.is_empty() { "escolha…".to_string() } else { self.port.target.clone() };
                             egui::ComboBox::from_id_salt("port_ver").width(150.0).height(360.0).selected_text(t).show_ui(ui, |ui| {
@@ -2754,7 +4081,7 @@ impl App {
                 return;
             }
             let prev_world = self.port.share_world.clone();
-            ui.horizontal(|ui| {
+            hrow(ui, |ui| {
                 ui.label("Mundo");
                 egui::ComboBox::from_id_salt("share_world").width(260.0).selected_text(self.port.share_world.clone()).show_ui(ui, |ui| {
                     for n in &names {
@@ -2964,7 +4291,99 @@ impl App {
         });
     }
 
-    // ---------- quest tree viewer ("Missões" tab) ----------
+    // ---------- quest tree viewer ("Missões" tab & "Instalados -> Missões") ----------
+
+    fn sync_quest_icons(&mut self, ctx: &egui::Context, game_dir: &str) {
+        if self.quests.item_icons_dir != game_dir {
+            self.quests.item_textures.clear();
+            self.quests.item_icons_requested.clear();
+            self.quests.item_icons_rx = None;
+            self.quests.item_icons_dir = game_dir.to_string();
+        }
+        let Some(tree) = &self.quests.tree else { return };
+        let Some(ch) = tree.chapters.get(self.quests.chapter_idx) else { return };
+        let missing: Vec<String> = ch
+            .quests
+            .iter()
+            .filter_map(|q| {
+                let k = q.icon_id.trim().to_ascii_lowercase();
+                if k.is_empty() || !k.contains(':') || self.quests.item_icons_requested.contains(&k) {
+                    None
+                } else {
+                    self.quests.item_icons_requested.insert(k.clone());
+                    Some(k)
+                }
+            })
+            .collect();
+        if !missing.is_empty() {
+            self.quests.item_icons_rx = Some(crate::mod_icons::spawn_quest_item_icons(
+                PathBuf::from(game_dir),
+                missing,
+                ctx.clone(),
+            ));
+        }
+    }
+
+    pub(super) fn draw_quests_embedded(&mut self, ui: &mut egui::Ui, game_dir: &str) {
+        let p = self.pal();
+        if self.quests.scanned != game_dir {
+            self.quests.scanned = game_dir.to_string();
+            self.quests.chapter_idx = 0;
+            self.quests.selected_id = None;
+            self.quests.pan = Vec2::ZERO;
+            self.quests.zoom = 1.0;
+            self.quests.fit_needed = true;
+            self.quests.drag_offsets.clear();
+            self.quests.notice = None;
+            self.quests.tree = Some(crate::quests::load_quest_tree(std::path::Path::new(game_dir)));
+        }
+        self.sync_quest_icons(ui.ctx(), game_dir);
+        let mut ask_ai: Option<String> = None;
+        let mut open_full = false;
+        card(ui, &p, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Missões do modpack").strong().size(15.5));
+                if let Some(tree) = &self.quests.tree {
+                    let total_q: usize = tree.chapters.iter().map(|c| c.quests.len()).sum();
+                    if !tree.chapters.is_empty() {
+                        let sys = tree.chapters.first().map(|c| c.system.as_str()).unwrap_or("Quests");
+                        ui.label(RichText::new(format!("{} capítulo(s) · {} missões · {sys}", tree.chapters.len(), total_q)).size(12.5).color(p.muted));
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(egui::Button::new(RichText::new("Abrir aba completa").color(Color32::WHITE)).fill(p.accent)).clicked() {
+                        open_full = true;
+                    }
+                    if ui.button("+ Adicionar capítulo…").clicked() {
+                        self.quests.add_chapter_open = true;
+                    }
+                    if ui.small_button("⟳").on_hover_text("Ler missões de novo").clicked() {
+                        self.quests.scanned.clear();
+                    }
+                });
+            });
+            if let Some((ok, msg)) = &self.quests.notice {
+                ui.label(RichText::new(msg).size(12.0).color(if *ok { p.accent } else { p.danger }));
+            }
+            ui.add_space(6.0);
+            self.draw_quests_body(ui, &p, game_dir, true, &mut ask_ai);
+        });
+        self.quest_modals(ui.ctx(), &p, game_dir, &mut ask_ai);
+        if open_full {
+            let sources = self.port_sources();
+            if let Some(pos) = sources.iter().position(|(_, d)| d == game_dir) {
+                self.quests.source = pos;
+            } else {
+                self.quests.source = sources.len();
+                self.quests.other = game_dir.to_string();
+            }
+            self.view = View::Quests;
+        }
+        if let Some(msg) = ask_ai {
+            self.view = View::Chat;
+            self.send(msg);
+        }
+    }
 
     fn quests_view(&mut self, ui: &mut egui::Ui) {
         let p = self.pal();
@@ -2983,20 +4402,25 @@ impl App {
             self.quests.selected_id = None;
             self.quests.pan = Vec2::ZERO;
             self.quests.zoom = 1.0;
+            self.quests.fit_needed = true;
+            self.quests.drag_offsets.clear();
+            self.quests.notice = None;
             self.quests.tree = if chosen_dir.is_empty() {
                 None
             } else {
                 Some(crate::quests::load_quest_tree(std::path::Path::new(&chosen_dir)))
             };
         }
+        self.sync_quest_icons(ui.ctx(), &chosen_dir);
         let mut ask_ai: Option<String> = None;
 
+        let width = ui.available_width();
         ui.vertical(|ui| {
+            ui.set_width(width);
             ui.add_space(10.0);
-            // Top bar: profile selector + refresh + AI actions
             ui.horizontal_wrapped(|ui| {
-                ui.heading(RichText::new("Árvore de missões").strong());
-                ui.add_space(10.0);
+                ui.heading(RichText::new("Missões").strong());
+                ui.add_space(8.0);
                 let cur_label = if self.quests.source < sources.len() { sources[self.quests.source].0.clone() } else { "Outra pasta…".into() };
                 egui::ComboBox::from_id_salt("quests_src").width(260.0).selected_text(cur_label).show_ui(ui, |ui| {
                     for (i, (lbl, _)) in sources.iter().enumerate() {
@@ -3016,24 +4440,28 @@ impl App {
                 if ui.button("⟳  Atualizar").clicked() {
                     self.quests.scanned.clear();
                 }
-                if !chosen_dir.is_empty() && ui.add(egui::Button::new(RichText::new("✨ Criar / expandir missões").color(Color32::WHITE)).fill(p.accent)).clicked() {
-                    ask_ai = Some(format!("Quero criar ou expandir uma linha de missões para o meu modpack na pasta {chosen_dir}. Veja os mods instalados e proponha os capítulos."));
+                if !chosen_dir.is_empty() && ui.add(egui::Button::new(RichText::new("+ Adicionar capítulo…").color(Color32::WHITE)).fill(p.accent)).clicked() {
+                    self.quests.add_chapter_open = true;
                 }
             });
+            if let Some((ok, msg)) = &self.quests.notice {
+                ui.add_space(4.0);
+                ui.label(RichText::new(msg).size(12.5).color(if *ok { p.accent } else { p.danger }));
+            }
             ui.add_space(8.0);
 
-            let Some(tree) = self.quests.tree.clone() else {
-                ui.add_space(48.0);
-                let card_w = ui.available_width().min(540.0);
-                let pad = ((ui.available_width() - card_w) / 2.0).max(0.0);
+            if self.quests.tree.is_none() {
+                ui.add_space(32.0);
+                let card_w = width.min(580.0);
+                let cpad = ((width - card_w) * 0.5).max(0.0);
                 ui.horizontal(|ui| {
-                    ui.add_space(pad);
+                    ui.add_space(cpad);
                     ui.vertical(|ui| {
                         ui.set_width(card_w);
                         card(ui, &p, |ui| {
-                            ui.label(RichText::new("Visualize e crie árvores de missões").strong().size(16.0));
+                            ui.label(RichText::new("Visualize, edite e crie missões").strong().size(16.0));
                             ui.label(
-                                RichText::new("Escolha um modpack instalado (Launcher oficial, Prism, Modrinth ou CurseForge) ou selecione uma pasta para ver as missões do Odyssey Quests / FTB Quests.")
+                                RichText::new("Escolha um modpack instalado (Launcher oficial, Prism, Modrinth ou CurseForge) para ver os capítulos, árvore de missões e editar tudo de forma organizada.")
                                     .size(13.0)
                                     .color(p.muted),
                             );
@@ -3046,10 +4474,7 @@ impl App {
                                         self.quests.other = d.to_string_lossy().to_string();
                                     }
                                 }
-                                if ui
-                                    .add(egui::Button::new(RichText::new("Criar modpack com missões no Chat").color(Color32::WHITE).strong()).fill(p.accent))
-                                    .clicked()
-                                {
+                                if ui.add(egui::Button::new(RichText::new("Criar modpack com missões no Chat").color(Color32::WHITE).strong()).fill(p.accent)).clicked() {
                                     ask_ai = Some("Quero montar um modpack com uma árvore de missões divertida — me sugira um tema e os mods!".into());
                                 }
                             });
@@ -3057,211 +4482,783 @@ impl App {
                     });
                 });
                 return;
-            };
-            if tree.chapters.is_empty() {
-                ui.add_space(28.0);
-                card(ui, &p, |ui| {
-                    ui.label(RichText::new("Nenhuma missão encontrada neste modpack ainda.").strong().size(16.0));
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("A IA do Packpilot lê os itens e chefes reais dos seus mods e monta capítulos inteiros de missões (Odyssey Quests na 1.20.1 ou FTB Quests na 1.20.x / 1.21.x).").color(p.muted));
-                    if tree.heracles_installed || tree.ftb_installed {
-                        let which = if tree.ftb_installed { "FTB Quests" } else { "Odyssey Quests" };
-                        ui.label(RichText::new(format!("{which} já está instalado neste modpack — é só pedir à IA para escrever os capítulos.")).color(p.accent).size(12.5));
-                    }
-                    ui.add_space(8.0);
-                    if ui.add(egui::Button::new(RichText::new("✨ Pedir à IA para criar missões agora").color(Color32::WHITE).strong()).fill(p.accent).min_size(Vec2::new(260.0, 36.0)).corner_radius(18)).clicked() {
-                        ask_ai = Some(format!("Crie uma linha de missões completa para o meu modpack na pasta {chosen_dir}. Veja os mods instalados primeiro."));
-                    }
-                });
-                return;
             }
 
-            if self.quests.chapter_idx >= tree.chapters.len() {
-                self.quests.chapter_idx = 0;
-            }
-            // Chapter tabs bar
-            ui.horizontal_wrapped(|ui| {
-                for (i, ch) in tree.chapters.iter().enumerate() {
-                    let sel = i == self.quests.chapter_idx;
-                    let b = egui::Button::new(RichText::new(format!("{} ({})", ch.name, ch.quests.len())).size(13.0).color(if sel { Color32::WHITE } else { p.text }))
-                        .fill(if sel { p.accent } else { p.soft })
-                        .stroke(Stroke::new(1.0_f32, if sel { p.accent } else { p.border }))
-                        .corner_radius(14);
-                    if ui.add(b).clicked() {
-                        self.quests.chapter_idx = i;
-                        self.quests.selected_id = None;
-                        self.quests.pan = Vec2::ZERO;
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let ch = &tree.chapters[self.quests.chapter_idx];
-                    if ui.small_button("Centralizar").clicked() {
-                        self.quests.pan = Vec2::ZERO;
-                        self.quests.zoom = 1.0;
-                    }
-                    if ui.small_button("+").clicked() {
-                        self.quests.zoom = (self.quests.zoom * 1.15).min(2.2);
-                    }
-                    if ui.small_button("−").clicked() {
-                        self.quests.zoom = (self.quests.zoom / 1.15).max(0.45);
-                    }
-                    if ui.small_button("🌐 Traduzir capítulo").clicked() {
-                        ask_ai = Some(format!("Traduza o capítulo \"{}\" das missões do modpack na pasta {chosen_dir} para português brasileiro.", ch.name));
-                    }
-                    ui.label(RichText::new(&ch.system).size(12.0).color(p.muted));
-                });
-            });
-            ui.add_space(8.0);
-
-            let ch = &tree.chapters[self.quests.chapter_idx];
-            if self.quests.selected_id.is_none() {
-                self.quests.selected_id = ch.quests.first().map(|q| q.id.clone());
-            }
-
-            let avail = ui.available_size();
-            let detail_w = 300.0_f32.min(avail.x * 0.34);
-            let canvas_w = (avail.x - detail_w - 14.0).max(260.0);
-            let canvas_h = (avail.y - 10.0).max(320.0);
-
-            ui.horizontal_top(|ui| {
-                // Interactive quest graph canvas
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(canvas_w, canvas_h), egui::Sense::click_and_drag());
-                if resp.dragged() {
-                    self.quests.pan += resp.drag_delta();
-                }
-                if resp.hovered() {
-                    let scroll = ui.input(|i| i.raw_scroll_delta.y);
-                    if scroll.abs() > 0.1 {
-                        self.quests.zoom = (self.quests.zoom * (1.0 + scroll * 0.0015)).clamp(0.45, 2.2);
-                    }
-                }
-                let painter = ui.painter_at(rect);
-                painter.rect(rect, CornerRadius::same(12), p.soft, Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
-
-                // Subtle grid dots
-                let step = 32.0 * self.quests.zoom;
-                if step >= 12.0 {
-                    let ox = self.quests.pan.x.rem_euclid(step);
-                    let oy = self.quests.pan.y.rem_euclid(step);
-                    let dot_col = p.border.gamma_multiply(0.55);
-                    let mut gx = rect.min.x + ox;
-                    while gx < rect.max.x {
-                        let mut gy = rect.min.y + oy;
-                        while gy < rect.max.y {
-                            painter.circle_filled(egui::pos2(gx, gy), 1.2, dot_col);
-                            gy += step;
-                        }
-                        gx += step;
-                    }
-                }
-
-                // Compute bounding center of chapter quests so the tree starts nicely centred
-                let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
-                for q in &ch.quests {
-                    min_x = min_x.min(q.x);
-                    max_x = max_x.max(q.x);
-                    min_y = min_y.min(q.y);
-                    max_y = max_y.max(q.y);
-                }
-                let mid = Vec2::new((min_x + max_x) * 0.5, (min_y + max_y) * 0.5);
-                let to_screen = |qx: f32, qy: f32| -> egui::Pos2 {
-                    rect.center() + (Vec2::new(qx - mid.x, qy - mid.y) * self.quests.zoom) + self.quests.pan
-                };
-
-                let pos_map: std::collections::HashMap<&str, egui::Pos2> = ch.quests.iter().map(|q| (q.id.as_str(), to_screen(q.x, q.y))).collect();
-
-                // Dependency arrows
-                for q in &ch.quests {
-                    let Some(&to) = pos_map.get(q.id.as_str()) else { continue };
-                    for dep in &q.depends_on {
-                        let Some(&from) = pos_map.get(dep.as_str()) else { continue };
-                        let highlight = self.quests.selected_id.as_deref() == Some(q.id.as_str()) || self.quests.selected_id.as_deref() == Some(dep.as_str());
-                        let stroke = Stroke::new(if highlight { 2.2_f32 } else { 1.4_f32 }, if highlight { p.accent } else { p.muted.gamma_multiply(0.55) });
-                        painter.line_segment([from, to], stroke);
-                        let dir = (to - from).normalized();
-                        if dir.length_sq() > 0.5 {
-                            let tip = to - dir * (26.0 * self.quests.zoom);
-                            let perp = Vec2::new(-dir.y, dir.x);
-                            let a1 = tip - dir * 7.0 + perp * 4.5;
-                            let a2 = tip - dir * 7.0 - perp * 4.5;
-                            painter.line_segment([tip, a1], stroke);
-                            painter.line_segment([tip, a2], stroke);
-                        }
-                    }
-                }
-
-                // Quest nodes
-                let click_pos = if resp.clicked() { resp.interact_pointer_pos() } else { None };
-                for q in &ch.quests {
-                    let c = pos_map[q.id.as_str()];
-                    let nw = (104.0 * q.size.clamp(0.9, 1.35) * self.quests.zoom).clamp(58.0, 180.0);
-                    let nh = (46.0 * q.size.clamp(0.9, 1.35) * self.quests.zoom).clamp(28.0, 82.0);
-                    let nr = egui::Rect::from_center_size(c, Vec2::new(nw, nh));
-                    if let Some(cp) = click_pos {
-                        if nr.contains(cp) {
-                            self.quests.selected_id = Some(q.id.clone());
-                        }
-                    }
-                    let sel = self.quests.selected_id.as_deref() == Some(q.id.as_str());
-                    let fill = if sel { p.accent_bg } else { p.bg };
-                    let border = Stroke::new(if sel { 2.0_f32 } else { 1.2_f32 }, if sel { p.accent } else { p.border });
-                    painter.rect(nr, CornerRadius::same(10), fill, border, egui::StrokeKind::Inside);
-                    let font_sz = (12.0 * self.quests.zoom).clamp(9.0, 15.0);
-                    let gal = clipped(ui, &q.title, font_sz, if sel { p.accent } else { p.text }, nw - 12.0, 2, false);
-                    painter.galley(egui::pos2(c.x - gal.size().x * 0.5, c.y - gal.size().y * 0.5), gal, p.text);
-                }
-
-                ui.add_space(8.0);
-                // Side inspector for selected quest
-                egui::Frame::new().fill(p.soft).stroke(Stroke::new(1.0_f32, p.border)).corner_radius(12).inner_margin(14).show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(detail_w - 28.0);
-                        ui.set_min_height(canvas_h - 28.0);
-                        let sel_q = self.quests.selected_id.as_deref().and_then(|id| ch.quests.iter().find(|q| q.id == id));
-                        let Some(q) = sel_q else {
-                            ui.label(RichText::new("Clique em uma missão na árvore para ver os detalhes.").color(p.muted));
-                            return;
-                        };
-                        egui::ScrollArea::vertical().max_height(canvas_h - 32.0).show(ui, |ui| {
-                            ui.set_width(detail_w - 34.0);
-                            ui.label(RichText::new(&q.title).strong().size(17.0));
-                            if !q.subtitle.is_empty() {
-                                ui.label(RichText::new(&q.subtitle).size(12.5).color(p.accent));
-                            }
-                            if !q.description.is_empty() {
-                                ui.add_space(6.0);
-                                for line in &q.description {
-                                    ui.add(egui::Label::new(RichText::new(line).size(13.0).color(p.muted)).wrap());
-                                }
-                            }
-                            ui.add_space(10.0);
-                            ui.label(RichText::new("Tarefas").strong().size(14.0));
-                            for t in &q.tasks {
-                                ui.add(egui::Label::new(RichText::new(format!("•  {t}")).size(13.0)).wrap());
-                            }
-                            if !q.rewards.is_empty() {
-                                ui.add_space(8.0);
-                                ui.label(RichText::new("Recompensas").strong().size(14.0));
-                                for r in &q.rewards {
-                                    ui.add(egui::Label::new(RichText::new(format!("★  {r}")).size(13.0).color(p.accent)).wrap());
-                                }
-                            }
-                            ui.add_space(14.0);
-                            if ui.add(egui::Button::new(RichText::new("★ Ajustar esta missão com a IA").color(Color32::WHITE)).fill(p.accent)).clicked() {
-                                ask_ai = Some(format!(
-                                    "No capítulo \"{}\" do modpack em {chosen_dir}, quero melhorar/ajustar a missão \"{}\" (id {}). O que você sugere mudar nas tarefas ou recompensas?",
-                                    ch.name, q.title, q.id
-                                ));
-                            }
-                        });
-                    });
-                });
-            });
+            self.draw_quests_body(ui, &p, &chosen_dir, false, &mut ask_ai);
         });
 
+        self.quest_modals(ui.ctx(), &p, &chosen_dir, &mut ask_ai);
         if let Some(msg) = ask_ai {
             self.view = View::Chat;
             self.send(msg);
+        }
+    }
+
+    fn draw_quests_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        chosen_dir: &str,
+        embedded: bool,
+        ask_ai: &mut Option<String>,
+    ) {
+        let Some(tree) = self.quests.tree.clone() else { return };
+        if tree.chapters.is_empty() {
+            card(ui, p, |ui| {
+                ui.label(RichText::new("Nenhuma missão encontrada neste modpack ainda.").strong().size(15.5));
+                ui.add_space(4.0);
+                ui.label(RichText::new("Crie capítulos diretamente aqui ou peça para a IA do Packpilot gerar capítulos completos usando os itens e chefes reais dos seus mods.").color(p.muted));
+                if tree.heracles_installed || tree.ftb_installed {
+                    let which = if tree.ftb_installed { "FTB Quests" } else { "Odyssey Quests" };
+                    ui.label(RichText::new(format!("{which} já está instalado neste modpack.")).color(p.accent).size(12.5));
+                }
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add(egui::Button::new(RichText::new("✨ Pedir à IA para criar missões").color(Color32::WHITE).strong()).fill(p.accent)).clicked() {
+                        *ask_ai = Some(format!("Crie uma linha de missões completa para o meu modpack na pasta {chosen_dir}. Veja os mods instalados primeiro."));
+                    }
+                    if ui.button("+ Adicionar capítulo…").clicked() {
+                        self.quests.add_chapter_open = true;
+                    }
+                });
+            });
+            return;
+        }
+
+        if self.quests.chapter_idx >= tree.chapters.len() {
+            self.quests.chapter_idx = 0;
+        }
+
+        // 1. Wrapped chapter tabs bar: two whole rows, or every row when expanded (it used to
+        // cut a third row in half behind a hidden scroll bar).
+        let tab_h = ui.fonts(|f| f.row_height(&FontId::proportional(12.5))) + 2.0 * ui.spacing().button_padding.y;
+        let gap_y = ui.spacing().item_spacing.y;
+        let collapsed_h = 2.0 * tab_h + gap_y + 1.0;
+        let expanded = self.quests.chapters_expanded;
+        let tabs_out = egui::ScrollArea::vertical()
+            .id_salt(if embedded { "q_chs_emb" } else { "q_chs_full" })
+            .max_height(if expanded { 5.0 * tab_h + 4.0 * gap_y + 1.0 } else { collapsed_h })
+            .enable_scrolling(expanded)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (i, ch) in tree.chapters.iter().enumerate() {
+                        let sel = i == self.quests.chapter_idx;
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(&ch.name, 0.0, TextFormat { font_id: FontId::proportional(12.5), color: if sel { p.accent } else { p.text }, ..Default::default() });
+                        job.append(&format!("  {}", ch.quests.len()), 0.0, TextFormat { font_id: FontId::proportional(11.5), color: if sel { p.accent.gamma_multiply(0.8) } else { p.muted }, ..Default::default() });
+                        let b = egui::Button::new(job)
+                            .fill(if sel { p.accent_bg } else { Color32::TRANSPARENT })
+                            .stroke(Stroke::new(1.0_f32, if sel { p.accent.gamma_multiply(0.65) } else { Color32::TRANSPARENT }))
+                            .corner_radius(CornerRadius::same(14));
+                        if ui.add(b).clicked() {
+                            self.quests.chapter_idx = i;
+                            self.quests.selected_id = None;
+                            self.quests.pan = Vec2::ZERO;
+                            self.quests.fit_needed = true;
+                            self.quests.drag_offsets.clear();
+                        }
+                    }
+                    if !embedded {
+                        ui.add_space(4.0);
+                        if ui
+                            .add(egui::Button::new(RichText::new("Adicionar capítulo…").size(12.5).underline().color(p.muted)).frame(false))
+                            .on_hover_text("Criar um novo capítulo vazio ou pedir para a IA montar um")
+                            .clicked()
+                        {
+                            self.quests.add_chapter_open = true;
+                        }
+                    }
+                });
+            });
+        if tabs_out.content_size.y > collapsed_h + 1.0 {
+            let lbl = if expanded { "Mostrar menos capítulos".to_string() } else { format!("Ver todos os {} capítulos", tree.chapters.len()) };
+            if ui.add(egui::Button::new(RichText::new(lbl).size(12.0).color(p.accent)).frame(false)).clicked() {
+                self.quests.chapters_expanded = !expanded;
+            }
+        }
+        ui.add_space(6.0);
+
+        let ch = &tree.chapters[self.quests.chapter_idx];
+        let total_chapters = tree.chapters.len();
+        let ch_idx_display = self.quests.chapter_idx + 1;
+
+        // 2. Branching numbered quest tree canvas (scales with viewport height)
+        let canvas_w = ui.available_width();
+        let screen_h = ui.ctx().screen_rect().height();
+        let canvas_h = if embedded {
+            (screen_h * 0.36).clamp(260.0, 380.0)
+        } else {
+            (ui.available_height() * 0.44).clamp(220.0, 420.0)
+        };
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(canvas_w, canvas_h), egui::Sense::click_and_drag());
+
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        if !ch.quests.is_empty() {
+            let mut xs: Vec<f32> = ch.quests.iter().map(|q| q.x).collect();
+            let mut ys: Vec<f32> = ch.quests.iter().map(|q| q.y).collect();
+            xs.sort_by(|a, b| a.total_cmp(b));
+            ys.sort_by(|a, b| a.total_cmp(b));
+            // Trim single far-away outlier quests (e.g. secret quests at y=-22) so the main tree fits centred.
+            let trim = if xs.len() >= 18 { (xs.len() / 16).max(1) } else { 0 };
+            min_x = xs[trim];
+            max_x = xs[xs.len() - 1 - trim];
+            min_y = ys[trim];
+            max_y = ys[ys.len() - 1 - trim];
+        }
+        let mid = Vec2::new((min_x + max_x) * 0.5, (min_y + max_y) * 0.5);
+        if self.quests.fit_needed {
+            let bw = (max_x - min_x).max(180.0) + 120.0;
+            let bh = (max_y - min_y).max(100.0) + 95.0;
+            self.quests.zoom = ((rect.width() - 48.0) / bw).min((rect.height() - 36.0) / bh).clamp(0.18, 1.35);
+            self.quests.pan = Vec2::ZERO;
+            self.quests.fit_needed = false;
+        }
+
+        if resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.1 {
+                let old = self.quests.zoom;
+                let new = (old * (1.0 + scroll * 0.0018)).clamp(0.22, 2.5);
+                if let Some(mouse) = resp.hover_pos() {
+                    let rel = mouse - rect.center() - self.quests.pan;
+                    self.quests.pan -= rel * (new / old - 1.0);
+                }
+                self.quests.zoom = new;
+            }
+        }
+        if resp.double_clicked() {
+            self.quests.fit_needed = true;
+            self.quests.drag_offsets.clear();
+        }
+
+        let quest_pos = |offsets: &std::collections::HashMap<String, Vec2>, zoom: f32, pan: Vec2, id: &str, qx: f32, qy: f32| -> egui::Pos2 {
+            let off = offsets.get(id).copied().unwrap_or(Vec2::ZERO);
+            rect.center() + (Vec2::new(qx - mid.x, qy - mid.y) + off) * zoom + pan
+        };
+        let box_sz = (28.0 * self.quests.zoom).clamp(18.0, 42.0);
+        if resp.drag_started() {
+            let (z, pan) = (self.quests.zoom, self.quests.pan);
+            self.quests.dragging_quest = resp.interact_pointer_pos().and_then(|mp| {
+                ch.quests.iter().rev().find(|q| {
+                    let c = quest_pos(&self.quests.drag_offsets, z, pan, &q.id, q.x, q.y);
+                    egui::Rect::from_center_size(c, Vec2::splat(box_sz + 8.0)).contains(mp)
+                }).map(|q| q.id.clone())
+            });
+        }
+        if resp.dragged() {
+            let delta = resp.drag_delta();
+            if let Some(qid) = self.quests.dragging_quest.clone() {
+                let z = self.quests.zoom;
+                let e = self.quests.drag_offsets.entry(qid).or_insert(Vec2::ZERO);
+                *e += delta / z;
+            } else {
+                self.quests.pan += delta;
+            }
+        }
+        if resp.drag_stopped() {
+            self.quests.dragging_quest = None;
+        }
+
+        let painter = ui.painter_at(rect);
+        let tree_bg = if p.bg.r() < 64 { hex(0x141418) } else { p.soft };
+        painter.rect(rect, CornerRadius::same(12), tree_bg, Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
+
+        let step = 28.0 * self.quests.zoom;
+        if step >= 10.0 {
+            let ox = self.quests.pan.x.rem_euclid(step);
+            let oy = self.quests.pan.y.rem_euclid(step);
+            let dot_col = p.border.gamma_multiply(0.45);
+            let mut gx = rect.min.x + ox;
+            while gx < rect.max.x {
+                let mut gy = rect.min.y + oy;
+                while gy < rect.max.y {
+                    painter.circle_filled(egui::pos2(gx, gy), 1.1, dot_col);
+                    gy += step;
+                }
+                gx += step;
+            }
+        }
+
+        let pos_map: std::collections::HashMap<&str, egui::Pos2> = ch
+            .quests
+            .iter()
+            .map(|q| (q.id.as_str(), quest_pos(&self.quests.drag_offsets, self.quests.zoom, self.quests.pan, &q.id, q.x, q.y)))
+            .collect();
+
+        let hover_q = resp.hover_pos().and_then(|mp| {
+            ch.quests.iter().enumerate().rev().find(|(_, q)| {
+                let c = pos_map[q.id.as_str()];
+                egui::Rect::from_center_size(c, Vec2::splat(box_sz + 8.0)).contains(mp)
+            }).map(|(idx, q)| (idx, q.id.as_str()))
+        });
+        let focus_id = hover_q.map(|(_, id)| id).or(self.quests.selected_id.as_deref());
+
+        // Dependency arrows
+        for q in &ch.quests {
+            let Some(&to) = pos_map.get(q.id.as_str()) else { continue };
+            for dep in &q.depends_on {
+                let Some(&from) = pos_map.get(dep.as_str()) else { continue };
+                let highlight = focus_id == Some(q.id.as_str()) || focus_id == Some(dep.as_str());
+                let offscreen = !rect.expand(40.0).contains(from) || !rect.expand(40.0).contains(to);
+                let alpha = if highlight {
+                    1.0
+                } else if offscreen {
+                    0.12
+                } else {
+                    0.42
+                };
+                let stroke = Stroke::new(if highlight { 1.9_f32 } else { 1.1_f32 }, if highlight { p.accent } else { p.muted.gamma_multiply(alpha) });
+                painter.line_segment([from, to], stroke);
+                let dir = (to - from).normalized();
+                if dir.length_sq() > 0.5 && from.distance(to) > box_sz + 6.0 {
+                    let tip = to - dir * (box_sz * 0.5 + 3.0);
+                    let perp = Vec2::new(-dir.y, dir.x);
+                    let s = 4.0 * self.quests.zoom.clamp(0.6, 1.1);
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![tip, tip - dir * s * 1.5 + perp * s, tip - dir * s * 1.5 - perp * s],
+                        stroke.color,
+                        Stroke::NONE,
+                    ));
+                }
+            }
+        }
+
+        // Numbered icon nodes (like picture-10 & picture-11)
+        if resp.clicked() {
+            self.quests.selected_id = hover_q.map(|(_, id)| id.to_string());
+        }
+        for (idx, q) in ch.quests.iter().enumerate() {
+            let c = pos_map[q.id.as_str()];
+            if !rect.expand(box_sz + 18.0).contains(c) {
+                continue;
+            }
+            let nr = egui::Rect::from_center_size(c, Vec2::splat(box_sz));
+            let sel = self.quests.selected_id.as_deref() == Some(q.id.as_str());
+            let hov = hover_q.map(|(_, id)| id == q.id.as_str()).unwrap_or(false);
+            let fill = if sel { p.accent_bg } else { hex(0x1e1e24) };
+            let border = Stroke::new(if sel || hov { 2.0_f32 } else { 1.1_f32 }, if sel || hov { p.accent } else { p.border });
+            painter.rect(nr, CornerRadius::same(6), fill, border, egui::StrokeKind::Inside);
+
+            let icon_key = q.icon_id.trim().to_ascii_lowercase();
+            if let Some(tex) = self.quests.item_textures.get(&icon_key) {
+                painter.image(
+                    tex.id(),
+                    nr.shrink(3.5),
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            } else {
+                let col = fallback_mod_color(&q.title);
+                painter.rect_filled(nr.shrink(5.0), CornerRadius::same(3), col.gamma_multiply(0.28));
+                if box_sz >= 18.0 {
+                    let letter: String = q.title.chars().take(1).collect::<String>().to_uppercase();
+                    painter.text(c, egui::Align2::CENTER_CENTER, letter, FontId::proportional((box_sz * 0.42).clamp(8.0, 14.0)), col);
+                }
+            }
+
+            if self.quests.zoom >= 0.42 || sel || hov {
+                let num_col = if sel || hov { p.accent } else { p.muted };
+                painter.text(
+                    egui::pos2(c.x, nr.max.y + 8.0),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{}", idx + 1),
+                    FontId::proportional(10.5),
+                    num_col,
+                );
+            }
+        }
+
+        // Top-right mini tree controls (`-`, `+`, `Centralizar`) via new_child so cursor stays below tree
+        let ctrl_rect = egui::Rect::from_min_max(
+            egui::pos2((rect.max.x - 190.0).max(rect.min.x + 10.0), rect.min.y + 8.0),
+            egui::pos2(rect.max.x - 8.0, rect.min.y + 34.0),
+        );
+        let mut ctrl_ui = ui.new_child(egui::UiBuilder::new().max_rect(ctrl_rect));
+        ctrl_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.small_button("Centralizar").clicked() {
+                self.quests.fit_needed = true;
+                self.quests.drag_offsets.clear();
+            }
+            if ui.small_button("+").clicked() {
+                self.quests.zoom = (self.quests.zoom * 1.18).min(2.5);
+            }
+            if ui.small_button("−").clicked() {
+                self.quests.zoom = (self.quests.zoom / 1.18).max(0.22);
+            }
+        });
+
+        if let Some((idx, qid)) = hover_q {
+            if let Some(hq) = ch.quests.iter().find(|q| q.id == qid) {
+                painter.text(
+                    rect.left_top() + Vec2::new(12.0, 16.0),
+                    egui::Align2::LEFT_CENTER,
+                    format!("#{} · {}", idx + 1, hq.title),
+                    FontId::proportional(12.0),
+                    p.text,
+                );
+            }
+        }
+
+        ui.add_space(10.0);
+
+        // 3. Two-column organized split below the tree — fills remaining width & height dynamically
+        let total_w = ui.available_width();
+        let gap = ui.spacing().item_spacing.x;
+        let insp_w = (total_w * 0.34).clamp(250.0, 460.0);
+        let list_w = (total_w - insp_w - gap).max(240.0);
+        let panel_h = if embedded {
+            (ui.ctx().screen_rect().height() * 0.46).clamp(340.0, 540.0)
+        } else {
+            (ui.available_height() - 32.0).max(220.0)
+        };
+
+        ui.horizontal_top(|ui| {
+            // Left column: numbered quest list with icons and "Mudar…" buttons
+            egui::Frame::new()
+                .fill(p.soft)
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .corner_radius(12)
+                .inner_margin(12)
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        let inner_list_w = (list_w - 26.0).max(200.0);
+                        ui.set_width(inner_list_w);
+                        ui.set_min_height(panel_h);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("{} missões", ch.quests.len())).strong().size(13.5));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if !self.quests.search.is_empty() && ui.add(egui::Button::new(RichText::new("×").color(p.muted)).frame(false)).clicked() {
+                                    self.quests.search.clear();
+                                }
+                                ui.add(egui::TextEdit::singleline(&mut self.quests.search).hint_text("procurar missão…").desired_width(165.0));
+                            });
+                        });
+                        ui.add_space(6.0);
+                        let qf = self.quests.search.trim().to_ascii_lowercase();
+                        let mut open_edit_q: Option<usize> = None;
+                        egui::ScrollArea::vertical().id_salt(if embedded { "q_list_emb" } else { "q_list_full" }).max_height(panel_h - 36.0).show(ui, |ui| {
+                            ui.set_width(inner_list_w);
+                            let mut any = false;
+                            for (idx, q) in ch.quests.iter().enumerate() {
+                                if !qf.is_empty()
+                                    && !q.title.to_ascii_lowercase().contains(&qf)
+                                    && !q.subtitle.to_ascii_lowercase().contains(&qf)
+                                    && !q.tasks.iter().any(|t| t.to_ascii_lowercase().contains(&qf))
+                                {
+                                    continue;
+                                }
+                                any = true;
+                                let sel = self.quests.selected_id.as_deref() == Some(q.id.as_str());
+                                let row_w = ui.available_width();
+                                let (row_rect, row_resp) = ui.allocate_exact_size(Vec2::new(row_w, 46.0), egui::Sense::click());
+                                if !ui.is_rect_visible(row_rect) {
+                                    continue;
+                                }
+                                let painter = ui.painter();
+                                if sel {
+                                    painter.rect_filled(row_rect.shrink2(Vec2::new(0.0, 1.0)), CornerRadius::same(8), p.accent_bg.gamma_multiply(0.55));
+                                } else if row_resp.hovered() {
+                                    painter.rect_filled(row_rect.shrink2(Vec2::new(0.0, 1.0)), CornerRadius::same(8), p.subtle.gamma_multiply(0.5));
+                                }
+                                painter.line_segment(
+                                    [egui::pos2(row_rect.min.x + 4.0, row_rect.max.y), egui::pos2(row_rect.max.x - 4.0, row_rect.max.y)],
+                                    Stroke::new(1.0_f32, p.border_soft),
+                                );
+
+                                // Right-side "Mudar…" button first to know max_text_w
+                                let btn_rect = egui::Rect::from_min_max(
+                                    egui::pos2((row_rect.max.x - 84.0).max(row_rect.min.x + 120.0), row_rect.min.y),
+                                    egui::pos2(row_rect.max.x - 6.0, row_rect.max.y),
+                                );
+                                let mut btn_ui = ui.new_child(egui::UiBuilder::new().max_rect(btn_rect));
+                                let mut mudar_clicked = false;
+                                btn_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let b = egui::Button::new(RichText::new("Mudar…").size(12.0).color(p.text))
+                                        .fill(p.subtle)
+                                        .stroke(Stroke::new(1.0_f32, p.border))
+                                        .corner_radius(CornerRadius::same(8));
+                                    if ui.add(b).clicked() {
+                                        mudar_clicked = true;
+                                    }
+                                });
+                                if mudar_clicked {
+                                    open_edit_q = Some(idx);
+                                }
+
+                                // Left number + icon + title + summary
+                                let painter = ui.painter();
+                                painter.text(
+                                    egui::pos2(row_rect.min.x + 14.0, row_rect.center().y),
+                                    egui::Align2::CENTER_CENTER,
+                                    format!("{}", idx + 1),
+                                    FontId::proportional(11.5),
+                                    if sel { p.accent } else { p.muted },
+                                );
+                                let irec = egui::Rect::from_center_size(egui::pos2(row_rect.min.x + 40.0, row_rect.center().y), Vec2::splat(24.0));
+                                painter.rect(irec, CornerRadius::same(5), p.bg, Stroke::new(1.0_f32, p.border_soft), egui::StrokeKind::Inside);
+                                let icon_key = q.icon_id.trim().to_ascii_lowercase();
+                                if let Some(tex) = self.quests.item_textures.get(&icon_key) {
+                                    painter.image(tex.id(), irec.shrink(2.0), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                                } else {
+                                    let col = fallback_mod_color(&q.title);
+                                    let letter: String = q.title.chars().take(1).collect::<String>().to_uppercase();
+                                    painter.text(irec.center(), egui::Align2::CENTER_CENTER, letter, FontId::proportional(11.5), col);
+                                }
+
+                                let text_x = row_rect.min.x + 60.0;
+                                let max_w = (btn_rect.min.x - text_x - 8.0).max(60.0);
+                                let tcol = if sel { p.accent } else { p.text };
+                                let g_title = clipped(ui, &q.title, 13.0, tcol, max_w, 1, false);
+                                let sub = if !q.subtitle.is_empty() {
+                                    q.subtitle.clone()
+                                } else if !q.tasks.is_empty() {
+                                    if q.tasks.len() > 1 {
+                                        format!("{}, e mais {}", q.tasks[0], q.tasks.len() - 1)
+                                    } else {
+                                        q.tasks[0].clone()
+                                    }
+                                } else {
+                                    q.description.first().cloned().unwrap_or_default()
+                                };
+                                let painter = ui.painter();
+                                if !sub.is_empty() {
+                                    let g_sub = clipped(ui, &sub, 11.5, p.muted, max_w, 1, false);
+                                    let top_y = row_rect.center().y - (g_title.size().y + g_sub.size().y + 1.0) / 2.0;
+                                    painter.galley(egui::pos2(text_x, top_y), g_title.clone(), tcol);
+                                    painter.galley(egui::pos2(text_x + 0.25, top_y), g_title, tcol);
+                                    painter.galley(egui::pos2(text_x, top_y + 16.5), g_sub, p.muted);
+                                } else {
+                                    let y = row_rect.center().y - g_title.size().y / 2.0;
+                                    painter.galley(egui::pos2(text_x, y), g_title, tcol);
+                                }
+
+                                if row_resp.clicked() && !mudar_clicked {
+                                    self.quests.selected_id = Some(q.id.clone());
+                                }
+                            }
+                            if !any {
+                                ui.label(RichText::new("Nenhuma missão encontrada com esse filtro.").color(p.muted));
+                            }
+                        });
+                        if let Some(qidx) = open_edit_q {
+                            let q = &ch.quests[qidx];
+                            self.quests.edit_quest = Some(EditQuestModal {
+                                quest_id: q.id.clone(),
+                                source_file: ch.source_file.clone(),
+                                system: ch.system.clone(),
+                                chapter_name: ch.name.clone(),
+                                title: q.title.clone(),
+                                subtitle: q.subtitle.clone(),
+                                desc: q.description.join("\n"),
+                                ai_note: String::new(),
+                            });
+                        }
+                    });
+                });
+
+            // Right column: "Capítulo X de Y" summary OR selected quest inspector (matching picture-11)
+            egui::Frame::new()
+                .fill(p.soft)
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .corner_radius(12)
+                .inner_margin(14)
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        let inner_insp_w = (insp_w - 30.0).max(190.0);
+                        ui.set_width(inner_insp_w);
+                        ui.set_min_height(panel_h);
+                        let sel_pair = self.quests.selected_id.as_deref().and_then(|id| {
+                            ch.quests.iter().enumerate().find(|(_, q)| q.id == id)
+                        });
+                        if let Some((q_idx, q)) = sel_pair {
+                            egui::ScrollArea::vertical().id_salt(if embedded { "q_insp_emb" } else { "q_insp_full" }).max_height(panel_h - 8.0).show(ui, |ui| {
+                                ui.set_width(inner_insp_w);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(format!("Missão #{} · {}", q_idx + 1, ch.name)).size(11.5).color(p.muted));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.add(egui::Button::new(RichText::new("← Capítulo").size(11.5).color(p.accent)).frame(false)).clicked() {
+                                            self.quests.selected_id = None;
+                                        }
+                                    });
+                                });
+                                ui.add_space(2.0);
+                                ui.label(RichText::new(&q.title).strong().size(17.0));
+                                if !q.subtitle.is_empty() {
+                                    ui.label(RichText::new(&q.subtitle).size(12.5).color(p.accent));
+                                }
+                                if !q.description.is_empty() {
+                                    ui.add_space(6.0);
+                                    for line in &q.description {
+                                        if !line.trim().is_empty() {
+                                            ui.add(egui::Label::new(RichText::new(line).size(12.5).color(p.secondary)).wrap());
+                                        }
+                                    }
+                                }
+                                if !q.tasks.is_empty() {
+                                    ui.add_space(8.0);
+                                    ui.label(RichText::new("O que pede").strong().size(13.5));
+                                    for t in &q.tasks {
+                                        ui.add(egui::Label::new(RichText::new(format!("•  {t}")).size(12.5)).wrap());
+                                    }
+                                }
+                                if !q.rewards.is_empty() {
+                                    ui.add_space(8.0);
+                                    ui.label(RichText::new("O que dá").strong().size(13.5));
+                                    for r in &q.rewards {
+                                        ui.add(egui::Label::new(RichText::new(format!("★  {r}")).size(12.5).color(p.accent)).wrap());
+                                    }
+                                }
+                                let unlocks: Vec<&crate::quests::QuestNodeView> = ch.quests.iter().filter(|other| other.depends_on.iter().any(|d| d == &q.id)).collect();
+                                if !q.depends_on.is_empty() || !unlocks.is_empty() {
+                                    ui.add_space(8.0);
+                                    if !q.depends_on.is_empty() {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(RichText::new("Depende de:").size(11.5).color(p.muted));
+                                            for dep_id in &q.depends_on {
+                                                if let Some(dq) = ch.quests.iter().find(|x| &x.id == dep_id) {
+                                                    if ui.add(egui::Button::new(RichText::new(&dq.title).size(11.5).color(p.accent)).frame(false)).clicked() {
+                                                        self.quests.selected_id = Some(dq.id.clone());
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    }
+                                    if !unlocks.is_empty() {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(RichText::new("Libera:").size(11.5).color(p.muted));
+                                            for uq in unlocks.iter().take(6) {
+                                                if ui.add(egui::Button::new(RichText::new(&uq.title).size(11.5).color(p.accent)).frame(false)).clicked() {
+                                                    self.quests.selected_id = Some(uq.id.clone());
+                                                }
+                                            }
+                                        });
+                                    }
+                                }
+                                ui.add_space(12.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.add(egui::Button::new(RichText::new("Mudar missão…").color(p.text)).fill(p.subtle).stroke(Stroke::new(1.0_f32, p.border))).clicked() {
+                                        self.quests.edit_quest = Some(EditQuestModal {
+                                            quest_id: q.id.clone(),
+                                            source_file: ch.source_file.clone(),
+                                            system: ch.system.clone(),
+                                            chapter_name: ch.name.clone(),
+                                            title: q.title.clone(),
+                                            subtitle: q.subtitle.clone(),
+                                            desc: q.description.join("\n"),
+                                            ai_note: String::new(),
+                                        });
+                                    }
+                                    if ui.add(egui::Button::new(RichText::new("✨ Melhorar com IA").color(Color32::WHITE)).fill(p.accent)).clicked() {
+                                        *ask_ai = Some(format!(
+                                            "No capítulo \"{}\" do modpack em {chosen_dir}, quero melhorar/ajustar a missão \"{}\" (id {}). O que você sugere mudar nas tarefas ou recompensas?",
+                                            ch.name, q.title, q.id
+                                        ));
+                                    }
+                                });
+                            });
+                        } else {
+                            // Chapter overview card (exact Modbot picture-11 style!)
+                            ui.label(RichText::new(format!("Capítulo {ch_idx_display} de {total_chapters}")).size(12.0).color(p.muted));
+                            ui.add_space(2.0);
+                            ui.label(RichText::new(&ch.name).strong().size(18.0));
+                            ui.add_space(4.0);
+                            egui::Frame::new().fill(p.accent_bg).stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.5))).corner_radius(10).inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| {
+                                ui.label(RichText::new(&ch.system).size(11.0).color(p.accent));
+                            });
+                            ui.add_space(8.0);
+                            let steps_est = ch.quests.iter().filter(|q| !q.depends_on.is_empty()).count().max(1);
+                            ui.label(RichText::new(format!("{} missões · {} ligações", ch.quests.len(), steps_est)).size(13.0));
+                            ui.add_space(8.0);
+                            if let (Some(first), Some(last)) = (ch.quests.first(), ch.quests.last()) {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new("Começa em").size(12.5).color(p.muted));
+                                    if ui.add(egui::Button::new(RichText::new(&first.title).size(12.5).color(p.accent)).frame(false)).clicked() {
+                                        self.quests.selected_id = Some(first.id.clone());
+                                    }
+                                    if last.id != first.id {
+                                        ui.label(RichText::new(", termina em").size(12.5).color(p.muted));
+                                        if ui.add(egui::Button::new(RichText::new(&last.title).size(12.5).color(p.accent)).frame(false)).clicked() {
+                                            self.quests.selected_id = Some(last.id.clone());
+                                        }
+                                    }
+                                });
+                            }
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Escolha uma missão na árvore ou na lista ao lado para ver o que ela pede e dá.").size(12.5).color(p.muted));
+                            ui.add_space(14.0);
+                            let edit_ch_btn = egui::Button::new(RichText::new("Editar este capítulo…").color(p.accent))
+                                .fill(p.accent_bg)
+                                .stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.65)))
+                                .corner_radius(CornerRadius::same(16));
+                            if ui.add(edit_ch_btn).clicked() {
+                                self.quests.edit_chapter = Some(EditChapterModal {
+                                    chapter_name: ch.name.clone(),
+                                    source_file: ch.source_file.clone(),
+                                    system: ch.system.clone(),
+                                    new_name: ch.name.clone(),
+                                    ai_note: String::new(),
+                                });
+                            }
+                        }
+                    });
+                });
+        });
+    }
+
+    fn quest_modals(&mut self, ctx: &egui::Context, p: &Palette, game_dir: &str, ask_ai: &mut Option<String>) {
+        if self.quests.add_chapter_open {
+            let mut close = false;
+            egui::Window::new("Adicionar capítulo de missões")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_min_width(390.0);
+                    ui.label(RichText::new("Nome do novo capítulo").size(12.5).color(p.muted));
+                    ui.add(egui::TextEdit::singleline(&mut self.quests.add_chapter_name).hint_text("ex.: Explorando o Nether").desired_width(370.0));
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("O que você quer nesse capítulo? (opcional, para a IA montar)").size(12.5).color(p.muted));
+                    ui.add(egui::TextEdit::multiline(&mut self.quests.add_chapter_prompt).hint_text("ex.: missões com itens do Create, chefes ou recompensas em XP").desired_rows(3).desired_width(370.0));
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let name_clean = self.quests.add_chapter_name.trim().to_string();
+                        if ui.add_enabled(!name_clean.is_empty(), egui::Button::new(RichText::new("✨ Criar com a IA").color(Color32::WHITE)).fill(p.accent)).clicked() {
+                            let extra = self.quests.add_chapter_prompt.trim();
+                            let detail = if extra.is_empty() { String::new() } else { format!(" Detalhes: {extra}.") };
+                            *ask_ai = Some(format!("Crie um novo capítulo de missões chamado \"{name_clean}\" para o modpack na pasta {game_dir}.{detail} Use itens e mods reais já instalados."));
+                            self.quests.add_chapter_name.clear();
+                            self.quests.add_chapter_prompt.clear();
+                            close = true;
+                        }
+                        if ui.add_enabled(!name_clean.is_empty(), egui::Button::new("Criar capítulo inicial")).clicked() {
+                            match crate::quests::create_chapter_starter(std::path::Path::new(game_dir), &name_clean) {
+                                Ok(created) => {
+                                    self.quests.notice = Some((true, format!("Capítulo \"{created}\" criado!")));
+                                    self.quests.scanned.clear();
+                                    self.quests.add_chapter_name.clear();
+                                    self.quests.add_chapter_prompt.clear();
+                                    close = true;
+                                }
+                                Err(e) => self.quests.notice = Some((false, e)),
+                            }
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            if close {
+                self.quests.add_chapter_open = false;
+            }
+        }
+
+        if let Some(mut eq) = self.quests.edit_quest.take() {
+            let mut keep = true;
+            egui::Window::new(format!("Editar missão · {}", eq.chapter_name))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_min_width(420.0);
+                    ui.label(RichText::new("Título").size(12.0).color(p.muted));
+                    ui.add(egui::TextEdit::singleline(&mut eq.title).desired_width(400.0));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Subtítulo").size(12.0).color(p.muted));
+                    ui.add(egui::TextEdit::singleline(&mut eq.subtitle).desired_width(400.0));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Descrição").size(12.0).color(p.muted));
+                    ui.add(egui::TextEdit::multiline(&mut eq.desc).desired_rows(3).desired_width(400.0));
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Ou peça para a IA mudar tarefas/recompensas:").size(12.0).color(p.muted));
+                    ui.add(egui::TextEdit::singleline(&mut eq.ai_note).hint_text("ex.: trocar recompensa para diamante, traduzir…").desired_width(400.0));
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add(egui::Button::new(RichText::new("Salvar alterações").color(Color32::WHITE)).fill(p.accent)).clicked() {
+                            match crate::quests::update_quest_text(
+                                std::path::Path::new(game_dir),
+                                &eq.system,
+                                &eq.source_file,
+                                &eq.quest_id,
+                                &eq.title,
+                                &eq.subtitle,
+                                &eq.desc,
+                            ) {
+                                Ok(()) => {
+                                    self.quests.notice = Some((true, format!("Missão \"{}\" atualizada!", eq.title.trim())));
+                                    self.quests.scanned.clear();
+                                    keep = false;
+                                }
+                                Err(e) => self.quests.notice = Some((false, e)),
+                            }
+                        }
+                        if ui.button("✨ Pedir à IA").clicked() {
+                            let instr = if eq.ai_note.trim().is_empty() {
+                                "melhorar os objetivos e recompensas".to_string()
+                            } else {
+                                eq.ai_note.trim().to_string()
+                            };
+                            *ask_ai = Some(format!(
+                                "No capítulo \"{}\" do modpack em {game_dir}, altere a missão \"{}\" (id {}): {instr}.",
+                                eq.chapter_name, eq.title, eq.quest_id
+                            ));
+                            keep = false;
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+            if keep {
+                self.quests.edit_quest = Some(eq);
+            }
+        }
+
+        if let Some(mut ec) = self.quests.edit_chapter.take() {
+            let mut keep = true;
+            egui::Window::new(format!("Editar capítulo · {}", ec.chapter_name))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_min_width(400.0);
+                    ui.label(RichText::new("Nome do capítulo").size(12.0).color(p.muted));
+                    ui.add(egui::TextEdit::singleline(&mut ec.new_name).desired_width(380.0));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("O que você quer mudar ou adicionar com a IA?").size(12.0).color(p.muted));
+                    ui.add(egui::TextEdit::singleline(&mut ec.ai_note).hint_text("ex.: adicionar mais 5 missões de chefes…").desired_width(380.0));
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ec.system == "FTB Quests" && ui.add(egui::Button::new(RichText::new("Salvar nome").color(Color32::WHITE)).fill(p.accent)).clicked() {
+                            match crate::quests::rename_chapter(std::path::Path::new(game_dir), &ec.system, &ec.source_file, &ec.new_name) {
+                                Ok(()) => {
+                                    self.quests.notice = Some((true, format!("Capítulo renomeado para \"{}\"!", ec.new_name.trim())));
+                                    self.quests.scanned.clear();
+                                    keep = false;
+                                }
+                                Err(e) => self.quests.notice = Some((false, e)),
+                            }
+                        }
+                        if ui.button("✨ Expandir com IA").clicked() {
+                            let instr = if ec.ai_note.trim().is_empty() {
+                                "adicionar novas missões e melhorar a progressão".to_string()
+                            } else {
+                                ec.ai_note.trim().to_string()
+                            };
+                            *ask_ai = Some(format!("No capítulo \"{}\" do modpack em {game_dir}, faça isto: {instr}.", ec.chapter_name));
+                            keep = false;
+                        }
+                        if ui.button("🌐 Traduzir capítulo").clicked() {
+                            *ask_ai = Some(format!("Traduza o capítulo \"{}\" das missões do modpack na pasta {game_dir} para português brasileiro.", ec.chapter_name));
+                            keep = false;
+                        }
+                        if ui.button("Fechar").clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+            if keep {
+                self.quests.edit_chapter = Some(ec);
+            }
         }
     }
 
@@ -3269,8 +5266,8 @@ impl App {
 
     fn settings_view(&mut self, ui: &mut egui::Ui) {
         let p = self.pal();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let width = ui.available_width().min(760.0);
+        egui::ScrollArea::vertical().id_salt("settings_scroll").auto_shrink([false, false]).show(ui, |ui| {
+            let width = ui.available_width().min(1100.0);
             let pad = ((ui.available_width() - width) / 2.0).max(0.0);
             ui.horizontal(|ui| {
                 ui.add_space(pad);
@@ -3412,6 +5409,8 @@ impl App {
                             .color(if ok { p.muted } else { p.danger }),
                         );
                     });
+                    ui.add_space(12.0);
+                    self.settings_curseforge_card(ui, &p);
                     ui.add_space(12.0);
                     card(ui, &p, |ui| {
                         ui.label(RichText::new("Aparência").strong().size(17.0));
@@ -3638,7 +5637,7 @@ impl App {
                                 entry.model.clone()
                             }
                         });
-                    ui.horizontal_wrapped(|ui| {
+                    hrow(ui, |ui| {
                         ui.label(RichText::new("Modelo").size(13.0).color(p.muted));
                         egui::ComboBox::from_id_salt(("cli_model", spec.id))
                             .width(195.0)
@@ -3942,17 +5941,35 @@ impl App {
                 }
             }
         });
-        if saved || self.frame > 900 {
+        if saved || self.frame > 2400 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
+        // The mod map / safety check (only when a screenshot asks for them) can take longer.
+        let extras_busy = self.ex.screenshot_busy() || (self.ex.show_map && !self.mod_visuals_rx.is_empty() && self.frame < 420);
         let ready_for_shot = self.frame >= 120
-            && ((self.cli_probe_rx.is_none() && self.cli_models_rx.is_none() && self.srv.diag_rx.is_none()) || self.frame >= 480);
+            && ((self.cli_probe_rx.is_none() && self.cli_models_rx.is_none() && self.srv.diag_rx.is_none() && !extras_busy)
+                || (self.frame >= 480 && !extras_busy)
+                || self.frame >= 1800);
         if ready_for_shot && !self.shot_requested {
             self.shot_requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
     }
+}
+
+/// A left-to-right row whose height is fixed up front, so short labels and taller combo boxes
+/// share one centre line (`ui.horizontal` starts at 18 px and steps each later item down).
+fn hrow<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    // As tall as the tallest thing such a row holds: a combo box (button text + padding + frame).
+    let combo_h = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y + 4.0;
+    let h = combo_h.max(ui.spacing().interact_size.y).max(30.0);
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), h), Layout::left_to_right(Align::Center), |ui| {
+        // A combo box lays itself out in its own inner row that starts at `interact_size.y`;
+        // starting it at the full row height keeps the next items on the same centre line.
+        ui.spacing_mut().interact_size.y = h;
+        add(ui)
+    })
 }
 
 fn card(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui)) {
@@ -3963,112 +5980,877 @@ fn card(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 fn format_size(b: u64) -> String {
-    if b >= 1024 * 1024 {
+    if b >= 1024 * 1024 * 1024 {
+        format!("{:.1} GB", b as f64 / 1073741824.0)
+    } else if b >= 1024 * 1024 {
         format!("{:.1} MB", b as f64 / 1048576.0)
-    } else {
+    } else if b >= 1024 {
         format!("{} KB", b / 1024)
+    } else {
+        format!("{b} B")
     }
 }
 
-fn draw_item(ui: &mut egui::Ui, item: &Item, p: &Palette, width: f32) {
-    match item {
-        Item::User(t) => {
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                egui::Frame::new().fill(p.accent_bg).stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.35))).corner_radius(14).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
-                    ui.set_max_width(width * 0.72);
-                    ui.add(egui::Label::new(RichText::new(t).size(15.0)).wrap());
-                });
-            });
-        }
-        Item::Assistant(t) => {
-            ui.horizontal_top(|ui| {
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::hover());
-                ui.painter().rect_filled(r, CornerRadius::same(6), p.accent);
-                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "M", FontId::proportional(13.0), Color32::WHITE);
-                ui.vertical(|ui| {
-                    ui.set_max_width(width - 36.0);
-                    markdown(ui, t, p);
-                });
-            });
-        }
-        Item::Tool { label, ok, detail } => {
-            egui::Frame::new().fill(p.soft).stroke(Stroke::new(1.0_f32, p.border)).corner_radius(10).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    match ok {
-                        None => {
-                            ui.add(egui::Spinner::new().size(14.0).color(p.accent));
-                        }
-                        Some(true) => {
-                            ui.label(RichText::new("✔").color(p.accent));
-                        }
-                        Some(false) => {
-                            ui.label(RichText::new("✖").color(p.danger));
-                        }
-                    }
-                    ui.label(RichText::new(label).size(13.5));
-                    if !detail.is_empty() {
-                        ui.add(egui::Label::new(RichText::new(format!("· {detail}")).size(12.5).color(p.muted)).truncate());
-                    }
-                });
-            });
-        }
-        Item::Error(e) => {
-            egui::Frame::new().fill(p.danger.gamma_multiply(0.12)).stroke(Stroke::new(1.0_f32, p.danger.gamma_multiply(0.6))).corner_radius(10).inner_margin(12).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new("Algo deu errado").strong().color(p.danger));
-                ui.add(egui::Label::new(e).wrap());
-            });
-        }
-        Item::Notice(n) => {
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new(n).italics().size(12.5).color(p.muted));
-            });
+fn draw_cover_image(ui: &mut egui::Ui, rect: egui::Rect, tex_id: egui::TextureId, img_size: [usize; 2], corner: CornerRadius) {
+    let rw = rect.width().max(1.0);
+    let rh = rect.height().max(1.0);
+    let iw = (img_size[0] as f32).max(1.0);
+    let ih = (img_size[1] as f32).max(1.0);
+    let box_aspect = rw / rh;
+    let img_aspect = iw / ih;
+    let uv = if img_aspect > box_aspect {
+        let keep = box_aspect / img_aspect;
+        let pad = (1.0 - keep) * 0.5;
+        egui::Rect::from_min_max(egui::pos2(pad, 0.0), egui::pos2(1.0 - pad, 1.0))
+    } else {
+        let keep = img_aspect / box_aspect;
+        let pad = (1.0 - keep) * 0.5;
+        egui::Rect::from_min_max(egui::pos2(0.0, pad), egui::pos2(1.0, 1.0 - pad))
+    };
+    ui.put(
+        rect,
+        egui::Image::new(egui::load::SizedTexture::new(tex_id, rect.size()))
+            .uv(uv)
+            .corner_radius(corner),
+    );
+}
+
+fn sample_preview_image(idx: usize) -> (usize, usize, Vec<u8>) {
+    let w = 320usize;
+    let h = 180usize;
+    let mut px = Vec::with_capacity(w * h * 4);
+    let (top, bot, island) = match idx % 3 {
+        0 => ([32u8, 68, 128], [236u8, 152, 92], [86u8, 168, 82]),
+        1 => ([28u8, 92, 138], [164u8, 212, 240], [108u8, 178, 98]),
+        _ => ([42u8, 48, 88], [128u8, 98, 172], [92u8, 156, 78]),
+    };
+    for y in 0..h {
+        let t = y as f32 / (h - 1) as f32;
+        for x in 0..w {
+            let nx = (x as f32 / w as f32) - 0.5;
+            let ny = (y as f32 / h as f32) - 0.56;
+            let in_island = (nx * nx) * 8.5 + (ny * ny) * 26.0 < 1.0 && ny < 0.14;
+            let (r, g, b) = if in_island {
+                if ny < -0.02 { (island[0], island[1], island[2]) } else { (112, 84, 58) }
+            } else {
+                (
+                    (top[0] as f32 * (1.0 - t) + bot[0] as f32 * t) as u8,
+                    (top[1] as f32 * (1.0 - t) + bot[1] as f32 * t) as u8,
+                    (top[2] as f32 * (1.0 - t) + bot[2] as f32 * t) as u8,
+                )
+            };
+            px.extend_from_slice(&[r, g, b, 255]);
         }
     }
+    (w, h, px)
+}
+
+impl App {
+    fn ensure_chat_image(&mut self, url: &str) -> Option<(egui::TextureId, [usize; 2])> {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(state) = self.chat_images.get(trimmed) {
+            return match state {
+                ChatImageState::Ready { tex, size } => Some((tex.id(), *size)),
+                _ => None,
+            };
+        }
+        if let Some(local_path) = trimmed.strip_prefix("file://") {
+            let p_owned = local_path.to_string();
+            let key = trimmed.to_string();
+            self.chat_images.insert(key.clone(), ChatImageState::Loading);
+            let tx = self.chat_image_tx.clone();
+            std::thread::spawn(move || {
+                let decoded = (|| {
+                    let buf = std::fs::read(&p_owned).ok()?;
+                    let img = image::load_from_memory(&buf).ok()?.thumbnail(1280, 720).to_rgba8();
+                    Some((img.width() as usize, img.height() as usize, img.into_raw()))
+                })();
+                let _ = tx.send((key, decoded));
+            });
+            return None;
+        }
+        if !trimmed.starts_with("https://") {
+            self.chat_images.insert(trimmed.to_string(), ChatImageState::Failed);
+            return None;
+        }
+        self.chat_images.insert(trimmed.to_string(), ChatImageState::Loading);
+        let u = trimmed.to_string();
+        let tx = self.chat_image_tx.clone();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let decoded = (|| {
+                let resp = crate::http::agent(25).get(&u).call().ok()?;
+                let mut buf = Vec::new();
+                resp.into_reader().take(8 * 1024 * 1024).read_to_end(&mut buf).ok()?;
+                let img = image::load_from_memory(&buf).ok()?.thumbnail(1280, 720).to_rgba8();
+                Some((img.width() as usize, img.height() as usize, img.into_raw()))
+            })();
+            let _ = tx.send((u, decoded));
+        });
+        None
+    }
+
+    fn draw_item(&mut self, ui: &mut egui::Ui, idx: usize, item: &Item, p: &Palette, width: f32) -> Option<String> {
+        let mut quick_prompt = None;
+        match item {
+            Item::User(t) => {
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    egui::Frame::new().fill(p.accent_bg).stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.35))).corner_radius(14).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+                        ui.set_max_width(width * 0.72);
+                        ui.add(egui::Label::new(RichText::new(t).size(15.0)).wrap());
+                    });
+                });
+            }
+            Item::UserMedia { text, images } => {
+                let mut texs: Vec<Option<(egui::TextureId, [usize; 2])>> = Vec::with_capacity(images.len());
+                for img in images {
+                    texs.push(self.ensure_chat_image(&format!("file://{}", img.path)));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    egui::Frame::new()
+                        .fill(p.accent_bg)
+                        .stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.35)))
+                        .corner_radius(14)
+                        .inner_margin(egui::Margin::symmetric(14, 10))
+                        .show(ui, |ui| {
+                            ui.set_max_width(width * 0.72);
+                            ui.vertical(|ui| {
+                                if !images.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        for (pi, img) in images.iter().enumerate() {
+                                            let sz = Vec2::new(180.0, 112.0);
+                                            let (rect, resp) = ui.allocate_exact_size(sz, egui::Sense::click());
+                                            ui.painter().rect_filled(rect, CornerRadius::same(9), p.subtle);
+                                            if let Some((tid, isz)) = texs.get(pi).and_then(|x| *x) {
+                                                draw_cover_image(ui, rect.shrink(1.0), tid, isz, CornerRadius::same(8));
+                                            } else {
+                                                let sp = egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0));
+                                                ui.put(sp, egui::Spinner::new().size(16.0).color(p.accent));
+                                            }
+                                            ui.painter().rect_stroke(
+                                                rect,
+                                                CornerRadius::same(9),
+                                                Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { p.accent } else { p.border }),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                            if resp
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .on_hover_text(format!("{} · clique para ampliar", img.name))
+                                                .clicked()
+                                            {
+                                                let lb_photos: Vec<storage::ModpackPhoto> = images
+                                                    .iter()
+                                                    .map(|im| {
+                                                        let u = format!("file://{}", im.path);
+                                                        storage::ModpackPhoto {
+                                                            url: u.clone(),
+                                                            raw_url: u,
+                                                            title: im.name.clone(),
+                                                            description: String::new(),
+                                                        }
+                                                    })
+                                                    .collect();
+                                                self.lightbox = Some(LightboxState {
+                                                    pack_title: "Imagem enviada".into(),
+                                                    photos: lb_photos,
+                                                    index: pi,
+                                                });
+                                            }
+                                        }
+                                    });
+                                    if !text.trim().is_empty() {
+                                        ui.add_space(6.0);
+                                    }
+                                }
+                                if !text.trim().is_empty() {
+                                    ui.add(egui::Label::new(RichText::new(text).size(15.0)).wrap());
+                                }
+                            });
+                        });
+                });
+            }
+            Item::Assistant(t) => {
+                let body_w = width - 36.0;
+                ui.horizontal_top(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::hover());
+                    ui.painter().rect_filled(r, CornerRadius::same(6), p.accent);
+                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "M", FontId::proportional(13.0), Color32::WHITE);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(body_w);
+                        self.markdown_with_images(ui, t, p);
+                        let copy_id = egui::Id::new(("msg_copied_at", idx));
+                        let now = ui.input(|i| i.time);
+                        let copied_at = ui.data(|d| d.get_temp::<f64>(copy_id));
+                        let recently_copied = copied_at.map(|ts| now - ts < 2.0).unwrap_or(false);
+                        let copy_lbl = if recently_copied { "Copiado ✔" } else { "Copiar" };
+                        let copy_col = if recently_copied { p.accent } else { p.muted };
+                        if ui.add(egui::Button::new(RichText::new(copy_lbl).size(11.5).color(copy_col)).frame(false))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(t.clone());
+                            ui.data_mut(|d| d.insert_temp(copy_id, now));
+                        }
+                    });
+                });
+            }
+            Item::Tool { label, ok, detail } => {
+                egui::Frame::new().fill(p.soft).stroke(Stroke::new(1.0_f32, p.border)).corner_radius(10).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        match ok {
+                            None => {
+                                ui.add(egui::Spinner::new().size(14.0).color(p.accent));
+                            }
+                            Some(true) => {
+                                ui.label(RichText::new("✔").color(p.accent));
+                            }
+                            Some(false) => {
+                                ui.label(RichText::new("✖").color(p.danger));
+                            }
+                        }
+                        ui.label(RichText::new(label).size(13.5));
+                        if !detail.is_empty() {
+                            ui.add(egui::Label::new(RichText::new(format!("· {detail}")).size(12.5).color(p.muted)).truncate());
+                        }
+                    });
+                });
+            }
+            Item::ModpackCard(preview) => {
+                quick_prompt = self.draw_modpack_card(ui, idx, preview, p, width);
+            }
+            Item::Error(e) => {
+                egui::Frame::new().fill(p.danger.gamma_multiply(0.12)).stroke(Stroke::new(1.0_f32, p.danger.gamma_multiply(0.6))).corner_radius(10).inner_margin(12).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new("Algo deu errado").strong().color(p.danger));
+                    ui.add(egui::Label::new(e).wrap());
+                });
+            }
+            Item::Notice(n) => {
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(n).italics().size(12.5).color(p.muted));
+                });
+            }
+        }
+        quick_prompt
+    }
+
+    fn draw_modpack_card(&mut self, ui: &mut egui::Ui, idx: usize, preview: &storage::ModpackPreview, p: &Palette, width: f32) -> Option<String> {
+        let mut quick_prompt = None;
+        let card_key = if !preview.id.is_empty() {
+            format!("{idx}:{}", preview.id)
+        } else {
+            format!("{idx}:{}", preview.title)
+        };
+        let icon_tex = if !preview.icon_url.is_empty() {
+            self.ensure_chat_image(&preview.icon_url)
+        } else {
+            None
+        };
+        // Pre-trigger downloads for gallery photos right away.
+        let mut photo_texs: Vec<Option<(egui::TextureId, [usize; 2])>> = Vec::with_capacity(preview.photos.len());
+        for ph in &preview.photos {
+            photo_texs.push(self.ensure_chat_image(&ph.url));
+        }
+
+        egui::Frame::new()
+            .fill(p.soft)
+            .stroke(Stroke::new(1.0_f32, p.border))
+            .corner_radius(14)
+            .inner_margin(14)
+            .show(ui, |ui| {
+                ui.set_width((width - 28.0).max(260.0));
+                // Header: icon + title + badges
+                ui.horizontal_top(|ui| {
+                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
+                    ui.painter().rect_filled(icon_rect, CornerRadius::same(10), p.subtle);
+                    if let Some((tid, _)) = icon_tex {
+                        ui.painter().image(
+                            tid,
+                            icon_rect,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    } else {
+                        let initial: String = preview.title.chars().take(1).collect();
+                        ui.painter().text(
+                            icon_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            initial.to_uppercase(),
+                            FontId::proportional(20.0),
+                            p.accent,
+                        );
+                    }
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(&preview.title).strong().size(15.5).color(p.text));
+                            if !preview.mc_version.is_empty() || !preview.loader.is_empty() {
+                                let badge = match (preview.mc_version.is_empty(), preview.loader.is_empty()) {
+                                    (false, false) => format!("{} · {}", preview.mc_version, preview.loader),
+                                    (false, true) => preview.mc_version.clone(),
+                                    (true, false) => preview.loader.clone(),
+                                    _ => String::new(),
+                                };
+                                egui::Frame::new()
+                                    .fill(p.accent_bg)
+                                    .stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.45)))
+                                    .corner_radius(6)
+                                    .inner_margin(egui::Margin::symmetric(7, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new(badge).size(11.5).color(p.accent));
+                                    });
+                            }
+                            if !preview.source.is_empty() {
+                                egui::Frame::new()
+                                    .fill(p.subtle)
+                                    .stroke(Stroke::new(1.0_f32, p.border_soft))
+                                    .corner_radius(6)
+                                    .inner_margin(egui::Margin::symmetric(7, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new(&preview.source).size(11.5).color(p.secondary));
+                                    });
+                            }
+                        });
+                        let mut stats: Vec<String> = Vec::new();
+                        if preview.downloads > 0 {
+                            stats.push(format!("{} downloads", format_downloads(preview.downloads)));
+                        }
+                        if preview.total_files > 0 {
+                            stats.push(format!("{} arquivos", preview.total_files));
+                        }
+                        if preview.total_mb > 0 {
+                            stats.push(format!("~{} MB", preview.total_mb));
+                        }
+                        if !stats.is_empty() {
+                            ui.label(RichText::new(stats.join(" · ")).size(12.0).color(p.muted));
+                        }
+                    });
+                    if !preview.page_url.is_empty() {
+                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            let link_btn = egui::Button::new(RichText::new("Página ↗").size(12.0).color(p.secondary))
+                                .fill(p.subtle)
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .corner_radius(7);
+                            if ui.add(link_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(&preview.page_url));
+                            }
+                        });
+                    }
+                });
+
+                if !preview.description.is_empty() {
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(RichText::new(&preview.description).size(13.0).color(p.secondary)).wrap());
+                }
+
+                // Photo gallery strip
+                if !preview.photos.is_empty() {
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("FOTOS DO MODPACK ({})", preview.photos.len()))
+                                .size(11.0)
+                                .color(p.muted),
+                        );
+                        ui.label(RichText::new("· clique para ampliar").size(11.5).color(p.muted));
+                    });
+                    ui.add_space(4.0);
+                    egui::ScrollArea::horizontal()
+                        .id_salt(format!("pack-gallery-{idx}"))
+                        .max_height(138.0)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                for (pi, photo) in preview.photos.iter().enumerate() {
+                                    let thumb_size = Vec2::new(224.0, 126.0);
+                                    let (rect, resp) = ui.allocate_exact_size(thumb_size, egui::Sense::click());
+                                    let hovered = resp.hovered();
+                                    ui.painter().rect_filled(rect, CornerRadius::same(10), p.subtle);
+                                    if let Some((tid, img_size)) = photo_texs.get(pi).and_then(|x| *x) {
+                                        draw_cover_image(ui, rect.shrink(1.0), tid, img_size, CornerRadius::same(9));
+                                    } else if matches!(self.chat_images.get(&photo.url), Some(ChatImageState::Failed)) {
+                                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Imagem indisponível", FontId::proportional(11.5), p.muted);
+                                    } else {
+                                        let sp_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(20.0));
+                                        ui.put(sp_rect, egui::Spinner::new().size(18.0).color(p.accent));
+                                    }
+                                    if !photo.title.is_empty() {
+                                        let bar = egui::Rect::from_min_max(
+                                            egui::pos2(rect.min.x + 1.0, rect.max.y - 24.0),
+                                            egui::pos2(rect.max.x - 1.0, rect.max.y - 1.0),
+                                        );
+                                        ui.painter().rect_filled(bar, CornerRadius { nw: 0, ne: 0, sw: 9, se: 9 }, Color32::from_black_alpha(165));
+                                        let cap = clipped(ui, &photo.title, 11.5, Color32::WHITE, rect.width() - 16.0, 1, false);
+                                        ui.painter().galley(egui::pos2(bar.min.x + 8.0, bar.center().y - cap.size().y / 2.0), cap, Color32::WHITE);
+                                    }
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        CornerRadius::same(10),
+                                        Stroke::new(if hovered { 1.6_f32 } else { 1.0_f32 }, if hovered { p.accent } else { p.border }),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    let mut r = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if !photo.title.is_empty() || !photo.description.is_empty() {
+                                        let tip = if photo.description.is_empty() {
+                                            photo.title.clone()
+                                        } else if photo.title.is_empty() {
+                                            photo.description.clone()
+                                        } else {
+                                            format!("{}\n{}", photo.title, photo.description)
+                                        };
+                                        r = r.on_hover_text(tip);
+                                    }
+                                    if r.clicked() {
+                                        self.lightbox = Some(LightboxState {
+                                            pack_title: preview.title.clone(),
+                                            photos: preview.photos.clone(),
+                                            index: pi,
+                                        });
+                                    }
+                                }
+                            });
+                        });
+                }
+
+                // Contents summary ("O que tem no modpack")
+                let has_contents = preview.mods_count > 0
+                    || preview.libraries_count > 0
+                    || preview.shaders_count > 0
+                    || preview.resourcepacks_count > 0
+                    || !preview.quests_info.is_empty()
+                    || !preview.contents.is_empty();
+                if has_contents {
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("O QUE TEM NO MODPACK").size(11.0).color(p.muted));
+                        let mut pill = |txt: String, accent: bool| {
+                            egui::Frame::new()
+                                .fill(if accent { p.accent_bg } else { p.subtle })
+                                .stroke(Stroke::new(1.0_f32, if accent { p.accent.gamma_multiply(0.4) } else { p.border_soft }))
+                                .corner_radius(6)
+                                .inner_margin(egui::Margin::symmetric(8, 2))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(txt).size(11.5).color(if accent { p.accent } else { p.secondary }));
+                                });
+                        };
+                        if preview.mods_count > 0 {
+                            pill(format!("{} mods principais", preview.mods_count), false);
+                        }
+                        if preview.libraries_count > 0 {
+                            pill(format!("{} bibliotecas", preview.libraries_count), false);
+                        }
+                        if preview.shaders_count > 0 {
+                            pill(format!("{} shader(s)", preview.shaders_count), false);
+                        }
+                        if preview.resourcepacks_count > 0 {
+                            pill(format!("{} textura(s)", preview.resourcepacks_count), false);
+                        }
+                        if !preview.quests_info.is_empty() {
+                            pill(preview.quests_info.clone(), true);
+                        }
+                    });
+
+                    let expanded = self.expanded_pack_cards.contains(&card_key);
+                    if !expanded {
+                        let highlights: Vec<&storage::ModpackContentEntry> = preview
+                            .contents
+                            .iter()
+                            .filter(|c| c.kind == "mod" || c.kind == "shader" || c.kind == "resourcepack")
+                            .take(8)
+                            .collect();
+                        if !highlights.is_empty() {
+                            ui.add_space(5.0);
+                            ui.horizontal_wrapped(|ui| {
+                                for h in highlights {
+                                    egui::Frame::new()
+                                        .fill(p.bg)
+                                        .stroke(Stroke::new(1.0_f32, p.border_soft))
+                                        .corner_radius(6)
+                                        .inner_margin(egui::Margin::symmetric(7, 2))
+                                        .show(ui, |ui| {
+                                            ui.label(RichText::new(&h.name).size(11.5).color(p.text))
+                                                .on_hover_text(if h.summary.is_empty() { h.name.clone() } else { h.summary.clone() });
+                                        });
+                                }
+                            });
+                        }
+                    }
+
+                    if !preview.contents.is_empty() {
+                        ui.add_space(6.0);
+                        let toggle_label = if expanded {
+                            "Ocultar lista do modpack".to_string()
+                        } else {
+                            format!("Ver lista completa ({} itens)", preview.contents.len())
+                        };
+                        let idle = self.running.is_none();
+                        ui.horizontal_wrapped(|ui| {
+                            let btn = egui::Button::new(RichText::new(toggle_label).size(12.0).color(p.accent))
+                                .fill(p.subtle)
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .corner_radius(7);
+                            if ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                if expanded {
+                                    self.expanded_pack_cards.remove(&card_key);
+                                } else {
+                                    self.expanded_pack_cards.insert(card_key.clone());
+                                }
+                            }
+                            if preview.source == "Instalado" {
+                                let play_btn = egui::Button::new(RichText::new("▶ Jogar").strong().size(12.0).color(Color32::WHITE))
+                                    .fill(p.accent)
+                                    .corner_radius(7);
+                                if ui.add_enabled(idle, play_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    quick_prompt = Some(format!("Abra o modpack {} no meu launcher para eu jogar", preview.title));
+                                }
+                                let health_btn = egui::Button::new(RichText::new("Verificar saúde e FPS").size(12.0).color(p.text))
+                                    .fill(p.accent_bg)
+                                    .stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.45)))
+                                    .corner_radius(7);
+                                if ui.add_enabled(idle, health_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    quick_prompt = Some(format!("Verifique a saúde e o FPS do meu modpack {}", preview.title));
+                                }
+                                let exp_btn = egui::Button::new(RichText::new("Exportar .mrpack").size(12.0).color(p.secondary))
+                                    .fill(p.subtle)
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .corner_radius(7);
+                                if ui.add_enabled(idle, exp_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    quick_prompt = Some(format!("Exporte o modpack {} para .mrpack", preview.title));
+                                }
+                            } else if preview.source == "Modrinth" || preview.source == ".mrpack" {
+                                let install_btn = egui::Button::new(RichText::new("Instalar este modpack").size(12.0).color(p.text))
+                                    .fill(p.accent_bg)
+                                    .stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.45)))
+                                    .corner_radius(7);
+                                if ui.add_enabled(idle, install_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    let ver_info = if !preview.mc_version.is_empty() && !preview.loader.is_empty() {
+                                        format!(" ({} {})", preview.mc_version, preview.loader)
+                                    } else {
+                                        String::new()
+                                    };
+                                    quick_prompt = Some(format!("Instale o modpack {}{} para mim", preview.title, ver_info));
+                                }
+                                let srv_btn = egui::Button::new(RichText::new("Criar servidor com ele").size(12.0).color(p.secondary))
+                                    .fill(p.subtle)
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .corner_radius(7);
+                                if ui.add_enabled(idle, srv_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    quick_prompt = Some(format!("Crie um servidor dedicado para jogar o modpack {}", preview.title));
+                                }
+                            }
+                        });
+
+                        if expanded {
+                            ui.add_space(6.0);
+                            let active_tab = self.pack_card_tabs.get(&card_key).cloned().unwrap_or_default();
+                            ui.horizontal_wrapped(|ui| {
+                                let tab_defs = [
+                                    ("", "Todos"),
+                                    ("mod", "Mods"),
+                                    ("shader", "Shaders"),
+                                    ("resourcepack", "Texturas"),
+                                    ("quest", "Missões"),
+                                    ("library", "Bibliotecas"),
+                                ];
+                                for (tid, tlabel) in tab_defs {
+                                    let count = if tid.is_empty() {
+                                        preview.contents.len()
+                                    } else {
+                                        preview.contents.iter().filter(|c| c.kind == tid).count()
+                                    };
+                                    if !tid.is_empty() && count == 0 {
+                                        continue;
+                                    }
+                                    let sel = active_tab == tid;
+                                    let b = egui::Button::new(RichText::new(format!("{tlabel} ({count})")).size(11.5).color(if sel { p.accent } else { p.secondary }))
+                                        .fill(if sel { p.accent_bg } else { p.bg })
+                                        .stroke(Stroke::new(1.0_f32, if sel { p.accent.gamma_multiply(0.5) } else { p.border_soft }))
+                                        .corner_radius(6);
+                                    if ui.add(b).clicked() {
+                                        self.pack_card_tabs.insert(card_key.clone(), tid.to_string());
+                                    }
+                                }
+                            });
+                            ui.add_space(4.0);
+                            let filter = self.pack_card_filters.entry(card_key.clone()).or_default();
+                            ui.add(
+                                egui::TextEdit::singleline(filter)
+                                    .hint_text("Filtrar mods, shaders ou texturas…")
+                                    .desired_width(280.0),
+                            );
+                            let query_low = filter.trim().to_ascii_lowercase();
+                            let tab_now = self.pack_card_tabs.get(&card_key).cloned().unwrap_or_default();
+                            ui.add_space(4.0);
+                            egui::Frame::new()
+                                .fill(p.bg)
+                                .stroke(Stroke::new(1.0_f32, p.border_soft))
+                                .corner_radius(10)
+                                .inner_margin(10)
+                                .show(ui, |ui| {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt(format!("pack-contents-{idx}"))
+                                        .max_height(240.0)
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            let mut shown = 0usize;
+                                            for entry in &preview.contents {
+                                                if !tab_now.is_empty() && entry.kind != tab_now {
+                                                    continue;
+                                                }
+                                                if !query_low.is_empty()
+                                                    && !entry.name.to_ascii_lowercase().contains(&query_low)
+                                                    && !entry.summary.to_ascii_lowercase().contains(&query_low)
+                                                {
+                                                    continue;
+                                                }
+                                                shown += 1;
+                                                ui.horizontal_top(|ui| {
+                                                    let kind_label = match entry.kind.as_str() {
+                                                        "shader" => "Shader",
+                                                        "resourcepack" => "Textura",
+                                                        "quest" => "Missões",
+                                                        "library" => "Lib",
+                                                        _ => "Mod",
+                                                    };
+                                                    let kind_col = match entry.kind.as_str() {
+                                                        "shader" | "quest" => p.accent,
+                                                        "library" => p.muted,
+                                                        _ => p.secondary,
+                                                    };
+                                                    ui.label(RichText::new(format!("[{kind_label}]")).size(11.0).color(kind_col));
+                                                    ui.vertical(|ui| {
+                                                        ui.label(RichText::new(&entry.name).strong().size(13.0).color(p.text));
+                                                        if !entry.summary.is_empty() {
+                                                            ui.add(egui::Label::new(RichText::new(&entry.summary).size(12.0).color(p.muted)).wrap());
+                                                        }
+                                                    });
+                                                });
+                                                ui.add_space(3.0);
+                                            }
+                                            if shown == 0 {
+                                                ui.label(RichText::new("Nenhum item encontrado para esse filtro.").size(12.5).color(p.muted));
+                                            }
+                                        });
+                                });
+                        }
+                    }
+                }
+            });
+        quick_prompt
+    }
+
+    fn draw_lightbox(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(mut lb) = self.lightbox.clone() else { return };
+        if lb.photos.is_empty() {
+            self.lightbox = None;
+            return;
+        }
+        if lb.index >= lb.photos.len() {
+            lb.index = lb.photos.len() - 1;
+        }
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) && lb.index > 0 {
+            lb.index -= 1;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) && lb.index + 1 < lb.photos.len() {
+            lb.index += 1;
+        }
+
+        let photo = lb.photos[lb.index].clone();
+        let hi_url = if !photo.raw_url.is_empty() { &photo.raw_url } else { &photo.url };
+        let tex = self.ensure_chat_image(hi_url).or_else(|| self.ensure_chat_image(&photo.url));
+
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("modpack_photo_lightbox"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                ui.set_min_size(screen.size());
+                let bg_resp = ui.allocate_rect(screen, egui::Sense::click());
+                ui.painter().rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(210));
+                if bg_resp.clicked() {
+                    close = true;
+                }
+
+                let modal_w = (screen.width() - 64.0).clamp(380.0, 960.0);
+                let modal_h = (screen.height() - 64.0).clamp(320.0, 680.0);
+                let modal_rect = egui::Rect::from_center_size(screen.center(), Vec2::new(modal_w, modal_h));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(modal_rect), |ui| {
+                    egui::Frame::new()
+                        .fill(p.soft)
+                        .stroke(Stroke::new(1.0_f32, p.border_focus))
+                        .corner_radius(14)
+                        .inner_margin(16)
+                        .show(ui, |ui| {
+                            ui.set_min_size(Vec2::new(modal_w - 32.0, modal_h - 32.0));
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&lb.pack_title).strong().size(15.5).color(p.text));
+                                ui.label(RichText::new(format!("· Foto {} de {}", lb.index + 1, lb.photos.len())).size(13.0).color(p.muted));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.button(RichText::new("Fechar ×").size(13.0)).clicked() {
+                                        close = true;
+                                    }
+                                });
+                            });
+                            ui.add_space(8.0);
+                            let caption_reserve = if photo.title.is_empty() && photo.description.is_empty() { 10.0 } else { 58.0 };
+                            let img_h = (modal_h - 108.0 - caption_reserve).max(160.0);
+                            let img_w = (modal_w - 36.0).max(240.0);
+                            let (stage_rect, _) = ui.allocate_exact_size(Vec2::new(img_w, img_h), egui::Sense::hover());
+                            ui.painter().rect_filled(stage_rect, CornerRadius::same(10), p.bg);
+                            if let Some((tid, img_size)) = tex {
+                                let iw = (img_size[0] as f32).max(1.0);
+                                let ih = (img_size[1] as f32).max(1.0);
+                                let scale = (stage_rect.width() / iw).min(stage_rect.height() / ih);
+                                let drawn = egui::Rect::from_center_size(stage_rect.center(), Vec2::new(iw * scale, ih * scale));
+                                ui.painter().image(
+                                    tid,
+                                    drawn,
+                                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                            } else {
+                                let sp_rect = egui::Rect::from_center_size(stage_rect.center(), Vec2::splat(26.0));
+                                ui.put(sp_rect, egui::Spinner::new().size(24.0).color(p.accent));
+                            }
+                            if lb.photos.len() > 1 {
+                                let nav_y = stage_rect.center().y;
+                                if lb.index > 0 {
+                                    let prev_rect = egui::Rect::from_center_size(egui::pos2(stage_rect.min.x + 24.0, nav_y), Vec2::splat(36.0));
+                                    if ui.put(prev_rect, egui::Button::new(RichText::new("<").strong().size(18.0)).fill(Color32::from_black_alpha(165))).clicked() {
+                                        lb.index -= 1;
+                                    }
+                                }
+                                if lb.index + 1 < lb.photos.len() {
+                                    let next_rect = egui::Rect::from_center_size(egui::pos2(stage_rect.max.x - 24.0, nav_y), Vec2::splat(36.0));
+                                    if ui.put(next_rect, egui::Button::new(RichText::new(">").strong().size(18.0)).fill(Color32::from_black_alpha(165))).clicked() {
+                                        lb.index += 1;
+                                    }
+                                }
+                            }
+                            if !photo.title.is_empty() || !photo.description.is_empty() {
+                                ui.add_space(8.0);
+                                if !photo.title.is_empty() {
+                                    ui.label(RichText::new(&photo.title).strong().size(14.5).color(p.text));
+                                }
+                                if !photo.description.is_empty() {
+                                    ui.add(egui::Label::new(RichText::new(&photo.description).size(13.0).color(p.secondary)).wrap());
+                                }
+                            }
+                        });
+                });
+            });
+
+        self.lightbox = if close { None } else { Some(lb) };
+    }
+
+    fn markdown_with_images(&mut self, ui: &mut egui::Ui, text: &str, p: &Palette) {
+        let mut in_code = false;
+        for raw in text.lines() {
+            let line = raw.trim_end();
+            if line.trim_start().starts_with("```") {
+                in_code = !in_code;
+                continue;
+            }
+            if !in_code {
+                let trimmed = line.trim();
+                if let Some((alt, url)) = parse_standalone_md_image(trimmed) {
+                    let tex = self.ensure_chat_image(&url);
+                    let thumb_size = Vec2::new(260.0, 146.0);
+                    let (rect, resp) = ui.allocate_exact_size(thumb_size, egui::Sense::click());
+                    ui.painter().rect_filled(rect, CornerRadius::same(10), p.subtle);
+                    if let Some((tid, img_size)) = tex {
+                        draw_cover_image(ui, rect.shrink(1.0), tid, img_size, CornerRadius::same(9));
+                    } else {
+                        let sp = egui::Rect::from_center_size(rect.center(), Vec2::splat(20.0));
+                        ui.put(sp, egui::Spinner::new().size(18.0).color(p.accent));
+                    }
+                    ui.painter().rect_stroke(
+                        rect,
+                        CornerRadius::same(10),
+                        Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { p.accent } else { p.border }),
+                        egui::StrokeKind::Inside,
+                    );
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.lightbox = Some(LightboxState {
+                            pack_title: if alt.is_empty() { "Imagem".into() } else { alt.clone() },
+                            photos: vec![storage::ModpackPhoto { url: url.clone(), raw_url: url, title: alt, description: String::new() }],
+                            index: 0,
+                        });
+                    }
+                    ui.add_space(4.0);
+                    continue;
+                }
+            }
+            // Fallback to line-by-line markdown for regular lines.
+            markdown_line(ui, raw, &mut in_code, p);
+        }
+    }
+}
+
+fn parse_standalone_md_image(trimmed: &str) -> Option<(String, String)> {
+    let inner = trimmed.strip_prefix("![")?;
+    let mid = inner.find("](")?;
+    let alt = inner[..mid].trim().to_string();
+    let rest = &inner[mid + 2..];
+    let end = rest.find(')')?;
+    if !rest[end + 1..].trim().is_empty() {
+        return None;
+    }
+    let url = rest[..end].split_whitespace().next().unwrap_or("").trim().to_string();
+    url.starts_with("https://").then_some((alt, url))
+}
+
+fn markdown_line(ui: &mut egui::Ui, raw: &str, in_code: &mut bool, p: &Palette) {
+    let line = raw.trim_end();
+    if line.trim_start().starts_with("```") {
+        *in_code = !*in_code;
+        return;
+    }
+    if *in_code {
+        ui.label(RichText::new(line).monospace().size(13.0).color(p.text));
+        return;
+    }
+    if line.trim().is_empty() {
+        ui.add_space(4.0);
+        return;
+    }
+    let trimmed = line.trim_start();
+    let indent = (line.len() - trimmed.len()) as f32 * 4.0;
+    if let Some(h) = trimmed.strip_prefix("### ").or_else(|| trimmed.strip_prefix("## ")).or_else(|| trimmed.strip_prefix("# ")) {
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(inline_job(h, p, 17.0, true)).wrap());
+        return;
+    }
+    let (prefix, rest) = if let Some(r) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")).or_else(|| trimmed.strip_prefix("• ")) {
+        ("•  ".to_string(), r)
+    } else if let Some(pos) = trimmed.find(". ") {
+        if pos <= 3 && trimmed[..pos].chars().all(|c| c.is_ascii_digit()) {
+            (format!("{}. ", &trimmed[..pos]), &trimmed[pos + 2..])
+        } else {
+            (String::new(), trimmed)
+        }
+    } else {
+        (String::new(), trimmed)
+    };
+    ui.horizontal_top(|ui| {
+        ui.add_space(indent);
+        if !prefix.is_empty() {
+            ui.label(RichText::new(prefix).size(15.0).color(p.accent));
+        }
+        ui.add(egui::Label::new(inline_job(rest, p, 15.0, false)).wrap());
+    });
 }
 
 /// A small Markdown reader: headings, bullets, numbered lists, **bold**, `code`, [links](url).
+#[allow(dead_code)]
 fn markdown(ui: &mut egui::Ui, text: &str, p: &Palette) {
     let mut in_code = false;
     for raw in text.lines() {
-        let line = raw.trim_end();
-        if line.trim_start().starts_with("```") {
-            in_code = !in_code;
-            continue;
-        }
-        if in_code {
-            ui.label(RichText::new(line).monospace().size(13.0).color(p.text));
-            continue;
-        }
-        if line.trim().is_empty() {
-            ui.add_space(4.0);
-            continue;
-        }
-        let trimmed = line.trim_start();
-        let indent = (line.len() - trimmed.len()) as f32 * 4.0;
-        if let Some(h) = trimmed.strip_prefix("### ").or_else(|| trimmed.strip_prefix("## ")).or_else(|| trimmed.strip_prefix("# ")) {
-            ui.add_space(4.0);
-            ui.add(egui::Label::new(inline_job(h, p, 17.0, true)).wrap());
-            continue;
-        }
-        let (prefix, rest) = if let Some(r) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")).or_else(|| trimmed.strip_prefix("• ")) {
-            ("•  ".to_string(), r)
-        } else if let Some(pos) = trimmed.find(". ") {
-            if pos <= 3 && trimmed[..pos].chars().all(|c| c.is_ascii_digit()) {
-                (format!("{}. ", &trimmed[..pos]), &trimmed[pos + 2..])
-            } else {
-                (String::new(), trimmed)
-            }
-        } else {
-            (String::new(), trimmed)
-        };
-        ui.horizontal_top(|ui| {
-            ui.add_space(indent);
-            if !prefix.is_empty() {
-                ui.label(RichText::new(prefix).size(15.0).color(p.accent));
-            }
-            ui.add(egui::Label::new(inline_job(rest, p, 15.0, false)).wrap());
-        });
+        markdown_line(ui, raw, &mut in_code, p);
     }
 }
 
@@ -4246,6 +7028,12 @@ fn loader_label(id: &str) -> &'static str {
     }
 }
 
+fn fallback_mod_color(name: &str) -> Color32 {
+    const PALETTE: &[u32] = &[0x4f9cf9, 0x34d399, 0xf59e0b, 0xa78bfa, 0xf472b6, 0x38bdf8, 0xfb923c];
+    let h = name.bytes().fold(5381u32, |acc, b| acc.wrapping_mul(33).wrapping_add(b as u32));
+    hex(PALETTE[(h as usize) % PALETTE.len()])
+}
+
 /// Text cut to `rows` lines with an ellipsis.
 fn clipped(ui: &egui::Ui, text: &str, size: f32, color: Color32, max_w: f32, rows: usize, mono: bool) -> Arc<egui::Galley> {
     let font = if mono { FontId::monospace(size) } else { FontId::proportional(size) };
@@ -4254,6 +7042,14 @@ fn clipped(ui: &egui::Ui, text: &str, size: f32, color: Color32, max_w: f32, row
     job.wrap.break_anywhere = rows == 1;
     job.wrap.overflow_character = Some('…');
     ui.fonts(|f| f.layout_job(job))
+}
+
+/// Width of the icon and wordmark drawn by `draw_brand`.
+fn brand_width(ui: &egui::Ui) -> f32 {
+    let mut job = egui::text::LayoutJob::default();
+    let f = TextFormat { font_id: FontId::proportional(15.0), extra_letter_spacing: 2.5, ..Default::default() };
+    job.append("PACKPILOT", 0.0, f);
+    30.0 + 9.0 + ui.fonts(|fo| fo.layout_job(job)).size().x
 }
 
 /// The app's own icon and wordmark, centred on `center`.
@@ -4397,12 +7193,67 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.apply_style(ctx);
         self.poll(ctx);
+        self.extras_poll(ctx);
         let p = self.pal();
+        if self.ex.map_share_pending {
+            let captured = ctx.input(|i| {
+                i.raw.events.iter().find_map(|e| {
+                    if let egui::Event::Screenshot { image, .. } = e {
+                        Some(image.clone())
+                    } else {
+                        None
+                    }
+                })
+            });
+            if let Some(image) = captured {
+                self.ex.map_share_pending = false;
+                let iw = image.size[0] as usize;
+                let ih = image.size[1] as usize;
+                let ppp = ctx.pixels_per_point();
+                let (x0, y0, x1, y1) = if let Some(r) = self.ex.map_last_rect {
+                    (
+                        ((r.min.x * ppp).round() as isize).clamp(0, iw as isize) as usize,
+                        ((r.min.y * ppp).round() as isize).clamp(0, ih as isize) as usize,
+                        ((r.max.x * ppp).round() as isize).clamp(0, iw as isize) as usize,
+                        ((r.max.y * ppp).round() as isize).clamp(0, ih as isize) as usize,
+                    )
+                } else {
+                    (0, 0, iw, ih)
+                };
+                let cw = x1.saturating_sub(x0).max(1);
+                let ch = y1.saturating_sub(y0).max(1);
+                let mut bytes = Vec::with_capacity(cw * ch * 4);
+                for y in y0..(y0 + ch).min(ih) {
+                    for x in x0..(x0 + cw).min(iw) {
+                        bytes.extend_from_slice(&image.pixels[y * iw + x].to_srgba_unmultiplied());
+                    }
+                }
+                #[cfg(any(windows, target_os = "macos"))]
+                let dest = rfd::FileDialog::new()
+                    .set_title("Salvar imagem do Mapa dos mods")
+                    .set_file_name("mapa-dos-mods.png")
+                    .add_filter("Imagem PNG", &["png"])
+                    .save_file();
+                #[cfg(not(any(windows, target_os = "macos")))]
+                let dest = dirs::download_dir().map(|d| d.join("mapa-dos-mods.png"));
+                if let Some(path) = dest {
+                    if image::save_buffer(&path, &bytes, cw as u32, ch as u32, image::ColorType::Rgba8).is_ok() {
+                        self.ex.map_share_notice = Some(format!("Mapa salvo em {}", path.display()));
+                    }
+                }
+            }
+        }
+        if self.view == View::Installed && self.ex.show_map && self.ex.map_fullscreen {
+            self.mod_map_fullscreen_view(ctx, &p);
+            self.handle_screenshot(ctx);
+            return;
+        }
         egui::TopBottomPanel::top("header")
             .exact_height(54.0)
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(p.bar).inner_margin(egui::Margin::symmetric(22, 0)))
             .show(ctx, |ui| self.header(ui));
+        self.update_banner(ctx, &p);
         if self.view == View::Chat {
             let active_chat = !self.chats[self.current].items.is_empty();
             if active_chat {
@@ -4422,6 +7273,7 @@ impl eframe::App for App {
             View::Settings => self.settings_view(ui),
         });
         self.srv_close_guard(ctx);
+        self.draw_lightbox(ctx, &p);
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() {
             for p_file in dropped {
@@ -4446,10 +7298,28 @@ impl eframe::App for App {
             painter.text(
                 box_rect.center() + Vec2::new(0.0, 14.0),
                 egui::Align2::CENTER_CENTER,
-                "Logs de crash (.txt/.log), configs ou modpacks (.mrpack)",
+                "Prints de erro (PNG/JPG/WEBP), logs de crash, configs ou modpacks (.mrpack)",
                 FontId::proportional(12.5),
                 p.muted,
             );
+        }
+        if self.ex.cf_popup {
+            let p = self.pal();
+            let mut open = true;
+            egui::Window::new("Chave do CurseForge")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(520.0)
+                .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 70.0))
+                .show(ctx, |ui| {
+                    ui.label(RichText::new("1. Clique em \"Criar chave grátis\" e entre com sua conta.\n2. Crie uma API key e copie.\n3. Cole abaixo e clique em \"Testar chave\". Pronto: salva sozinha.").size(13.0));
+                    ui.add_space(6.0);
+                    self.settings_curseforge_card(ui, &p);
+                });
+            if !open {
+                self.ex.cf_popup = false;
+            }
         }
         if self.settings_changed() {
             if self.screenshot.is_none() {
@@ -4467,6 +7337,149 @@ impl App {
     }
 }
 
+/// True while Ctrl+V is currently held on Windows (catches Ctrl+V even when egui-winit
+/// intercepts and swallows Key::V pressed=true because the clipboard holds an image, not text).
+fn is_windows_ctrl_v_down() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
+        // SAFETY: Read-only Win32 key state query.
+        unsafe {
+            let ctrl = (GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+            let v = (GetAsyncKeyState(0x56) as u16 & 0x8000) != 0;
+            ctrl && v
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Save raw RGBA clipboard pixel bytes into Packpilot's `attachments/` folder as a PNG.
+fn save_rgba_clipboard_png(width: usize, height: usize, rgba: &[u8]) -> Option<storage::ImageAttachment> {
+    if width == 0 || height == 0 || rgba.len() < width * height * 4 {
+        return None;
+    }
+    let dir = storage::attachments_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let dest = dir.join(format!("print-{}-{nanos}.png", storage::now_secs()));
+    image::save_buffer_with_format(
+        &dest,
+        &rgba[..width * height * 4],
+        width as u32,
+        height as u32,
+        image::ColorType::Rgba8,
+        image::ImageFormat::Png,
+    )
+    .ok()?;
+    Some(storage::ImageAttachment {
+        name: "print-colado.png".into(),
+        path: dest.to_string_lossy().to_string(),
+        media_type: "image/png".into(),
+    })
+}
+
+/// Grab image(s) from the OS clipboard natively (Win+Shift+S / PrintScreen / browser "Copy image" /
+/// copied `.png`/`.jpg`/`.webp` files in File Explorer) and persist them in `attachments/`.
+fn grab_clipboard_images() -> Vec<storage::ImageAttachment> {
+    // 1. Native fast path via arboard (~5 ms, zero subprocess spawn): bitmap/PNG image or copied image files.
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        if let Ok(img) = cb.get_image() {
+            if let Some(att) = save_rgba_clipboard_png(img.width, img.height, &img.bytes) {
+                return vec![att];
+            }
+        }
+        if let Ok(files) = cb.get().file_list() {
+            let mut out = Vec::new();
+            for f in files {
+                if f.is_file()
+                    && f.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(storage::is_image_extension)
+                        .unwrap_or(false)
+                {
+                    if let Ok(att) = storage::persist_image_attachment(&f) {
+                        out.push(att);
+                    }
+                }
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
+    }
+
+    // 2. Fallback on Windows (handles any non-standard .NET clipboard image / file-drop format).
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let dir = storage::attachments_dir();
+        if std::fs::create_dir_all(&dir).is_err() {
+            return Vec::new();
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let dest = dir.join(format!("print-{}-{nanos}.png", storage::now_secs()));
+        let dest_str = dest.to_string_lossy().to_string();
+        let escaped = dest_str.replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; \
+             if ([Windows.Forms.Clipboard]::ContainsImage()) {{ \
+               $img = [Windows.Forms.Clipboard]::GetImage(); \
+               $img.Save('{escaped}', [Drawing.Imaging.ImageFormat]::Png); \
+               $img.Dispose(); Write-Output 'IMG:OK' \
+             }} elseif ([Windows.Forms.Clipboard]::ContainsFileDropList()) {{ \
+               foreach ($f in [Windows.Forms.Clipboard]::GetFileDropList()) {{ Write-Output ('FILE:' + $f) }} \
+             }}"
+        );
+        if let Ok(out) = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script])
+            .creation_flags(0x0800_0000)
+            .output()
+        {
+            if out.status.success() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if stdout.contains("IMG:OK") && dest.is_file() {
+                    return vec![storage::ImageAttachment {
+                        name: "print-colado.png".into(),
+                        path: dest_str,
+                        media_type: "image/png".into(),
+                    }];
+                }
+                let mut files_out = Vec::new();
+                for line in stdout.lines() {
+                    if let Some(p_str) = line.strip_prefix("FILE:").map(str::trim) {
+                        let p = PathBuf::from(p_str);
+                        if p.is_file()
+                            && p.file_name()
+                                .and_then(|n| n.to_str())
+                                .map(storage::is_image_extension)
+                                .unwrap_or(false)
+                        {
+                            if let Ok(att) = storage::persist_image_attachment(&p) {
+                                files_out.push(att);
+                            }
+                        }
+                    }
+                }
+                if !files_out.is_empty() {
+                    let _ = std::fs::remove_file(&dest);
+                    return files_out;
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&dest);
+    }
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4474,6 +7487,7 @@ mod tests {
     fn test_app() -> App {
         let settings = Settings::default();
         let chats = vec![Chat::new()];
+        let (chat_image_tx, chat_image_rx) = channel();
         App {
             saved_settings: settings.clone(),
             settings,
@@ -4505,16 +7519,35 @@ mod tests {
             profile_idx: 0,
             installed_custom_dir: String::new(),
             installed: None,
+            installed_filter: String::new(),
+            mod_visuals: std::collections::HashMap::new(),
+            mod_visuals_dir: String::new(),
+            mod_visuals_rx: vec![],
             installed_notice: None,
+            installed_scroll_top: false,
             pending_remove: None,
             health_rx: None,
             health_report: None,
+            libfix_rx: None,
+            libfix_msg: None,
             update_check_rx: None,
             update_plan: None,
             update_apply_rx: None,
             show_backups: false,
             backup_busy_rx: None,
             pending_restore: None,
+            ram_shader_tier: minecraft::ShaderRamTier::Auto,
+            ram_selected_gb: 0,
+            ram_cached: None,
+            installed_launchers: None,
+            launch_rx: None,
+            launch_progress_rx: None,
+            launch_status: None,
+            pending_delete_pack: None,
+            delete_pack_rx: None,
+            import_pack_rx: None,
+            import_pack_progress_rx: None,
+            import_pack_status: None,
             show_key: false,
             models: vec![],
             models_rx: None,
@@ -4537,6 +7570,18 @@ mod tests {
             style_dark: None,
             brand_tex: None,
             srv: server_page::ServerPage::default(),
+            ex: extras::Extras::new(false),
+            chat_images: std::collections::HashMap::new(),
+            chat_image_tx,
+            chat_image_rx,
+            paste_img_rx: None,
+            paste_notice: None,
+            prev_ctrl_v: false,
+            last_paste_instant: None,
+            expanded_pack_cards: std::collections::HashSet::new(),
+            pack_card_filters: std::collections::HashMap::new(),
+            pack_card_tabs: std::collections::HashMap::new(),
+            lightbox: None,
         }
     }
 
@@ -4597,5 +7642,109 @@ mod tests {
             ], &mut te_rect);
             assert_eq!(app.input, "quero instalar o Sodium", "[{case_name}] typed text should appear in input");
         }
+    }
+
+    #[test]
+    fn modpack_card_renders_photos_and_contents_and_parses_md_images() {
+        assert_eq!(
+            parse_standalone_md_image("![Ilha](https://cdn.modrinth.com/data/x/images/a.png)"),
+            Some(("Ilha".into(), "https://cdn.modrinth.com/data/x/images/a.png".into()))
+        );
+        assert_eq!(parse_standalone_md_image("![local](http://insecure.local/a.png)"), None);
+
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let (w, h, px) = sample_preview_image(0);
+        let tex = ctx.load_texture("t0", egui::ColorImage::from_rgba_unmultiplied([w, h], &px), egui::TextureOptions::LINEAR);
+        app.chat_images.insert("sample://sky1".into(), ChatImageState::Ready { tex, size: [w, h] });
+        app.chats[0].items = vec![Item::ModpackCard(storage::ModpackPreview {
+            id: "modrinth:test".into(),
+            title: "Isabel's Aeroscapes".into(),
+            slug: "aeroscapes".into(),
+            source: "Modrinth".into(),
+            mc_version: "1.21.1".into(),
+            loader: "NeoForge".into(),
+            mods_count: 2,
+            photos: vec![storage::ModpackPhoto {
+                url: "sample://sky1".into(),
+                raw_url: "sample://sky1".into(),
+                title: "Vista".into(),
+                description: "Nuvens".into(),
+            }],
+            contents: vec![
+                storage::ModpackContentEntry { name: "Create: Aeronautics".into(), summary: "Dirigíveis".into(), kind: "mod".into() },
+                storage::ModpackContentEntry { name: "Terralith".into(), summary: "Biomas".into(), kind: "mod".into() },
+            ],
+            ..Default::default()
+        })];
+        app.expanded_pack_cards.insert("0:modrinth:test".into());
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1100.0, 760.0)));
+        let _ = ctx.run(raw, |ctx| {
+            app.apply_style(ctx);
+            let p = app.pal();
+            egui::CentralPanel::default().show(ctx, |ui| app.chat_view(ui));
+            app.draw_lightbox(ctx, &p);
+        });
+    }
+
+    #[test]
+    fn image_attachment_encoding_and_user_media_render() {
+        assert_eq!(storage::base64_encode(b"Packpilot"), "UGFja3BpbG90");
+        assert!(storage::is_image_extension("erro.PNG"));
+        assert!(storage::is_image_extension("print.webp"));
+        assert!(!storage::is_image_extension("latest.log"));
+
+        let tmp = std::env::temp_dir().join(format!("pp-img-test-{}.png", std::process::id()));
+        let (w, h, px) = sample_preview_image(0);
+        image::save_buffer(&tmp, &px, w as u32, h as u32, image::ColorType::Rgba8).unwrap();
+        let (mime, b64) = storage::encode_image_for_ai(&tmp).unwrap();
+        assert_eq!(mime, "image/png");
+        assert!(b64.len() > 100);
+
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.chats[0].items = vec![Item::UserMedia {
+            text: "Olha esse erro no Minecraft".into(),
+            images: vec![storage::ImageAttachment {
+                name: "erro.png".into(),
+                path: tmp.to_string_lossy().to_string(),
+                media_type: "image/png".into(),
+            }],
+        }];
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 700.0)));
+        let _ = ctx.run(raw, |ctx| {
+            app.apply_style(ctx);
+            egui::CentralPanel::default().show(ctx, |ui| app.chat_view(ui));
+        });
+        let _ = std::fs::remove_file(&tmp);
+
+        // Verify native RGBA clipboard PNG saver works and produces valid PNG bytes
+        let saved = save_rgba_clipboard_png(w, h, &px).expect("save_rgba_clipboard_png should succeed");
+        let saved_path = PathBuf::from(&saved.path);
+        assert!(saved_path.is_file());
+        let (m2, b2) = storage::encode_image_for_ai(&saved_path).unwrap();
+        assert_eq!(m2, "image/png");
+        assert!(b2.len() > 100);
+        let _ = std::fs::remove_file(&saved_path);
+
+        // Verify Ctrl+V key-release (when egui-winit swallows pressed=true on non-text clipboard) triggers paste
+        let mut app2 = test_app();
+        let mut raw2 = egui::RawInput::default();
+        raw2.focused = true;
+        raw2.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 700.0)));
+        raw2.events.push(egui::Event::Key {
+            key: egui::Key::V,
+            physical_key: Some(egui::Key::V),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        let _ = ctx.run(raw2, |ctx| {
+            app2.apply_style(ctx);
+            egui::CentralPanel::default().show(ctx, |ui| app2.chat_view(ui));
+        });
+        assert!(app2.paste_img_rx.is_some(), "Ctrl+V release without text paste must trigger clipboard image grab");
     }
 }

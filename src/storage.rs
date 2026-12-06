@@ -86,6 +86,15 @@ pub struct Settings {
     pub dark: bool,
     pub mc_version: String,
     pub loader: String,
+    /// The person's own free CurseForge API key (console.curseforge.com); empty = CurseForge off.
+    #[serde(default)]
+    pub curseforge_api_key: String,
+    /// The newest Packpilot release the person chose to ignore in the "nova versão" notice.
+    #[serde(default)]
+    pub dismissed_release: String,
+    /// Preferred launcher when clicking "Jogar" ("auto", "official", "prism", "modrinth", "curseforge").
+    #[serde(default)]
+    pub play_launcher: String,
 }
 
 impl Default for Settings {
@@ -101,11 +110,22 @@ impl Default for Settings {
             dark: true,
             mc_version: String::new(),
             loader: String::new(),
+            curseforge_api_key: String::new(),
+            dismissed_release: String::new(),
+            play_launcher: "auto".into(),
         }
     }
 }
 
 impl Settings {
+    /// The CurseForge key from Settings, or the CURSEFORGE_API_KEY environment variable.
+    pub fn curseforge_key(&self) -> String {
+        let k = self.curseforge_api_key.trim();
+        if !k.is_empty() {
+            return k.to_string();
+        }
+        std::env::var("CURSEFORGE_API_KEY").unwrap_or_default().trim().to_string()
+    }
     pub fn current(&self) -> ProviderConfig {
         let p = preset(&self.provider);
         let mut c = self.providers.get(&self.provider).cloned().unwrap_or_default();
@@ -170,12 +190,149 @@ impl Settings {
     }
 }
 
+/// One screenshot / gallery photo of a modpack (or project).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModpackPhoto {
+    pub url: String,
+    #[serde(default)]
+    pub raw_url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// One entry inside a modpack (mod, library, shader, resource pack, quest book, etc.).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModpackContentEntry {
+    pub name: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub kind: String,
+}
+
+/// Visual card shown in chat with modpack photos, stats, and categorized contents.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModpackPreview {
+    #[serde(default)]
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub icon_url: String,
+    #[serde(default)]
+    pub mc_version: String,
+    #[serde(default)]
+    pub loader: String,
+    #[serde(default)]
+    pub downloads: u64,
+    #[serde(default)]
+    pub total_files: usize,
+    #[serde(default)]
+    pub total_mb: u64,
+    #[serde(default)]
+    pub mods_count: usize,
+    #[serde(default)]
+    pub libraries_count: usize,
+    #[serde(default)]
+    pub shaders_count: usize,
+    #[serde(default)]
+    pub resourcepacks_count: usize,
+    #[serde(default)]
+    pub quests_info: String,
+    #[serde(default)]
+    pub photos: Vec<ModpackPhoto>,
+    #[serde(default)]
+    pub contents: Vec<ModpackContentEntry>,
+    #[serde(default)]
+    pub page_url: String,
+}
+
+/// Merge incoming modpack metadata into an existing chat card so multiple tool calls enrich
+/// one card rather than duplicating it.
+pub fn merge_modpack_preview(dst: &mut ModpackPreview, src: ModpackPreview) {
+    if !src.id.is_empty() {
+        dst.id = src.id;
+    }
+    if !src.title.is_empty() {
+        dst.title = src.title;
+    }
+    if !src.slug.is_empty() {
+        dst.slug = src.slug;
+    }
+    if !src.source.is_empty() {
+        dst.source = src.source;
+    }
+    if !src.description.is_empty() {
+        dst.description = src.description;
+    }
+    if !src.icon_url.is_empty() {
+        dst.icon_url = src.icon_url;
+    }
+    if !src.mc_version.is_empty() {
+        dst.mc_version = src.mc_version;
+    }
+    if !src.loader.is_empty() {
+        dst.loader = src.loader;
+    }
+    if src.downloads > 0 {
+        dst.downloads = src.downloads;
+    }
+    if src.total_files > 0 {
+        dst.total_files = src.total_files;
+    }
+    if src.total_mb > 0 {
+        dst.total_mb = src.total_mb;
+    }
+    if src.mods_count > 0 {
+        dst.mods_count = src.mods_count;
+    }
+    if src.libraries_count > 0 {
+        dst.libraries_count = src.libraries_count;
+    }
+    if src.shaders_count > 0 {
+        dst.shaders_count = src.shaders_count;
+    }
+    if src.resourcepacks_count > 0 {
+        dst.resourcepacks_count = src.resourcepacks_count;
+    }
+    if !src.quests_info.is_empty() {
+        dst.quests_info = src.quests_info;
+    }
+    if !src.photos.is_empty() {
+        dst.photos = src.photos;
+    }
+    if !src.contents.is_empty() {
+        dst.contents = src.contents;
+    }
+    if !src.page_url.is_empty() {
+        dst.page_url = src.page_url;
+    }
+}
+
+/// An image/screenshot attached by the user in chat (for example an error screenshot).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageAttachment {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub media_type: String,
+}
+
 /// What the chat shows (the AI's own history is kept separately).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Item {
     User(String),
+    UserMedia { text: String, images: Vec<ImageAttachment> },
     Assistant(String),
     Tool { label: String, ok: Option<bool>, detail: String },
+    ModpackCard(ModpackPreview),
     Error(String),
     Notice(String),
 }
@@ -298,4 +455,101 @@ pub fn save_cli_models_cache(map: &BTreeMap<String, Vec<crate::cli::CliModelOpti
             let _ = std::fs::rename(&tmp, dir.join("cli_models_cache.json"));
         }
     }
+}
+
+pub fn attachments_dir() -> PathBuf {
+    data_dir().join("attachments")
+}
+
+pub fn is_image_extension(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.ends_with(".png")
+        || low.ends_with(".jpg")
+        || low.ends_with(".jpeg")
+        || low.ends_with(".webp")
+}
+
+pub fn media_type_for_image(name: &str) -> &'static str {
+    let low = name.to_ascii_lowercase();
+    if low.ends_with(".jpg") || low.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if low.ends_with(".webp") {
+        "image/webp"
+    } else if low.ends_with(".gif") {
+        "image/gif"
+    } else {
+        "image/png"
+    }
+}
+
+/// Standard RFC 4648 base64 encoder (used for multimodal API image payloads).
+pub fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Copy a local image into Packpilot's `attachments/` folder (normalized to PNG/JPEG/WEBP so
+/// screenshots stay available in history and readable by all AI providers).
+pub fn persist_image_attachment(src: &std::path::Path) -> Result<ImageAttachment, String> {
+    let bytes = std::fs::read(src).map_err(|e| format!("Não consegui ler a imagem: {e}"))?;
+    if bytes.len() > 20 * 1024 * 1024 {
+        return Err("A imagem é grande demais (máximo 20 MB).".into());
+    }
+    let img = image::load_from_memory(&bytes).map_err(|e| format!("Arquivo de imagem inválido ou formato não suportado: {e}"))?;
+    let dir = attachments_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let orig_name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("imagem.png")
+        .to_string();
+    let resized = if img.width() > 1920 || img.height() > 1920 {
+        img.thumbnail(1920, 1920)
+    } else {
+        img
+    };
+    let dest = dir.join(format!("img-{}-{nanos}.png", now_secs()));
+    resized.save_with_format(&dest, image::ImageFormat::Png).map_err(|e| format!("Não consegui salvar a imagem: {e}"))?;
+    Ok(ImageAttachment {
+        name: orig_name,
+        path: dest.to_string_lossy().to_string(),
+        media_type: "image/png".into(),
+    })
+}
+
+/// Read an attached image file and return `(media_type, base64)` suitable for vision APIs.
+pub fn encode_image_for_ai(path: &std::path::Path) -> Option<(String, String)> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() <= 4 * 1024 * 1024 {
+        let mime = media_type_for_image(&path.to_string_lossy()).to_string();
+        return Some((mime, base64_encode(&bytes)));
+    }
+    // Downscale oversized images cleanly so API calls never fail on payload size.
+    let img = image::load_from_memory(&bytes).ok()?.thumbnail(1440, 1440);
+    let mut buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Jpeg).ok()?;
+    Some(("image/jpeg".into(), base64_encode(&buf.into_inner())))
 }

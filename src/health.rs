@@ -18,6 +18,8 @@ pub struct HealthReport {
     pub warnings: Vec<String>,
     pub fps_suggestions: Vec<(String, String)>, // (mod name, short Portuguese reason)
     pub summary: String,
+    /// Required libraries that aren't installed: (mod that needs it, missing mod id).
+    pub missing: Vec<(String, String)>,
 }
 
 impl HealthReport {
@@ -31,6 +33,7 @@ impl HealthReport {
             "warnings": self.warnings,
             "fpsSuggestions": self.fps_suggestions.iter().map(|(m, r)| json!({"mod": m, "reason": r})).collect::<Vec<_>>(),
             "summary": self.summary,
+            "missingLibraries": self.missing.iter().map(|(o, d)| json!({"neededBy": o, "modId": d})).collect::<Vec<_>>(),
         })
     }
 }
@@ -42,14 +45,36 @@ pub struct JarMeta {
     pub provides: Vec<String>,
     pub nested_ids: Vec<String>,
     pub depends: Vec<String>,
+    /// Required ids from fabric.mod.json only (a jar for both loaders lists different ones).
+    pub fabric_depends: Vec<String>,
+    /// Required ids from mods.toml / neoforge.mods.toml only.
+    pub forge_depends: Vec<String>,
     pub breaks: Vec<String>,
     pub has_fabric: bool,
     pub has_forge: bool,
     pub has_neoforge: bool,
     pub client_only: bool,
+    /// Lowest NeoForge version this jar asks for (from its `neoforge` dependency range).
+    pub neoforge_min: Option<String>,
 }
 
-const BUILTIN_IDS: &[&str] = &[
+fn ver_key(v: &str) -> Vec<u32> {
+    v.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).map(|s| s.parse().unwrap_or(0)).collect()
+}
+
+impl JarMeta {
+    /// The dependencies that matter for a pack's loader: a jar made for both Fabric and Forge
+    /// carries both lists, and only the one its loader reads counts.
+    pub fn depends_for(&self, loader: &str) -> &[String] {
+        match loader {
+            "fabric" | "quilt" if self.has_fabric => &self.fabric_depends,
+            "forge" | "neoforge" if self.has_forge || self.has_neoforge => &self.forge_depends,
+            _ => &self.depends,
+        }
+    }
+}
+
+pub const BUILTIN_IDS: &[&str] = &[
     "minecraft", "java", "fabricloader", "fabric", "fabric-loader", "forge", "neoforge",
     "fml", "fmlcore", "quilt_loader", "mixinextras", "lowcodelanguage", "javafml",
 ];
@@ -73,16 +98,23 @@ fn parse_fabric_json(text: &str, meta: &mut JarMeta) {
     if let Some(deps) = v["depends"].as_object() {
         for (k, _) in deps {
             meta.depends.push(k.to_lowercase());
+            meta.fabric_depends.push(k.to_lowercase());
         }
     }
-    if let Some(brk) = v["breaks"].as_object() {
-        for (k, _) in brk {
-            meta.breaks.push(k.to_lowercase());
-        }
-    }
-    if let Some(conf) = v["conflicts"].as_object() {
-        for (k, _) in conf {
-            meta.breaks.push(k.to_lowercase());
+    // Only "breaks every version" counts as a conflict: most entries name old versions only
+    // (e.g. "sodium": "<0.5.0"), which the installed copy usually isn't.
+    let any_version = |v: &Value| match v {
+        Value::String(s) => s.trim() == "*" || s.trim().is_empty(),
+        Value::Array(a) => a.iter().any(|x| x.as_str().map(|s| s.trim() == "*").unwrap_or(false)),
+        _ => false,
+    };
+    for key in ["breaks", "conflicts"] {
+        if let Some(brk) = v[key].as_object() {
+            for (k, range) in brk {
+                if any_version(range) {
+                    meta.breaks.push(k.to_lowercase());
+                }
+            }
         }
     }
 }
@@ -108,10 +140,22 @@ fn parse_forge_toml(text: &str, is_neoforge: bool, meta: &mut JarMeta) {
                 let id = id.to_lowercase();
                 let dtype = kv.get("type").map(|s| s.to_lowercase()).unwrap_or_default();
                 let mandatory = kv.get("mandatory").map(|s| s == "true").unwrap_or(false) || dtype == "required";
+                if id == "neoforge" && mandatory {
+                    let range = kv.get("versionRange").cloned().unwrap_or_default();
+                    let low = range.trim_start_matches(|c| c == '[' || c == '(').split(',').next().unwrap_or("").trim().to_string();
+                    if low.chars().next().map_or(false, |c| c.is_ascii_digit()) {
+                        meta.neoforge_min = Some(low);
+                    }
+                }
                 if dtype == "incompatible" {
-                    meta.breaks.push(id);
+                    // like Fabric: only an "all versions" range counts as a conflict
+                    let range = kv.get("versionRange").map(|s| s.replace(' ', "")).unwrap_or_default();
+                    if range.is_empty() || range == "*" || range == "[0,)" || range == "(,)" || range == "[,)" {
+                        meta.breaks.push(id);
+                    }
                 } else if mandatory {
-                    meta.depends.push(id);
+                    meta.depends.push(id.clone());
+                    meta.forge_depends.push(id);
                 }
             }
         }
@@ -297,7 +341,7 @@ pub fn check_modpack_health(game_dir: &Path, loader_hint: Option<&str>) -> Healt
     let mut missing_reported: BTreeSet<(String, String)> = BTreeSet::new();
     for j in &jars {
         let owner = j.mod_ids.first().cloned().unwrap_or_else(|| j.file.clone());
-        for dep in &j.depends {
+        for dep in j.depends_for(&loader) {
             if BUILTIN_IDS.contains(&dep.as_str()) || dep.starts_with("fabric-") && all_present.contains("fabric-api") {
                 continue;
             }
@@ -335,7 +379,44 @@ pub fn check_modpack_health(game_dir: &Path, loader_hint: Option<&str>) -> Healt
         }
     }
 
-    // 5. Shaders installed without Iris / Oculus
+    // 5. NeoForge 21.1.262+ + Forgified Fabric API < 0.116.15 custom_payload crash check
+    let prism_mmc = game_dir.parent().map(|p| p.join("mmc-pack.json")).filter(|p| p.is_file());
+    let detected_nf_ver = prism_mmc.and_then(|p| {
+        let raw = std::fs::read_to_string(p).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        v["components"]
+            .as_array()?
+            .iter()
+            .find(|c| c["uid"].as_str() == Some("net.neoforged"))
+            .and_then(|c| c["version"].as_str())
+            .map(|s| s.to_string())
+    });
+    if let Some((_nf_ver, why)) = minecraft::detect_neoforge_ffapi_issue(
+        game_dir,
+        Some(if loader.is_empty() { "neoforge" } else { loader.as_str() }),
+        detected_nf_ver.as_deref(),
+    ) {
+        issues.push(format!("{why} Clique em ▶ Jogar no Packpilot para ajustar automaticamente para NeoForge 21.1.234."));
+    }
+
+    // 5b. A mod asks for a newer NeoForge than the profile has (game stops at load)
+    if let Some(have) = detected_nf_ver.as_deref() {
+        let mut worst: Option<(&str, &str)> = None;
+        for j in &jars {
+            if let Some(min) = j.neoforge_min.as_deref() {
+                if ver_key(min) > ver_key(have) && worst.map_or(true, |(_, m)| ver_key(min) > ver_key(m)) {
+                    worst = Some((j.file.as_str(), min));
+                }
+            }
+        }
+        if let Some((file, min)) = worst {
+            issues.push(format!(
+                "\"{file}\" exige NeoForge {min} ou mais novo, mas este perfil usa {have}, e o jogo não abre. Atualize o NeoForge para {min} (ou outra versão até 21.1.261) mantendo o mesmo Minecraft."
+            ));
+        }
+    }
+
+    // 6. Shaders installed without Iris / Oculus
     let (_, shader_files) = minecraft::list_files(&game_dir.join("shaderpacks").to_string_lossy(), ".zip");
     if !shader_files.is_empty() && !all_present.contains("iris") && !all_present.contains("oculus") {
         warnings.push(format!(
@@ -402,6 +483,7 @@ pub fn check_modpack_health(game_dir: &Path, loader_hint: Option<&str>) -> Healt
         warnings,
         fps_suggestions,
         summary,
+        missing: missing_reported.into_iter().collect(),
     }
 }
 

@@ -2,7 +2,7 @@
 //! play together without a server (the e4mc mod), and the connection (router first, firewall,
 //! outside test, Playit when the provider uses CGNAT).
 
-use super::{card, hex, loader_label, App, Palette, View};
+use super::{card, hex, hrow, loader_label, App, Palette, View};
 use crate::hosting::{self, ServerCfg, State};
 use crate::{minecraft, net};
 use egui::{Align, Color32, Layout, RichText, Stroke, Vec2};
@@ -329,8 +329,8 @@ impl App {
         let p = self.pal();
         self.srv_refresh(false);
         self.srv_poll(ui.ctx());
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let width = ui.available_width().min(820.0);
+        egui::ScrollArea::vertical().id_salt("server_scroll").auto_shrink([false, false]).show(ui, |ui| {
+            let width = ui.available_width().min(1240.0);
             let pad = ((ui.available_width() - width) / 2.0).max(0.0);
             ui.horizontal(|ui| {
                 ui.add_space(pad);
@@ -477,7 +477,7 @@ impl App {
             ui.add_space(6.0);
             step_title(ui, "1.", "De onde vêm os mods?");
             let src_labels = ["Um modpack que eu jogo", "Modpack do Modrinth (pelo nome)", "Arquivo .mrpack", "Servidor novo (sem modpack ou só Fabric/Forge)"];
-            egui::ComboBox::from_id_salt("srv_src").width(width - 60.0).selected_text(src_labels[f.source]).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("srv_src").width(ui.available_width()).selected_text(src_labels[f.source]).show_ui(ui, |ui| {
                 for (i, l) in src_labels.iter().enumerate() {
                     ui.selectable_value(&mut f.source, i, *l);
                 }
@@ -489,13 +489,13 @@ impl App {
                         ui.label(RichText::new("Não achei modpacks no seu Minecraft. Use outra opção.").color(p.muted));
                     } else {
                         let cur = sources.get(f.profile).map(|s| s.0.clone()).unwrap_or_default();
-                        egui::ComboBox::from_id_salt("srv_prof").width(width - 60.0).selected_text(cur).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt("srv_prof").width(ui.available_width()).selected_text(cur).show_ui(ui, |ui| {
                             for (i, (l, _)) in sources.iter().enumerate() {
                                 ui.selectable_value(&mut f.profile, i, l);
                             }
                         });
                         let wl = if f.world.is_empty() { "Mundo novo".to_string() } else { f.world.clone() };
-                        ui.horizontal(|ui| {
+                        hrow(ui, |ui| {
                             ui.label("Mundo do servidor:");
                             egui::ComboBox::from_id_salt("srv_world2").width(280.0).selected_text(wl).show_ui(ui, |ui| {
                                 ui.selectable_value(&mut f.world, String::new(), "Mundo novo");
@@ -523,7 +523,7 @@ impl App {
                     });
                 }
                 _ => {
-                    ui.horizontal(|ui| {
+                    hrow(ui, |ui| {
                         ui.label("Minecraft");
                         let cur = if f.mc.is_empty() { versions.first().cloned().unwrap_or_else(|| "1.21.1".into()) } else { f.mc.clone() };
                         if f.mc.is_empty() {
@@ -815,7 +815,7 @@ impl App {
             });
             egui::Frame::new().fill(p.bg).stroke(Stroke::new(1.0_f32, p.border_soft)).corner_radius(8).inner_margin(8).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                egui::ScrollArea::vertical().id_salt("srv_console").max_height(260.0).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("srv_console").max_height(340.0).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
                     let lines = h.tail(400);
                     if lines.is_empty() {
                         ui.label(RichText::new("O console aparece aqui quando o servidor ligar.").monospace().size(12.0).color(p.muted));
@@ -993,7 +993,7 @@ impl App {
 
     // ------------------------------------------------------------------ play without a server
 
-    fn srv_lan_tab(&mut self, ui: &mut egui::Ui, p: &Palette, width: f32) {
+    fn srv_lan_tab(&mut self, ui: &mut egui::Ui, p: &Palette, _width: f32) {
         if self.detection.is_none() {
             self.detection = Some(minecraft::detect_profiles(&minecraft::resolve_env(&self.prefs())));
             self.installed = None;
@@ -1019,7 +1019,7 @@ impl App {
             if profiles.is_empty() {
                 ui.label(RichText::new("Não achei perfis com Fabric, Forge ou NeoForge. Crie um no chat (ex.: \"instala o Fabric 1.21.1\").").color(p.muted));
             } else {
-                egui::ComboBox::from_id_salt("lan_prof").width(width - 60.0).selected_text(profiles[self.srv.lan_profile].0.clone()).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("lan_prof").width(ui.available_width()).selected_text(profiles[self.srv.lan_profile].0.clone()).show_ui(ui, |ui| {
                     for (i, pr) in profiles.iter().enumerate() {
                         ui.selectable_value(&mut self.srv.lan_profile, i, &pr.0);
                     }

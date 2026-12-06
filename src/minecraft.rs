@@ -277,30 +277,75 @@ pub fn default_curseforge_instances_dir() -> PathBuf {
     home.join("curseforge").join("minecraft").join("Instances")
 }
 
+/// Locations where the CurseForge App (Overwolf or standalone) stores its authoritative
+/// `MinecraftGameInstance.json` instance registry — including custom install paths on other drives.
+pub fn curseforge_registry_paths() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            out.push(PathBuf::from(&local).join(r"Overwolf\Curse\GameInstances\MinecraftGameInstance.json"));
+            out.push(PathBuf::from(&local).join(r"CurseForge\GameInstances\MinecraftGameInstance.json"));
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            out.push(PathBuf::from(&appdata).join(r"CurseForge\GameInstances\MinecraftGameInstance.json"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = dirs::home_dir() {
+            out.push(home.join("Library/Application Support/CurseForge/GameInstances/MinecraftGameInstance.json"));
+        }
+    }
+    out
+}
+
 pub fn detect_profiles(env: &Env) -> Detection {
     let mut det = match env {
         Env::Official { mc_dir } => detect_official(mc_dir),
         Env::Prism { instances_dir, .. } => detect_prism(instances_dir),
     };
-    // Also discover Modrinth App, CurseForge App, and (if Official is primary) Prism instances automatically.
+    // Also discover all other launchers automatically (Prism, Official, Modrinth App, CurseForge App).
     let mut extra = Vec::new();
-    if matches!(env, Env::Official { .. }) {
-        let prism_root = default_prism_dir();
-        let prism_inst = prism_instances_dir(&prism_root);
-        if prism_inst.is_dir() {
-            for mut pr in detect_prism(&prism_inst).profiles {
-                if let Some(d) = pr.display_name.as_mut() {
-                    if !d.contains("Prism") {
-                        d.push_str(" · Prism");
+    match env {
+        Env::Official { .. } => {
+            let prism_root = default_prism_dir();
+            let prism_inst = prism_instances_dir(&prism_root);
+            if prism_inst.is_dir() {
+                for mut pr in detect_prism(&prism_inst).profiles {
+                    if let Some(d) = pr.display_name.as_mut() {
+                        if !d.contains("Prism") {
+                            d.push_str(" · Prism");
+                        }
                     }
+                    extra.push(pr);
                 }
-                extra.push(pr);
+            }
+        }
+        Env::Prism { .. } => {
+            let official_root = default_official_dir();
+            if official_root.is_dir() {
+                for mut pr in detect_official(&official_root).profiles {
+                    if let Some(d) = pr.display_name.as_mut() {
+                        if !d.contains("Oficial") {
+                            d.push_str(" · Oficial");
+                        }
+                    }
+                    extra.push(pr);
+                }
             }
         }
     }
     let mr_dir = default_modrinth_profiles_dir();
     if mr_dir.is_dir() {
         extra.extend(detect_modrinth_app(&mr_dir));
+    }
+    // CurseForge registry first (captures custom install folders on any drive with exact metadata),
+    // then default CurseForge Instances folder as fallback.
+    for reg in curseforge_registry_paths() {
+        if reg.is_file() {
+            extra.extend(detect_curseforge_from_registry(&reg));
+        }
     }
     let cf_dir = default_curseforge_instances_dir();
     if cf_dir.is_dir() {
@@ -312,6 +357,20 @@ pub fn detect_profiles(env: &Env) -> Detection {
             det.profiles.push(pr);
         }
     }
+    // Put real isolated modpacks (especially ones that actually have mods) first,
+    // and empty shared `.minecraft` loader entries last.
+    det.profiles.sort_by_key(|pr| {
+        let has_mods = std::fs::read_dir(&pr.mods_dir)
+            .ok()
+            .and_then(|mut rd| rd.find(|e| e.as_ref().map(|x| x.path().is_file()).unwrap_or(false)))
+            .is_some();
+        match (pr.isolated, has_mods) {
+            (true, true) => 0u8,
+            (true, false) => 1u8,
+            (false, true) => 2u8,
+            (false, false) => 3u8,
+        }
+    });
     det
 }
 
@@ -412,6 +471,90 @@ pub fn detect_modrinth_app(profiles_dir: &Path) -> Vec<Profile> {
     out
 }
 
+fn parse_curseforge_loader(meta: &Value, mc_version: Option<&str>) -> (String, Option<String>) {
+    let ml_name = meta["baseModLoader"]["name"].as_str().unwrap_or("").trim();
+    let ml_low = ml_name.to_ascii_lowercase();
+    let loader = if ml_low.contains("neoforge") {
+        "neoforge"
+    } else if ml_low.contains("forge") {
+        "forge"
+    } else if ml_low.contains("fabric") {
+        "fabric"
+    } else if ml_low.contains("quilt") {
+        "quilt"
+    } else if ml_low.is_empty() {
+        "vanilla"
+    } else {
+        "forge"
+    };
+    let explicit_ver = meta["baseModLoader"]["forgeVersion"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let loader_version = explicit_ver.or_else(|| {
+        // Parse e.g. "neoforge-21.1.72", "forge-47.4.0", "fabric-0.19.3-1.20.1"
+        for prefix in ["neoforge-", "forge-", "fabric-", "quilt-"] {
+            if let Some(rest) = ml_low.strip_prefix(prefix) {
+                let mut v = rest.to_string();
+                if let Some(mc) = mc_version {
+                    let suffix = format!("-{}", mc.to_ascii_lowercase());
+                    if let Some(stripped) = v.strip_suffix(&suffix) {
+                        v = stripped.to_string();
+                    }
+                }
+                if !v.is_empty() {
+                    return Some(v);
+                }
+            }
+        }
+        None
+    });
+    (loader.into(), loader_version)
+}
+
+/// Detect CurseForge instances registered in Overwolf / Standalone CurseForge's
+/// `MinecraftGameInstance.json` (works even when the user chose a custom CurseForge folder/drive).
+pub fn detect_curseforge_from_registry(registry_path: &Path) -> Vec<Profile> {
+    let mut out = Vec::new();
+    let Ok(text) = std::fs::read_to_string(registry_path) else { return out };
+    let Ok(val) = serde_json::from_str::<Value>(&text) else { return out };
+    let Some(arr) = val.as_array() else { return out };
+    for entry in arr {
+        let Some(raw_path) = entry["installPath"].as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        let clean_path = raw_path.trim_end_matches(['\\', '/']);
+        let dir = PathBuf::from(clean_path);
+        if !dir.is_dir() {
+            continue;
+        }
+        let folder = dir.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "curseforge".into());
+        let name = entry["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| folder.clone());
+        let mc_version = entry["gameVersion"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_string());
+        let (loader, loader_version) = parse_curseforge_loader(entry, mc_version.as_deref());
+        out.push(Profile {
+            loader,
+            profile_name: format!("curseforge-{folder}"),
+            mc_version,
+            loader_version,
+            display_name: Some(format!("{name} · CurseForge")),
+            launcher_entry_key: Some(format!("curseforge:{folder}")),
+            game_dir: Some(s(&dir)),
+            mods_dir: s(&dir.join("mods")),
+            shaderpacks_dir: s(&dir.join("shaderpacks")),
+            resourcepacks_dir: s(&dir.join("resourcepacks")),
+            isolated: true,
+            managed_by_modbot: false,
+            note: None,
+        });
+    }
+    out
+}
+
 /// Detect instances installed by the CurseForge App (`Instances/<name>/minecraftinstance.json`).
 pub fn detect_curseforge(instances_dir: &Path) -> Vec<Profile> {
     let mut out = Vec::new();
@@ -441,28 +584,12 @@ pub fn detect_curseforge(instances_dir: &Path) -> Vec<Profile> {
             .as_ref()
             .and_then(|v| v["gameVersion"].as_str())
             .map(|s| s.to_string());
-        let ml_name = meta
+        let (loader, loader_version) = meta
             .as_ref()
-            .and_then(|v| v["baseModLoader"]["name"].as_str())
-            .unwrap_or("")
-            .to_lowercase();
-        let loader = if ml_name.contains("neoforge") {
-            "neoforge"
-        } else if ml_name.contains("forge") {
-            "forge"
-        } else if ml_name.contains("fabric") {
-            "fabric"
-        } else if ml_name.contains("quilt") {
-            "quilt"
-        } else {
-            "forge"
-        };
-        let loader_version = meta
-            .as_ref()
-            .and_then(|v| v["baseModLoader"]["forgeVersion"].as_str())
-            .map(|s| s.to_string());
+            .map(|m| parse_curseforge_loader(m, mc_version.as_deref()))
+            .unwrap_or_else(|| ("forge".into(), None));
         out.push(Profile {
-            loader: loader.into(),
+            loader,
             profile_name: format!("curseforge-{folder}"),
             mc_version,
             loader_version,
@@ -534,12 +661,67 @@ fn detect_official(mc: &Path) -> Detection {
             });
         }
     }
+    // Fallback: also surface any isolated modpack folder inside `.minecraft/modbot-profiles/`
+    // whose launcher entry was removed or whose version folder isn't linked yet.
+    if managed_root.is_dir() {
+        let mut mdirs: Vec<PathBuf> = std::fs::read_dir(&managed_root)
+            .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
+            .unwrap_or_default();
+        mdirs.sort();
+        for dir in mdirs {
+            let key = norm_path_str(&dir.join("mods"));
+            if profiles.iter().any(|p| norm_path_str(Path::new(&p.mods_dir)) == key) {
+                continue;
+            }
+            if !dir.join("mods").is_dir() {
+                continue;
+            }
+            let folder = dir.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+            let mc_guess = folder.split('-').next().filter(|p| p.starts_with("1.") || p.starts_with("2")).map(|s| s.to_string());
+            let loader_guess = sniff_loader_from_mods(&dir.join("mods")).unwrap_or_else(|| "fabric".into());
+            profiles.push(Profile {
+                loader: loader_guess,
+                profile_name: folder.clone(),
+                mc_version: mc_guess,
+                loader_version: None,
+                display_name: Some(folder),
+                launcher_entry_key: None,
+                game_dir: Some(s(&dir)),
+                mods_dir: s(&dir.join("mods")),
+                shaderpacks_dir: s(&dir.join("shaderpacks")),
+                resourcepacks_dir: s(&dir.join("resourcepacks")),
+                isolated: true,
+                managed_by_modbot: true,
+                note: None,
+            });
+        }
+    }
     Detection {
         profiles,
         shared_mods_dir: s(&shared_mods),
         shared_shaderpacks_dir: s(&shared_shaders),
         shared_resourcepacks_dir: s(&shared_rp),
     }
+}
+
+fn sniff_loader_from_mods(mods_dir: &Path) -> Option<String> {
+    let (_, jars) = list_files(&mods_dir.to_string_lossy(), ".jar");
+    for f in jars.iter().take(20) {
+        if let Ok(file) = std::fs::File::open(mods_dir.join(&f.name)) {
+            if let Ok(mut za) = zip::ZipArchive::new(file) {
+                if za.by_name("META-INF/neoforge.mods.toml").is_ok() {
+                    return Some("neoforge".into());
+                }
+                if za.by_name("fabric.mod.json").is_ok() {
+                    return Some("fabric".into());
+                }
+                if za.by_name("META-INF/mods.toml").is_ok() {
+                    return Some("forge".into());
+                }
+            }
+        }
+    }
+    None
 }
 
 fn prism_game_dir(inst: &Path) -> PathBuf {
@@ -882,17 +1064,21 @@ pub fn loader_installer_url(loader: &str, mc_version: &str, loader_ver: &str) ->
 
 /// Automatically install Forge or NeoForge into an isolated profile (Official launcher via Java
 /// installer `--installClient`, or Prism Launcher via `mmc-pack.json`).
+/// When `loader_version` is given (e.g. pinned by a `.mrpack` like `"21.1.234"`), that exact
+/// version is installed instead of silently picking a newer incompatible build.
 pub fn install_forge_or_neoforge(
     env: &Env,
     loader: &str,
     mc_version: &str,
     pack_name: Option<&str>,
+    loader_version: Option<&str>,
     progress: &dyn Fn(String),
 ) -> Value {
     let mc_version = mc_version.trim();
     if mc_version.is_empty() {
         return json!({"success": false, "error": "mc_version is required."});
     }
+    let requested_lv = loader_version.map(str::trim).filter(|s| !s.is_empty());
     let pretty = if loader == "neoforge" { "NeoForge" } else { "Forge" };
     let label = pack_name
         .map(str::trim)
@@ -902,24 +1088,33 @@ pub fn install_forge_or_neoforge(
     match env {
         Env::Prism { instances_dir, .. } => {
             progress(format!("Criando instância {pretty} {mc_version} no Prism…"));
-            prism_loader_instance(instances_dir, mc_version, loader, &label)
+            prism_loader_instance(instances_dir, mc_version, loader, &label, requested_lv)
         }
         Env::Official { mc_dir } => {
             if !mc_dir.join("launcher_profiles.json").exists() {
                 return json!({"success": false, "error": "launcher_profiles.json not found. Open the Minecraft Launcher and launch vanilla once first."});
             }
-            // Reuse if already installed in versions/
+            // Reuse if already installed in versions/ (must match exact requested loader_version when pinned!)
             let det = detect_official(mc_dir);
-            if let Some(existing) = det.profiles.iter().find(|p| p.loader == loader && p.mc_version.as_deref() == Some(mc_version)) {
+            if let Some(existing) = det.profiles.iter().find(|p| {
+                p.loader == loader
+                    && p.mc_version.as_deref() == Some(mc_version)
+                    && requested_lv.map(|req| p.loader_version.as_deref() == Some(req)).unwrap_or(true)
+            }) {
                 return official_entry(mc_dir, &existing.profile_name, mc_version, &label, existing.loader_version.clone());
             }
             let Some(java) = find_java() else {
                 return json!({"success": false, "error": format!("Could not find Java to run the {pretty} installer. Launch Minecraft once (it downloads Java automatically) or install Java 21, then try again.")});
             };
-            progress(format!("Procurando a versão recomendada do {pretty} para {mc_version}…"));
-            let loader_ver = match loader_release(loader, mc_version) {
-                Ok(v) => v,
-                Err(e) => return json!({"success": false, "error": e}),
+            let loader_ver = match requested_lv {
+                Some(v) => v.to_string(),
+                None => {
+                    progress(format!("Procurando a versão recomendada do {pretty} para {mc_version}…"));
+                    match loader_release(loader, mc_version) {
+                        Ok(v) => v,
+                        Err(e) => return json!({"success": false, "error": e}),
+                    }
+                }
             };
             let url = match loader_installer_url(loader, mc_version, &loader_ver) {
                 Ok(u) => u,
@@ -951,12 +1146,13 @@ pub fn install_forge_or_neoforge(
                 let snippet: String = if !stderr.trim().is_empty() { stderr.chars().take(400).collect() } else { stdout.chars().take(400).collect() };
                 return json!({"success": false, "error": format!("The {pretty} installer exited with an error: {snippet}")});
             }
-            // Find the newly installed version directory
+            // Find the newly installed version directory (preferring exact loader_ver match)
             let det2 = detect_official(mc_dir);
             let installed_ver = det2
                 .profiles
                 .iter()
-                .find(|p| p.loader == loader && p.mc_version.as_deref() == Some(mc_version))
+                .find(|p| p.loader == loader && p.mc_version.as_deref() == Some(mc_version) && p.loader_version.as_deref() == Some(loader_ver.as_str()))
+                .or_else(|| det2.profiles.iter().find(|p| p.loader == loader && p.mc_version.as_deref() == Some(mc_version)))
                 .map(|p| (p.profile_name.clone(), p.loader_version.clone()))
                 .unwrap_or_else(|| {
                     let vid = if loader == "neoforge" {
@@ -977,7 +1173,7 @@ pub fn install_forge_or_neoforge(
 pub fn create_pack_profile(env: &Env, mc_version: &str, loader: &str, pack_name: &str) -> Value {
     match loader {
         "fabric" => install_fabric(env, mc_version, Some(pack_name), None),
-        "forge" | "neoforge" => install_forge_or_neoforge(env, loader, mc_version, Some(pack_name), &|_| {}),
+        "forge" | "neoforge" => install_forge_or_neoforge(env, loader, mc_version, Some(pack_name), None, &|_| {}),
         other => json!({"success": false, "error": format!("A pack can't be ported to the '{other}' loader here; use fabric, forge or neoforge.")}),
     }
 }
@@ -1043,6 +1239,18 @@ pub fn loader_release(loader: &str, mc_version: &str) -> Result<String, String> 
     let v = http::get_json("https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge").map_err(|e| format!("NeoForge's server answered: {e}"))?;
     let all: Vec<String> = v["versions"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
     let matching: Vec<&String> = all.iter().filter(|x| x.starts_with(&prefix)).collect();
+    // On Minecraft 1.21.1, NeoForge 21.1.262+ breaks Forgified Fabric API < 0.116.15 (bundled in
+    // txnilib/Create packs) with `Failed encoding custom payload fabric:accepted_attachments_v1`.
+    // Unless a modpack explicitly pins a newer version, prefer the newest stable release <= 21.1.261.
+    if mc_version == "1.21.1" {
+        if let Some(safe) = matching
+            .iter()
+            .rev()
+            .find(|x| !x.contains("beta") && !x.contains("alpha") && !is_neoforge_ffapi_broken(x))
+        {
+            return Ok((*safe).clone());
+        }
+    }
     matching
         .iter()
         .rev()
@@ -1052,14 +1260,30 @@ pub fn loader_release(loader: &str, mc_version: &str) -> Result<String, String> 
         .ok_or_else(|| format!("NeoForge has no release for Minecraft {mc_version}."))
 }
 
-fn prism_loader_instance(instances: &Path, mc_version: &str, loader: &str, pack_name: &str) -> Value {
-    let existing = detect_prism(instances).profiles.into_iter().find(|p| p.loader == loader && p.mc_version.as_deref() == Some(mc_version)).and_then(|p| p.loader_version);
-    let loader_version = match existing {
-        Some(v) => v,
-        None => match loader_release(loader, mc_version) {
-            Ok(v) => v,
-            Err(e) => return json!({"success": false, "error": e}),
-        },
+fn prism_loader_instance(
+    instances: &Path,
+    mc_version: &str,
+    loader: &str,
+    pack_name: &str,
+    requested_lv: Option<&str>,
+) -> Value {
+    let loader_version = match requested_lv.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) => v.to_string(),
+        None => {
+            let existing = detect_prism(instances)
+                .profiles
+                .into_iter()
+                .find(|p| p.loader == loader && p.mc_version.as_deref() == Some(mc_version))
+                .and_then(|p| p.loader_version)
+                .filter(|v| !(loader == "neoforge" && is_neoforge_ffapi_broken(v)));
+            match existing {
+                Some(v) => v,
+                None => match loader_release(loader, mc_version) {
+                    Ok(v) => v,
+                    Err(e) => return json!({"success": false, "error": e}),
+                },
+            }
+        }
     };
     let folder = format!("{}-{mc_version}", slug(pack_name));
     let inst = instances.join(&folder);
@@ -1070,8 +1294,8 @@ fn prism_loader_instance(instances: &Path, mc_version: &str, loader: &str, pack_
             return json!({"success": false, "error": format!("Could not create the instance folders: {e}")});
         }
     }
+    let uid = if loader == "forge" { "net.minecraftforge" } else { "net.neoforged" };
     if !already {
-        let uid = if loader == "forge" { "net.minecraftforge" } else { "net.neoforged" };
         let cfg = format!("[General]\nConfigVersion=1.2\nInstanceType=OneSix\nname={pack_name}\niconKey=default\n");
         let pack = json!({
             "components": [
@@ -1083,6 +1307,8 @@ fn prism_loader_instance(instances: &Path, mc_version: &str, loader: &str, pack_
         if let Err(e) = atomic_write(&inst.join("instance.cfg"), &cfg).and_then(|_| atomic_write(&inst.join("mmc-pack.json"), &serde_json::to_string_pretty(&pack).unwrap_or_default())) {
             return json!({"success": false, "error": format!("Could not write the Prism instance: {e}")});
         }
+    } else if requested_lv.is_some() {
+        let _ = set_prism_loader_version(&inst, uid, &loader_version);
     }
     json!({
         "success": true, "launcher": "prism", "profileName": folder, "loaderVersion": loader_version,
@@ -1090,6 +1316,240 @@ fn prism_loader_instance(instances: &Path, mc_version: &str, loader: &str, pack_
         "resourcepacksDir": s(&gd.join("resourcepacks")), "isolated": true, "alreadyExisted": already,
         "nextStep": "The instance appears in Prism Launcher (restart Prism if it was open); Prism downloads the loader on the first start.",
     })
+}
+
+/// Safe proven NeoForge 1.21.1 version prior to the `21.1.262+` networking change that breaks
+/// older Forgified Fabric API (`< 0.116.15`, e.g. bundled in `txnilib`) with
+/// `Failed encoding custom payload fabric:accepted_attachments_v1: UnsupportedOperationException`.
+pub const SAFE_NEOFORGE_1_21_1_FFAPI: &str = "21.1.234";
+
+pub fn parse_neoforge_triplet(ver: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = ver.trim().split('.');
+    let maj = parts.next()?.parse::<u32>().ok()?;
+    let min = parts.next()?.parse::<u32>().ok()?;
+    let patch_raw = parts.next()?;
+    let digits: String = patch_raw.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let patch = digits.parse::<u32>().ok()?;
+    Some((maj, min, patch))
+}
+
+/// Returns true when a NeoForge 1.21.1 version is `>= 21.1.262`, where Forgified Fabric API
+/// versions `< 0.116.15` crash on world join with `fabric:accepted_attachments_v1`.
+pub fn is_neoforge_ffapi_broken(ver: &str) -> bool {
+    matches!(parse_neoforge_triplet(ver), Some((21, 1, patch)) if patch >= 262)
+}
+
+fn parse_ffapi_triplet(name: &str) -> Option<(u32, u32, u32)> {
+    let low = name.to_ascii_lowercase();
+    let idx = low.find("forgified-fabric-api-")?;
+    let rest = &low[idx + "forgified-fabric-api-".len()..];
+    let core = rest.split(['+', '_', '-']).next()?;
+    let mut parts = core.split('.');
+    let a = parts.next()?.parse::<u32>().ok()?;
+    let b = parts.next()?.parse::<u32>().ok()?;
+    let c = parts.next()?.parse::<u32>().ok()?;
+    Some((a, b, c))
+}
+
+fn ffapi_is_older_than_0_116_15(name: &str) -> bool {
+    match parse_ffapi_triplet(name) {
+        Some((a, b, c)) => (a, b, c) < (0, 116, 15),
+        None => true,
+    }
+}
+
+/// Inspect a modpack folder to check if it hits the NeoForge `21.1.262+` + Forgified Fabric API
+/// `< 0.116.15` `custom_payload` (`fabric:accepted_attachments_v1`) crash.
+/// Returns `Some((current_neoforge_ver, reason))` if affected.
+pub fn detect_neoforge_ffapi_issue(
+    game_dir: &Path,
+    loader: Option<&str>,
+    loader_version: Option<&str>,
+) -> Option<(String, String)> {
+    if !loader.map(|l| l.eq_ignore_ascii_case("neoforge")).unwrap_or(false) {
+        return None;
+    }
+    let nf_ver = loader_version.map(str::trim).filter(|s| !s.is_empty())?;
+    if !is_neoforge_ffapi_broken(nf_ver) {
+        return None;
+    }
+
+    // 1. Fast check: did latest.log already record the exact FFAPI custom_payload crash?
+    if let Ok(log) = std::fs::read_to_string(game_dir.join("logs").join("latest.log")) {
+        if log.contains("fabric:accepted_attachments_v1") || log.contains("NeoNetworkRegistrar") {
+            return Some((
+                nf_ver.to_string(),
+                format!(
+                    "NeoForge {nf_ver} é incompatível com o Forgified Fabric API deste modpack (causa o erro clientbound/minecraft:custom_payload ao entrar no mundo)."
+                ),
+            ));
+        }
+    }
+
+    // 2. Scan mods/ (top-level jars and jar-in-jar META-INF/jarjar/metadata.json) for Forgified Fabric API < 0.116.15.
+    let mods_dir = game_dir.join("mods");
+    let Ok(rd) = std::fs::read_dir(&mods_dir) else { return None };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let fname = entry.file_name().to_string_lossy().to_string();
+        let low = fname.to_ascii_lowercase();
+        if !low.ends_with(".jar") {
+            continue;
+        }
+        if low.contains("forgified-fabric-api") && ffapi_is_older_than_0_116_15(&low) {
+            return Some((
+                nf_ver.to_string(),
+                format!("NeoForge {nf_ver} conflita com {fname} (Forgified Fabric API < 0.116.15)."),
+            ));
+        }
+        if let Ok(file) = std::fs::File::open(&p) {
+            if let Ok(mut za) = zip::ZipArchive::new(file) {
+                if let Ok(mut meta) = za.by_name("META-INF/jarjar/metadata.json") {
+                    let mut buf = String::new();
+                    use std::io::Read;
+                    if meta.read_to_string(&mut buf).is_ok() && buf.to_ascii_lowercase().contains("forgified-fabric-api") {
+                        let low_buf = buf.to_ascii_lowercase();
+                        if ffapi_is_older_than_0_116_15(&low_buf) {
+                            return Some((
+                                nf_ver.to_string(),
+                                format!("NeoForge {nf_ver} conflita com o Forgified Fabric API embutido em {fname}."),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Save pinned pack metadata (`.packpilot-pack.json`) when installing a modpack so repairs/syncs
+/// always know the author's exact tested loader version.
+pub fn write_pack_meta(game_dir: &Path, name: &str, mc_version: &str, loader: &str, loader_version: &str) {
+    let meta = json!({
+        "name": name,
+        "mcVersion": mc_version,
+        "loader": loader,
+        "loaderVersion": loader_version,
+    });
+    let _ = atomic_write(
+        &game_dir.join(".packpilot-pack.json"),
+        &(serde_json::to_string_pretty(&meta).unwrap_or_default() + "\n"),
+    );
+}
+
+fn read_pinned_loader_version(game_dir: &Path) -> Option<String> {
+    let txt = std::fs::read_to_string(game_dir.join(".packpilot-pack.json")).ok()?;
+    let v: Value = serde_json::from_str(&txt).ok()?;
+    v["loaderVersion"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_string())
+}
+
+fn set_prism_loader_version(inst_dir: &Path, uid: &str, new_ver: &str) -> Result<bool, String> {
+    let mmc_path = inst_dir.join("mmc-pack.json");
+    let raw = std::fs::read_to_string(&mmc_path).map_err(|e| format!("Não consegui ler mmc-pack.json: {e}"))?;
+    let mut pack: Value = serde_json::from_str(&raw).map_err(|e| format!("mmc-pack.json inválido: {e}"))?;
+    let mut changed = false;
+    if let Some(comps) = pack["components"].as_array_mut() {
+        for c in comps.iter_mut() {
+            if c["uid"].as_str() == Some(uid) {
+                if c["version"].as_str() != Some(new_ver) {
+                    c["version"] = json!(new_ver);
+                    if let Some(obj) = c.as_object_mut() {
+                        obj.remove("cachedVersion");
+                    }
+                    changed = true;
+                }
+            }
+        }
+    }
+    if changed {
+        atomic_write(&mmc_path, &(serde_json::to_string_pretty(&pack).unwrap_or_default() + "\n"))?;
+    }
+    Ok(changed)
+}
+
+/// Switch the NeoForge version of a Prism instance (edits its mmc-pack.json; Prism downloads the
+/// new loader on the next launch). Used when a mod asks for a newer NeoForge than the pack has.
+pub fn set_prism_neoforge_version(game_dir: &Path, version: &str) -> Result<Value, String> {
+    let version = version.trim();
+    if parse_neoforge_triplet(version).is_none() {
+        return Err("Versão do NeoForge inválida (exemplo: 21.1.238).".into());
+    }
+    let inst = find_prism_instance_dir(game_dir).ok_or("Só consigo trocar o NeoForge de instâncias do Prism Launcher; neste perfil troque pelo launcher.")?;
+    let old = std::fs::read_to_string(inst.join("mmc-pack.json"))
+        .ok()
+        .and_then(|r| serde_json::from_str::<Value>(&r).ok())
+        .and_then(|v| v["components"].as_array()?.iter().find(|c| c["uid"].as_str() == Some("net.neoforged")).and_then(|c| c["version"].as_str().map(String::from)));
+    let changed = set_prism_loader_version(&inst, "net.neoforged", version)?;
+    Ok(json!({
+        "success": true,
+        "changed": changed,
+        "previousVersion": old,
+        "newVersion": version,
+        "note": "Feche o Prism e o Minecraft antes (senão o Prism sobrescreve). Ao abrir a instância pela primeira vez, o Prism baixa o NeoForge novo (precisa de internet)."
+    }))
+}
+
+/// Automatically repair an existing modpack stuck on NeoForge `21.1.262+` with an incompatible
+/// Forgified Fabric API (`< 0.116.15`) by switching its loader to its pinned version (or `21.1.234`).
+pub fn repair_neoforge_ffapi_compat(
+    env: &Env,
+    game_dir: &Path,
+    loader: Option<&str>,
+    loader_version: Option<&str>,
+    progress: &dyn Fn(String),
+) -> Result<Option<(String, String)>, String> {
+    let Some((old_ver, _why)) = detect_neoforge_ffapi_issue(game_dir, loader, loader_version) else {
+        return Ok(None);
+    };
+    let target_ver = read_pinned_loader_version(game_dir)
+        .filter(|v| !is_neoforge_ffapi_broken(v))
+        .unwrap_or_else(|| SAFE_NEOFORGE_1_21_1_FFAPI.to_string());
+
+    // Prism instance: update mmc-pack.json in place (instant!).
+    if let Some(inst_dir) = find_prism_instance_dir(game_dir) {
+        progress(format!("Corrigindo NeoForge {old_ver} → {target_ver} para evitar erro de custom_payload…"));
+        if set_prism_loader_version(&inst_dir, "net.neoforged", &target_ver)? {
+            return Ok(Some((old_ver, target_ver)));
+        }
+        return Ok(None);
+    }
+
+    // Official launcher: install target NeoForge version if needed and repoint this profile's lastVersionId.
+    if let Some(mc_dir) = find_official_mc_dir(env, game_dir) {
+        progress(format!("Corrigindo NeoForge {old_ver} → {target_ver} no Launcher oficial…"));
+        let env_off = Env::Official { mc_dir: mc_dir.clone() };
+        let res = install_forge_or_neoforge(&env_off, "neoforge", "1.21.1", None, Some(&target_ver), progress);
+        if res["success"].as_bool() != Some(true) {
+            return Err(res["error"].as_str().unwrap_or("Falha ao instalar NeoForge compatível.").to_string());
+        }
+        let new_vid = res["profileName"].as_str().unwrap_or(&format!("neoforge-{target_ver}")).to_string();
+        let lp_path = mc_dir.join("launcher_profiles.json");
+        if let Ok(raw) = std::fs::read_to_string(&lp_path) {
+            if let Ok(mut lp) = serde_json::from_str::<Value>(&raw) {
+                let target_norm = norm_path_str(game_dir);
+                if let Some(profiles) = lp["profiles"].as_object_mut() {
+                    let mut updated = false;
+                    for (_k, e) in profiles.iter_mut() {
+                        let gd = e["gameDir"].as_str().unwrap_or("").trim();
+                        if !gd.is_empty() && norm_path_str(Path::new(gd)) == target_norm {
+                            e["lastVersionId"] = json!(new_vid);
+                            updated = true;
+                        }
+                    }
+                    if updated {
+                        let _ = std::fs::copy(&lp_path, mc_dir.join("launcher_profiles.json.bak"));
+                        let _ = atomic_write(&lp_path, &(serde_json::to_string_pretty(&lp).unwrap_or_default() + "\n"));
+                        return Ok(Some((old_ver, target_ver)));
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 #[derive(Clone, Debug)]
@@ -1202,15 +1662,35 @@ pub fn read_crash_report(game_dir: &str) -> Value {
         let text = std::fs::read_to_string(&p).unwrap_or_default();
         json!({"file": p.file_name().map(|f| f.to_string_lossy().to_string()), "ageMinutes": age, "content": head(&text, 9000)})
     });
-    let log = std::fs::read_to_string(gd.join("logs").join("latest.log")).ok().map(|t| {
-        let lines: Vec<&str> = t.lines().collect();
-        let start = lines.len().saturating_sub(80);
-        lines[start..].join("\n")
-    });
+    let (log, error_excerpt) = match std::fs::read_to_string(gd.join("logs").join("latest.log")) {
+        Ok(t) => {
+            let lines: Vec<&str> = t.lines().collect();
+            let start = lines.len().saturating_sub(120);
+            let tail = lines[start..].join("\n");
+            // Also scan backwards for the last disconnect/exception/stack-trace block so closing
+            // Minecraft afterwards (saving worlds / shutdown logs) never hides the real root cause.
+            let err_idx = lines.iter().rposition(|l| {
+                l.contains("Caused by:")
+                    || l.contains("EncoderException")
+                    || l.contains("DecoderException")
+                    || l.contains("Failed encoding custom payload")
+                    || l.contains("Failed to encode packet")
+                    || l.contains("FATAL]")
+            });
+            let excerpt = err_idx.map(|idx| {
+                let s = idx.saturating_sub(14);
+                let e = (idx + 28).min(lines.len());
+                lines[s..e].join("\n")
+            });
+            (Some(tail), excerpt)
+        }
+        Err(_) => (None, None),
+    };
     json!({
         "gameDir": game_dir,
         "crashReport": crash,
         "latestLogTail": log,
+        "lastErrorExcerpt": error_excerpt,
         "found": crash.is_some() || log.is_some(),
     })
 }
@@ -1277,6 +1757,1853 @@ pub fn open_folder(path: &str) {
     let _ = std::process::Command::new("xdg-open").arg(path).spawn();
 }
 
+// ---------- Minecraft client RAM recommendation & launcher persistence ----------
+
+const DEFAULT_OFFICIAL_JVM_TAIL: &str = "-XX:+UnlockExperimentalVMOptions -XX:+UseG1GC -XX:G1NewSizePercent=20 -XX:G1ReservePercent=20 -XX:MaxGCPauseMillis=50 -XX:G1HeapRegionSize=32M";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShaderRamTier {
+    Auto,
+    None,
+    Standard,
+    Heavy,
+}
+
+impl ShaderRamTier {
+    pub fn from_str_opt(s: Option<&str>) -> Self {
+        match s.unwrap_or("auto").trim().to_ascii_lowercase().as_str() {
+            "none" | "off" | "false" | "sem" => Self::None,
+            "standard" | "normal" | "medium" | "light" | "leve" | "true" => Self::Standard,
+            "heavy" | "ultra" | "raytraced" | "rt" | "pbr" | "pesado" => Self::Heavy,
+            _ => Self::Auto,
+        }
+    }
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::None => "none",
+            Self::Standard => "standard",
+            Self::Heavy => "heavy",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RamPlan {
+    pub launcher: String,
+    pub current_ram_mb: Option<u64>,
+    pub system_ram_gb: u64,
+    pub safe_max_gb: u64,
+    pub mod_count: usize,
+    pub shader_count: usize,
+    pub detected_shader_tier: ShaderRamTier,
+    pub effective_shader_tier: ShaderRamTier,
+    pub base_modpack_gb: u64,
+    pub shader_bonus_gb: u64,
+    pub resourcepack_bonus_gb: u64,
+    pub ideal_gb: u64,
+    pub recommended_gb: u64,
+    pub capped_by_pc: bool,
+    pub reasons: Vec<String>,
+}
+
+impl RamPlan {
+    pub fn current_ram_gb(&self) -> Option<u64> {
+        self.current_ram_mb.map(|mb| ((mb as f64) / 1024.0).round().max(1.0) as u64)
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "launcher": self.launcher,
+            "currentRamMb": self.current_ram_mb,
+            "currentRamGb": self.current_ram_gb(),
+            "systemRamGb": self.system_ram_gb,
+            "safeMaxGb": self.safe_max_gb,
+            "modCount": self.mod_count,
+            "shaderCount": self.shader_count,
+            "detectedShaderTier": self.detected_shader_tier.as_str(),
+            "effectiveShaderTier": self.effective_shader_tier.as_str(),
+            "baseModpackGb": self.base_modpack_gb,
+            "shaderBonusGb": self.shader_bonus_gb,
+            "resourcepackBonusGb": self.resourcepack_bonus_gb,
+            "idealGb": self.ideal_gb,
+            "recommendedGb": self.recommended_gb,
+            "recommendedMb": self.recommended_gb * 1024,
+            "cappedByPc": self.capped_by_pc,
+            "reasons": self.reasons,
+        })
+    }
+}
+
+/// Parse `-Xmx6G` / `-Xmx6144M` / `-Xmx6144m` from a JVM args string into megabytes.
+pub fn parse_xmx_mb(args: &str) -> Option<u64> {
+    for tok in args.split_whitespace() {
+        let rest = tok.strip_prefix("-Xmx").or_else(|| tok.strip_prefix("-xmx"))?;
+        let low = rest.to_ascii_lowercase();
+        if let Some(g) = low.strip_suffix('g') {
+            if let Ok(n) = g.parse::<u64>() {
+                return Some(n * 1024);
+            }
+        } else if let Some(m) = low.strip_suffix('m') {
+            if let Ok(n) = m.parse::<u64>() {
+                return Some(n);
+            }
+        } else if let Ok(bytes) = low.parse::<u64>() {
+            return Some((bytes / (1024 * 1024)).max(512));
+        }
+    }
+    None
+}
+
+/// Update `-Xmx` in a JVM args string (preserving existing `-XX:...` flags and clamping `-Xms` if larger).
+pub fn update_jvm_xmx(existing: Option<&str>, ram_gb: u64) -> String {
+    let gb = ram_gb.clamp(2, 64);
+    let max_mb = gb * 1024;
+    let raw = existing.unwrap_or("").trim();
+    if raw.is_empty() {
+        return format!("-Xmx{gb}G {DEFAULT_OFFICIAL_JVM_TAIL}");
+    }
+    let mut out = Vec::new();
+    let mut replaced = false;
+    for tok in raw.split_whitespace() {
+        let low = tok.to_ascii_lowercase();
+        if low.starts_with("-xmx") {
+            if !replaced {
+                out.push(format!("-Xmx{gb}G"));
+                replaced = true;
+            }
+            continue;
+        }
+        if low.starts_with("-xms") {
+            if let Some(xms_mb) = parse_xmx_mb(&tok.replacen("-Xms", "-Xmx", 1).replacen("-xms", "-Xmx", 1)) {
+                if xms_mb > max_mb {
+                    out.push(format!("-Xms{}G", (gb / 2).max(2).min(gb)));
+                    continue;
+                }
+            }
+        }
+        out.push(tok.to_string());
+    }
+    if !replaced {
+        out.insert(0, format!("-Xmx{gb}G"));
+    }
+    out.join(" ")
+}
+
+/// Classify a shader pack filename into Standard (+2 GB) or Heavy (+4 GB).
+pub fn classify_shader_name(name: &str) -> ShaderRamTier {
+    let low = name.to_ascii_lowercase();
+    let heavy_markers = [
+        "ptgi", "seus", "iteration", "kappa", "continuum", "rethinking",
+        "bliss", "photon", "nostalgia", "apollo", "mollusc", "solas",
+        "patrix", "raytrac", "pbr", "extreme", "ultra",
+    ];
+    if heavy_markers.iter().any(|m| low.contains(m)) {
+        ShaderRamTier::Heavy
+    } else {
+        ShaderRamTier::Standard
+    }
+}
+
+/// Try to extract an explicit recommended RAM figure (in GB) from a modpack description, e.g.
+/// "6GB of RAM", "allocate 6-8 GB", "recomenda 8 GB".
+pub fn parse_recommended_ram_hint(text: &str) -> Option<u64> {
+    let low = text.to_ascii_lowercase();
+    let bytes = low.as_bytes();
+    let mut best: Option<u64> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let num: u64 = low[start..i].parse().unwrap_or(0);
+            let mut j = i;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if (3..=24).contains(&num) && low[j..].starts_with("gb") {
+                let win_start = start.saturating_sub(42);
+                let win_end = (j + 36).min(low.len());
+                let ctx = &low[win_start..win_end];
+                let mentions_ram = ctx.contains("ram")
+                    || ctx.contains("memor")
+                    || ctx.contains("allocat")
+                    || ctx.contains("alocar")
+                    || ctx.contains("xmx")
+                    || ctx.contains("recom");
+                if mentions_ram {
+                    best = Some(best.map(|b| b.max(num)).unwrap_or(num));
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    best
+}
+
+pub fn safe_client_ram_max_gb(system_ram_gb: u64) -> u64 {
+    if system_ram_gb == 0 {
+        return 12;
+    }
+    if system_ram_gb <= 6 {
+        return system_ram_gb.saturating_sub(2).max(2);
+    }
+    if system_ram_gb <= 8 {
+        return 5;
+    }
+    if system_ram_gb <= 12 {
+        return 8;
+    }
+    system_ram_gb.saturating_sub(4).clamp(4, 16)
+}
+
+fn norm_path_str(p: &Path) -> String {
+    p.to_string_lossy().trim_end_matches(['/', '\\']).to_lowercase().replace('\\', "/")
+}
+
+fn find_official_mc_dir(env: &Env, game_dir: &Path) -> Option<PathBuf> {
+    if game_dir.join("launcher_profiles.json").is_file() {
+        return Some(game_dir.to_path_buf());
+    }
+    if let Env::Official { mc_dir } = env {
+        if mc_dir.join("launcher_profiles.json").is_file() {
+            return Some(mc_dir.clone());
+        }
+    }
+    let def = default_official_dir();
+    if def.join("launcher_profiles.json").is_file() {
+        return Some(def);
+    }
+    None
+}
+
+fn find_prism_instance_dir(game_dir: &Path) -> Option<PathBuf> {
+    if game_dir.join("instance.cfg").is_file() {
+        return Some(game_dir.to_path_buf());
+    }
+    if let Some(parent) = game_dir.parent() {
+        if parent.join("instance.cfg").is_file() {
+            return Some(parent.to_path_buf());
+        }
+    }
+    None
+}
+
+fn find_modrinth_app_db(game_dir: &Path) -> Option<PathBuf> {
+    let profiles_dir = game_dir.parent()?;
+    if profiles_dir.file_name().and_then(|n| n.to_str()).map(|s| s.eq_ignore_ascii_case("profiles")).unwrap_or(false) {
+        let db = profiles_dir.parent()?.join("app.db");
+        if db.is_file() {
+            return Some(db);
+        }
+    }
+    None
+}
+
+/// Detect which launcher owns `game_dir` and read its currently allocated RAM (in MB).
+pub fn read_profile_ram_mb(env: &Env, game_dir: &Path) -> (String, Option<u64>) {
+    // 1. Prism Launcher (`instance.cfg`)
+    if let Some(inst) = find_prism_instance_dir(game_dir) {
+        let mut override_on = false;
+        let mut max_mb: Option<u64> = None;
+        if let Ok(cfg) = std::fs::read_to_string(inst.join("instance.cfg")) {
+            for line in cfg.lines() {
+                if let Some(v) = line.strip_prefix("OverrideMemory=") {
+                    override_on = v.trim().eq_ignore_ascii_case("true");
+                } else if let Some(v) = line.strip_prefix("MaxMemAlloc=") {
+                    max_mb = v.trim().parse::<u64>().ok();
+                }
+            }
+        }
+        return ("prism".into(), if override_on { max_mb } else { max_mb });
+    }
+
+    // 2. CurseForge App (`minecraftinstance.json`)
+    if game_dir.join("minecraftinstance.json").is_file() {
+        let mb = std::fs::read_to_string(game_dir.join("minecraftinstance.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v["allocatedMemory"].as_u64())
+            .filter(|&m| m > 0);
+        return ("curseforge".into(), mb);
+    }
+
+    // 3. Modrinth App (`profile.json` or `../app.db`)
+    if game_dir.join("profile.json").is_file() {
+        let mb = std::fs::read_to_string(game_dir.join("profile.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v["java"]["memory"]["maximum"].as_u64().or_else(|| v["memory"]["maximum"].as_u64()))
+            .filter(|&m| m > 0);
+        return ("modrinth".into(), mb);
+    }
+    if let Some(db) = find_modrinth_app_db(game_dir) {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let mb = rusqlite::Connection::open_with_flags(&db, flags).ok().and_then(|conn| {
+            let _ = conn.busy_timeout(std::time::Duration::from_millis(1500));
+            conn.query_row("SELECT mc_memory_max FROM settings LIMIT 1", [], |r| r.get::<_, u64>(0)).ok()
+        });
+        return ("modrinth".into(), mb);
+    }
+
+    // 4. Official Minecraft Launcher (`launcher_profiles.json`)
+    if let Some(mc_dir) = find_official_mc_dir(env, game_dir) {
+        let target_norm = norm_path_str(game_dir);
+        let mc_norm = norm_path_str(&mc_dir);
+        if let Ok(text) = std::fs::read_to_string(mc_dir.join("launcher_profiles.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                if let Some(obj) = v["profiles"].as_object() {
+                    for (_k, e) in obj {
+                        let gd = e["gameDir"].as_str().unwrap_or("").trim();
+                        let matches = if !gd.is_empty() {
+                            norm_path_str(Path::new(gd)) == target_norm
+                        } else {
+                            target_norm == mc_norm
+                        };
+                        if matches {
+                            let mb = e["javaArgs"].as_str().and_then(parse_xmx_mb).or(Some(2048));
+                            return ("official".into(), mb);
+                        }
+                    }
+                    if target_norm == mc_norm {
+                        return ("official".into(), Some(2048));
+                    }
+                }
+            }
+        }
+    }
+
+    ("unknown".into(), None)
+}
+
+/// Calculate the recommended Minecraft client RAM for a profile (mods + shaders + HD textures),
+/// safely clamped to this computer's physical memory.
+pub fn recommend_profile_ram(
+    env: &Env,
+    game_dir: &Path,
+    pack_recommended_gb: Option<u64>,
+    shader_override: ShaderRamTier,
+    hd_resourcepack_override: Option<bool>,
+) -> RamPlan {
+    let (launcher, current_ram_mb) = read_profile_ram_mb(env, game_dir);
+    let system_ram_gb = crate::hosting::total_ram_gb();
+    let safe_max_gb = safe_client_ram_max_gb(system_ram_gb);
+
+    let (_, mods) = list_files(&game_dir.join("mods").to_string_lossy(), ".jar");
+    let active_mods = mods.iter().filter(|m| !m.name.to_ascii_lowercase().ends_with(".disabled")).count();
+
+    let (_, shaders) = list_files(&game_dir.join("shaderpacks").to_string_lossy(), ".zip");
+    let detected_shader_tier = if shaders.is_empty() {
+        ShaderRamTier::None
+    } else if shaders.iter().any(|f| classify_shader_name(&f.name) == ShaderRamTier::Heavy) {
+        ShaderRamTier::Heavy
+    } else {
+        ShaderRamTier::Standard
+    };
+    let effective_shader_tier = match shader_override {
+        ShaderRamTier::Auto => detected_shader_tier,
+        other => other,
+    };
+
+    let (_, rps) = list_files(&game_dir.join("resourcepacks").to_string_lossy(), ".zip");
+    let detected_hd_tier: u64 = rps
+        .iter()
+        .map(|f| {
+            let low = f.name.to_ascii_lowercase();
+            if low.contains("512x") || low.contains("256x") || low.contains("pbr") || f.size > 100 * 1024 * 1024 {
+                2
+            } else if low.contains("128x") || low.contains("64x") || low.contains("hd") || f.size > 30 * 1024 * 1024 {
+                1
+            } else {
+                0
+            }
+        })
+        .max()
+        .unwrap_or(0);
+    let resourcepack_bonus_gb = match hd_resourcepack_override {
+        Some(true) => detected_hd_tier.max(1),
+        Some(false) => 0,
+        None => detected_hd_tier,
+    };
+
+    let count_base_gb: u64 = match active_mods {
+        0..=25 => 4,
+        26..=80 => 6,
+        81..=160 => 8,
+        161..=260 => 10,
+        _ => 12,
+    };
+    let base_modpack_gb = match pack_recommended_gb.filter(|&g| (2..=24).contains(&g)) {
+        Some(hint) => hint.max(count_base_gb),
+        None => count_base_gb,
+    };
+
+    let shader_bonus_gb: u64 = match effective_shader_tier {
+        ShaderRamTier::Heavy => 4,
+        ShaderRamTier::Standard => 2,
+        ShaderRamTier::None | ShaderRamTier::Auto => 0,
+    };
+
+    let ideal_gb = base_modpack_gb + shader_bonus_gb + resourcepack_bonus_gb;
+    let recommended_gb = ideal_gb.min(safe_max_gb).max(2);
+    let capped_by_pc = ideal_gb > safe_max_gb;
+
+    let mut reasons = Vec::new();
+    if let Some(hint) = pack_recommended_gb.filter(|&g| (2..=24).contains(&g)) {
+        reasons.push(format!("Base do modpack: {base_modpack_gb} GB (pack recomenda {hint} GB; {active_mods} mods ativos)"));
+    } else {
+        reasons.push(format!("Base do modpack ({active_mods} mods ativos): {base_modpack_gb} GB"));
+    }
+    match effective_shader_tier {
+        ShaderRamTier::Standard => reasons.push("Com shaders (leve/normal): +2 GB".into()),
+        ShaderRamTier::Heavy => reasons.push("Com shaders pesados / PBR / ray tracing: +4 GB".into()),
+        _ => {}
+    }
+    if resourcepack_bonus_gb > 0 {
+        reasons.push(format!("Texturas HD / PBR: +{resourcepack_bonus_gb} GB"));
+    }
+    if capped_by_pc {
+        reasons.push(format!("Ajustado para {recommended_gb} GB (limite seguro para seu PC com {system_ram_gb} GB de RAM)"));
+    }
+
+    RamPlan {
+        launcher,
+        current_ram_mb,
+        system_ram_gb,
+        safe_max_gb,
+        mod_count: active_mods,
+        shader_count: shaders.len(),
+        detected_shader_tier,
+        effective_shader_tier,
+        base_modpack_gb,
+        shader_bonus_gb,
+        resourcepack_bonus_gb,
+        ideal_gb,
+        recommended_gb,
+        capped_by_pc,
+        reasons,
+    }
+}
+
+/// Persist the chosen RAM allocation (in GB) directly into the owning launcher's configuration
+/// (Official Launcher, Prism Launcher, CurseForge App, or Modrinth App) so the next game launch
+/// opens with that memory automatically.
+pub fn set_profile_ram(env: &Env, game_dir: &Path, ram_gb: u64) -> Result<Value, String> {
+    if !(2..=64).contains(&ram_gb) {
+        return Err("A quantidade de RAM precisa ficar entre 2 GB e 64 GB.".into());
+    }
+    let system_ram_gb = crate::hosting::total_ram_gb();
+    let safe_max_gb = safe_client_ram_max_gb(system_ram_gb);
+    let ram_mb = ram_gb * 1024;
+    let (launcher, prev_mb) = read_profile_ram_mb(env, game_dir);
+    let prev_gb = prev_mb.map(|m| ((m as f64) / 1024.0).round().max(1.0) as u64);
+
+    match launcher.as_str() {
+        "prism" => {
+            let inst = find_prism_instance_dir(game_dir).ok_or("Não encontrei o instance.cfg do Prism Launcher.")?;
+            let cfg_path = inst.join("instance.cfg");
+            let raw = std::fs::read_to_string(&cfg_path).unwrap_or_else(|_| "[General]\n".into());
+            let min_mb = ram_mb.min(2048);
+            let mut lines: Vec<String> = Vec::new();
+            let mut has_ov = false;
+            let mut has_max = false;
+            let mut has_min = false;
+            for line in raw.lines() {
+                if line.starts_with("OverrideMemory=") {
+                    lines.push("OverrideMemory=true".into());
+                    has_ov = true;
+                } else if line.starts_with("MaxMemAlloc=") {
+                    lines.push(format!("MaxMemAlloc={ram_mb}"));
+                    has_max = true;
+                } else if line.starts_with("MinMemAlloc=") {
+                    lines.push(format!("MinMemAlloc={min_mb}"));
+                    has_min = true;
+                } else {
+                    lines.push(line.to_string());
+                }
+            }
+            if !has_ov {
+                lines.push("OverrideMemory=true".into());
+            }
+            if !has_max {
+                lines.push(format!("MaxMemAlloc={ram_mb}"));
+            }
+            if !has_min {
+                lines.push(format!("MinMemAlloc={min_mb}"));
+            }
+            atomic_write(&cfg_path, &(lines.join("\n") + "\n"))?;
+            Ok(json!({
+                "success": true,
+                "launcher": "prism",
+                "previousRamGb": prev_gb,
+                "newRamGb": ram_gb,
+                "newRamMb": ram_mb,
+                "systemRamGb": system_ram_gb,
+                "warning": (ram_gb > safe_max_gb).then(|| format!("Acima do limite seguro recomendado ({safe_max_gb} GB) para seu PC de {system_ram_gb} GB.")),
+                "note": "Salvo na instância do Prism Launcher. Se o Prism estiver aberto, reinicie-o para ver o novo valor.",
+            }))
+        }
+        "curseforge" => {
+            let cf_path = game_dir.join("minecraftinstance.json");
+            let raw = std::fs::read_to_string(&cf_path).map_err(|e| format!("Não consegui ler minecraftinstance.json: {e}"))?;
+            let mut v: Value = serde_json::from_str(&raw).map_err(|e| format!("minecraftinstance.json inválido: {e}"))?;
+            v["isMemoryOverride"] = json!(true);
+            v["allocatedMemory"] = json!(ram_mb);
+            let text = serde_json::to_string_pretty(&v).unwrap_or_default() + "\n";
+            atomic_write(&cf_path, &text)?;
+            Ok(json!({
+                "success": true,
+                "launcher": "curseforge",
+                "previousRamGb": prev_gb,
+                "newRamGb": ram_gb,
+                "newRamMb": ram_mb,
+                "systemRamGb": system_ram_gb,
+                "warning": (ram_gb > safe_max_gb).then(|| format!("Acima do limite seguro recomendado ({safe_max_gb} GB) para seu PC de {system_ram_gb} GB.")),
+                "note": "Salvo no perfil do CurseForge App. Reinicie o CurseForge App se ele estiver aberto.",
+            }))
+        }
+        "modrinth" => {
+            let prof_path = game_dir.join("profile.json");
+            if prof_path.is_file() {
+                let raw = std::fs::read_to_string(&prof_path).map_err(|e| format!("Não consegui ler profile.json: {e}"))?;
+                let mut v: Value = serde_json::from_str(&raw).map_err(|e| format!("profile.json inválido: {e}"))?;
+                if !v["java"].is_object() {
+                    v["java"] = json!({});
+                }
+                if !v["java"]["memory"].is_object() {
+                    v["java"]["memory"] = json!({});
+                }
+                v["java"]["memory"]["maximum"] = json!(ram_mb);
+                let text = serde_json::to_string_pretty(&v).unwrap_or_default() + "\n";
+                atomic_write(&prof_path, &text)?;
+                return Ok(json!({
+                    "success": true,
+                    "launcher": "modrinth",
+                    "previousRamGb": prev_gb,
+                    "newRamGb": ram_gb,
+                    "newRamMb": ram_mb,
+                    "systemRamGb": system_ram_gb,
+                    "warning": (ram_gb > safe_max_gb).then(|| format!("Acima do limite seguro recomendado ({safe_max_gb} GB) para seu PC de {system_ram_gb} GB.")),
+                    "note": "Salvo no perfil do Modrinth App. Reinicie o Modrinth App se ele estiver aberto.",
+                }));
+            }
+            let db = find_modrinth_app_db(game_dir).ok_or("Não encontrei a configuração do Modrinth App.")?;
+            let conn = rusqlite::Connection::open(&db).map_err(|e| format!("Não consegui abrir o banco do Modrinth App (feche o Modrinth App e tente de novo): {e}"))?;
+            let _ = conn.busy_timeout(std::time::Duration::from_millis(2500));
+            conn.execute("UPDATE settings SET mc_memory_max = ?1", [ram_mb as i64])
+                .map_err(|e| format!("Não consegui atualizar a RAM no Modrinth App (feche o Modrinth App primeiro): {e}"))?;
+            Ok(json!({
+                "success": true,
+                "launcher": "modrinth",
+                "previousRamGb": prev_gb,
+                "newRamGb": ram_gb,
+                "newRamMb": ram_mb,
+                "systemRamGb": system_ram_gb,
+                "warning": (ram_gb > safe_max_gb).then(|| format!("Acima do limite seguro recomendado ({safe_max_gb} GB) para seu PC de {system_ram_gb} GB.")),
+                "note": "Salvo na configuração de memória do Modrinth App. Se o Modrinth App estiver aberto, feche e abra novamente.",
+            }))
+        }
+        "official" => {
+            let mc_dir = find_official_mc_dir(env, game_dir).ok_or("launcher_profiles.json não encontrado.")?;
+            let lp_path = mc_dir.join("launcher_profiles.json");
+            let raw = std::fs::read_to_string(&lp_path).map_err(|e| format!("Não consegui ler launcher_profiles.json: {e}"))?;
+            let mut lp: Value = serde_json::from_str(&raw).map_err(|e| format!("launcher_profiles.json inválido: {e}"))?;
+            let target_norm = norm_path_str(game_dir);
+            let mc_norm = norm_path_str(&mc_dir);
+            let Some(profiles) = lp["profiles"].as_object_mut() else {
+                return Err("launcher_profiles.json não tem a lista de perfis.".into());
+            };
+            let mut updated_names: Vec<String> = Vec::new();
+            for (_key, entry) in profiles.iter_mut() {
+                let gd = entry["gameDir"].as_str().unwrap_or("").trim();
+                let matches = if !gd.is_empty() {
+                    norm_path_str(Path::new(gd)) == target_norm
+                } else {
+                    target_norm == mc_norm
+                };
+                if matches {
+                    let next_args = update_jvm_xmx(entry["javaArgs"].as_str(), ram_gb);
+                    entry["javaArgs"] = json!(next_args);
+                    let pname = entry["name"].as_str().unwrap_or("Perfil").to_string();
+                    updated_names.push(pname);
+                }
+            }
+            if updated_names.is_empty() {
+                return Err("Não encontrei um perfil correspondente no Minecraft Launcher oficial para esta pasta.".into());
+            }
+            let _ = std::fs::copy(&lp_path, mc_dir.join("launcher_profiles.json.bak"));
+            let text = serde_json::to_string_pretty(&lp).unwrap_or_default() + "\n";
+            atomic_write(&lp_path, &text)?;
+            Ok(json!({
+                "success": true,
+                "launcher": "official",
+                "profilesUpdated": updated_names,
+                "previousRamGb": prev_gb,
+                "newRamGb": ram_gb,
+                "newRamMb": ram_mb,
+                "systemRamGb": system_ram_gb,
+                "warning": (ram_gb > safe_max_gb).then(|| format!("Acima do limite seguro recomendado ({safe_max_gb} GB) para seu PC de {system_ram_gb} GB.")),
+                "note": "Salvo no perfil do Minecraft Launcher oficial. Reinicie o Minecraft Launcher se ele estiver aberto — na próxima vez já abre com essa RAM.",
+            }))
+        }
+        _ => Err("Não reconheci de qual launcher é esta pasta (suporte automático para Minecraft Launcher oficial, Prism, Modrinth App e CurseForge).".into()),
+    }
+}
+
+// ---------- Launching a modpack through the user's chosen launcher ----------
+
+#[derive(Clone, Debug)]
+pub struct DetectedLauncher {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub installed: bool,
+    pub target: String,
+}
+
+fn find_in_path(bin: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&paths) {
+        let cand = dir.join(bin);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn find_official_launcher_target() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cands: Vec<PathBuf> = vec![
+            PathBuf::from(r"C:\Program Files (x86)\Minecraft Launcher\MinecraftLauncher.exe"),
+            PathBuf::from(r"C:\Program Files\Minecraft Launcher\MinecraftLauncher.exe"),
+        ];
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            cands.push(PathBuf::from(&local).join(r"Microsoft\WindowsApps\Minecraft.exe"));
+        }
+        for c in cands {
+            if c.is_file() {
+                return Some(c.to_string_lossy().to_string());
+            }
+        }
+        // Modern Microsoft Store Minecraft Launcher (UWP AppUserModelId)
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let pkgs = PathBuf::from(local).join("Packages");
+            if let Ok(rd) = std::fs::read_dir(&pkgs) {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if name.starts_with("Microsoft.4297127D64EC6_") {
+                        return Some(format!("shell:AppsFolder\\{name}!Minecraft"));
+                    }
+                }
+            }
+        }
+        if default_official_dir().join("launcher_profiles.json").is_file() {
+            return Some("shell:AppsFolder\\Microsoft.4297127D64EC6_8wekyb3d8bbwe!Minecraft".into());
+        }
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if Path::new("/Applications/Minecraft.app").exists() {
+            return Some("/Applications/Minecraft.app".into());
+        }
+        None
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        find_in_path("minecraft-launcher").map(|p| p.to_string_lossy().to_string())
+    }
+}
+
+fn find_prism_launcher_target() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cands: Vec<PathBuf> = vec![
+            PathBuf::from(r"C:\Program Files\PrismLauncher\prismlauncher.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\PrismLauncher\prismlauncher.exe"),
+        ];
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            cands.push(PathBuf::from(local).join(r"Programs\PrismLauncher\prismlauncher.exe"));
+        }
+        for c in cands {
+            if c.is_file() {
+                return Some(c.to_string_lossy().to_string());
+            }
+        }
+        find_in_path("prismlauncher.exe").map(|p| p.to_string_lossy().to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if Path::new("/Applications/Prism Launcher.app").exists() {
+            return Some("/Applications/Prism Launcher.app/Contents/MacOS/prismlauncher".into());
+        }
+        None
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        find_in_path("prismlauncher").map(|p| p.to_string_lossy().to_string())
+    }
+}
+
+fn find_modrinth_launcher_target() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut cands: Vec<PathBuf> = vec![
+            PathBuf::from(r"C:\Program Files\Modrinth App\Modrinth App.exe"),
+        ];
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            cands.push(PathBuf::from(&local).join(r"Modrinth App\Modrinth App.exe"));
+            cands.push(PathBuf::from(&local).join(r"Programs\Modrinth App\Modrinth App.exe"));
+        }
+        for c in cands {
+            if c.is_file() {
+                return Some(c.to_string_lossy().to_string());
+            }
+        }
+        if default_modrinth_profiles_dir().is_dir() {
+            return Some("shell:AppsFolder\\ModrinthApp".into());
+        }
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if Path::new("/Applications/Modrinth App.app").exists() {
+            return Some("/Applications/Modrinth App.app".into());
+        }
+        None
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        find_in_path("modrinth-app").map(|p| p.to_string_lossy().to_string())
+    }
+}
+
+fn find_curseforge_launcher_target() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut standalone_cands: Vec<PathBuf> = vec![
+            PathBuf::from(r"C:\Program Files\CurseForge Windows\CurseForge.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\CurseForge Windows\CurseForge.exe"),
+        ];
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            standalone_cands.insert(0, PathBuf::from(&local).join(r"Programs\CurseForge Windows\CurseForge.exe"));
+        }
+        for c in standalone_cands {
+            if c.is_file() {
+                return Some(c.to_string_lossy().to_string());
+            }
+        }
+        let ow = PathBuf::from(r"C:\Program Files (x86)\Overwolf\OverwolfLauncher.exe");
+        if ow.is_file() {
+            return Some("overwolf:cchhcaiapeikjbdbpfplgmpobbcdkdaphclbmkbj".into());
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let lnk = PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\Overwolf\CurseForge.lnk");
+            if lnk.is_file() {
+                return Some(lnk.to_string_lossy().to_string());
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if Path::new("/Applications/CurseForge.app").exists() {
+            return Some("/Applications/CurseForge.app".into());
+        }
+        None
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        find_in_path("curseforge").map(|p| p.to_string_lossy().to_string())
+    }
+}
+
+/// Detect which Minecraft launchers are installed on this computer.
+pub fn detect_installed_launchers() -> Vec<DetectedLauncher> {
+    let entries: [(&'static str, &'static str, Option<String>); 4] = [
+        ("official", "Launcher oficial", find_official_launcher_target()),
+        ("prism", "Prism Launcher", find_prism_launcher_target()),
+        ("modrinth", "Modrinth App", find_modrinth_launcher_target()),
+        ("curseforge", "CurseForge", find_curseforge_launcher_target()),
+    ];
+    entries
+        .into_iter()
+        .map(|(id, label, target)| DetectedLauncher {
+            id,
+            label,
+            installed: target.is_some(),
+            target: target.unwrap_or_default(),
+        })
+        .collect()
+}
+
+pub fn launcher_display_name(id: &str) -> &'static str {
+    match id {
+        "official" => "Launcher oficial",
+        "prism" => "Prism Launcher",
+        "modrinth" => "Modrinth App",
+        "curseforge" => "CurseForge",
+        _ => "Auto (do pack)",
+    }
+}
+
+pub fn owner_launcher_of(env: &Env, game_dir: &Path) -> String {
+    read_profile_ram_mb(env, game_dir).0
+}
+
+/// Bump `lastUsed` on the matching profile in `launcher_profiles.json` so the Official Launcher
+/// opens with that modpack pre-selected. Returns the selected profile's display name if found.
+pub fn select_official_profile_for_launch(mc_dir: &Path, game_dir: &Path) -> Option<String> {
+    let lp_path = mc_dir.join("launcher_profiles.json");
+    let raw = std::fs::read_to_string(&lp_path).ok()?;
+    let mut lp: Value = serde_json::from_str(&raw).ok()?;
+    let target_norm = norm_path_str(game_dir);
+    let mc_norm = norm_path_str(mc_dir);
+    let profiles = lp["profiles"].as_object_mut()?;
+    let mut matched_name: Option<String> = None;
+    for (_key, entry) in profiles.iter_mut() {
+        let gd = entry["gameDir"].as_str().unwrap_or("").trim();
+        let matches = if !gd.is_empty() {
+            norm_path_str(Path::new(gd)) == target_norm
+        } else {
+            target_norm == mc_norm
+        };
+        if matches {
+            entry["lastUsed"] = json!(now_iso());
+            matched_name = Some(entry["name"].as_str().unwrap_or("Perfil").to_string());
+            break;
+        }
+    }
+    if matched_name.is_some() {
+        let _ = std::fs::copy(&lp_path, mc_dir.join("launcher_profiles.json.bak"));
+        let text = serde_json::to_string_pretty(&lp).unwrap_or_default() + "\n";
+        let _ = atomic_write(&lp_path, &text);
+    }
+    matched_name
+}
+
+fn spawn_detached(target: &str, args: &[&str]) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        if target.starts_with("shell:") || target.to_ascii_lowercase().ends_with(".lnk") {
+            std::process::Command::new("explorer.exe")
+                .arg(target)
+                .spawn()
+                .map_err(|e| format!("Não consegui abrir o launcher: {e}"))?;
+            return Ok(());
+        }
+        if let Some(app_id) = target.strip_prefix("overwolf:") {
+            std::process::Command::new(r"C:\Program Files (x86)\Overwolf\OverwolfLauncher.exe")
+                .args(["-launchapp", app_id])
+                .spawn()
+                .map_err(|e| format!("Não consegui abrir o CurseForge pelo Overwolf: {e}"))?;
+            return Ok(());
+        }
+        std::process::Command::new(target)
+            .args(args)
+            .spawn()
+            .map_err(|e| format!("Não consegui iniciar \"{target}\": {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if target.ends_with(".app") {
+            let mut cmd = std::process::Command::new("open");
+            cmd.arg("-a").arg(target);
+            if !args.is_empty() {
+                cmd.arg("--args").args(args);
+            }
+            cmd.spawn().map_err(|e| format!("Não consegui abrir \"{target}\": {e}"))?;
+            return Ok(());
+        }
+        std::process::Command::new(target)
+            .args(args)
+            .spawn()
+            .map_err(|e| format!("Não consegui iniciar \"{target}\": {e}"))?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new(target)
+            .args(args)
+            .spawn()
+            .map_err(|e| format!("Não consegui iniciar \"{target}\": {e}"))?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LaunchHints {
+    pub name: Option<String>,
+    pub mc_version: Option<String>,
+    pub loader: Option<String>,
+    pub loader_version: Option<String>,
+}
+
+fn clean_pack_display_name(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    // Strip trailing "(Fabric 1.21.1)" / "(NeoForge 1.21.1)" added by Profile::title()
+    if let Some(pos) = s.rfind(" (") {
+        let tail = &s[pos..];
+        let low = tail.to_ascii_lowercase();
+        if tail.ends_with(')') && (low.contains("fabric") || low.contains("forge") || low.contains("quilt") || low.contains("vanilla")) {
+            s = s[..pos].trim().to_string();
+        }
+    }
+    for suffix in [" · Modrinth", " · CurseForge", " · Prism", " · Oficial"] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.trim().to_string();
+        }
+    }
+    if s.is_empty() { "Modpack".into() } else { s }
+}
+
+fn resolve_pack_metadata(env: &Env, game_dir: &Path, hints: &LaunchHints) -> (String, Option<String>, Option<String>, Option<String>) {
+    let target_norm = norm_path_str(game_dir);
+    let mut name = hints.name.clone().filter(|s| !s.trim().is_empty()).map(|s| clean_pack_display_name(&s));
+    let mut mc = hints.mc_version.clone().filter(|s| !s.trim().is_empty());
+    let mut loader = hints.loader.clone().filter(|s| !s.trim().is_empty());
+    let mut lv = hints.loader_version.clone().filter(|s| !s.trim().is_empty());
+
+    // Match against all detected profiles across Official, Prism, Modrinth App, and CurseForge.
+    let det = detect_profiles(env);
+    if let Some(pr) = det.profiles.iter().find(|p| {
+        let gd_match = p.game_dir.as_deref().map(|g| norm_path_str(Path::new(g)) == target_norm).unwrap_or(false);
+        let mods_match = norm_path_str(Path::new(&p.mods_dir)) == norm_path_str(&game_dir.join("mods"));
+        gd_match || mods_match
+    }) {
+        if name.is_none() {
+            name = Some(clean_pack_display_name(pr.display_name.as_deref().unwrap_or(&pr.profile_name)));
+        }
+        if mc.is_none() {
+            mc = pr.mc_version.clone();
+        }
+        if loader.is_none() {
+            loader = Some(pr.loader.clone());
+        }
+        if lv.is_none() {
+            lv = pr.loader_version.clone();
+        }
+    }
+
+    // Fallback: inspect folder metadata directly (profile.json / minecraftinstance.json / mmc-pack.json).
+    if mc.is_none() || loader.is_none() || name.is_none() {
+        if let Ok(txt) = std::fs::read_to_string(game_dir.join("profile.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                if name.is_none() {
+                    name = v["name"].as_str().map(clean_pack_display_name);
+                }
+                if mc.is_none() {
+                    mc = v["game_version"].as_str().map(|s| s.to_string());
+                }
+                if loader.is_none() {
+                    loader = v["loader"].as_str().map(|s| s.to_ascii_lowercase());
+                }
+                if lv.is_none() {
+                    lv = v["loader_version"].as_str().map(|s| s.to_string());
+                }
+            }
+        }
+        if let Ok(txt) = std::fs::read_to_string(game_dir.join("minecraftinstance.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                if name.is_none() {
+                    name = v["name"].as_str().map(clean_pack_display_name);
+                }
+                if mc.is_none() {
+                    mc = v["gameVersion"].as_str().map(|s| s.to_string());
+                }
+                if loader.is_none() {
+                    let ml = v["baseModLoader"]["name"].as_str().unwrap_or("").to_ascii_lowercase();
+                    if ml.contains("neoforge") {
+                        loader = Some("neoforge".into());
+                    } else if ml.contains("forge") {
+                        loader = Some("forge".into());
+                    } else if ml.contains("fabric") {
+                        loader = Some("fabric".into());
+                    } else if ml.contains("quilt") {
+                        loader = Some("quilt".into());
+                    }
+                }
+                if lv.is_none() {
+                    lv = v["baseModLoader"]["forgeVersion"].as_str().map(|s| s.to_string());
+                }
+            }
+        }
+    }
+
+    // Last fallback for loader: sniff mods/ jars (fabric.mod.json vs neoforge.mods.toml vs mods.toml).
+    if loader.is_none() {
+        let (_, jars) = list_files(&game_dir.join("mods").to_string_lossy(), ".jar");
+        for f in jars.iter().take(20) {
+            if let Ok(file) = std::fs::File::open(game_dir.join("mods").join(&f.name)) {
+                if let Ok(mut za) = zip::ZipArchive::new(file) {
+                    if za.by_name("META-INF/neoforge.mods.toml").is_ok() {
+                        loader = Some("neoforge".into());
+                        break;
+                    }
+                    if za.by_name("fabric.mod.json").is_ok() {
+                        loader = Some("fabric".into());
+                        break;
+                    }
+                    if za.by_name("META-INF/mods.toml").is_ok() {
+                        loader = Some("forge".into());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let final_name = name
+        .filter(|s| !s.is_empty())
+        .or_else(|| game_dir.file_name().and_then(|n| n.to_str()).map(clean_pack_display_name))
+        .unwrap_or_else(|| "Modpack".into());
+    (final_name, mc, loader, lv)
+}
+
+fn should_skip_sync_name(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low == "session.lock" || low == ".packpilot-backups" || low.ends_with(".modbot-backup")
+}
+
+fn file_needs_copy(src: &Path, dst: &Path) -> bool {
+    let Ok(sm) = std::fs::metadata(src) else { return false };
+    let Ok(dm) = std::fs::metadata(dst) else { return true };
+    if sm.len() != dm.len() {
+        return true;
+    }
+    match (sm.modified().ok(), dm.modified().ok()) {
+        (Some(st), Some(dt)) => st > dt,
+        _ => false,
+    }
+}
+
+/// Incrementally copy `src` into `dst`. When `remove_stale` is true, files in `dst` that no longer
+/// exist in `src` are removed (keeps `mods/` exact). When `skip_existing_top_dirs` is true, existing
+/// top-level subdirectories in `dst` (e.g. worlds in `saves/`) are left untouched to protect progress.
+fn sync_dir_incremental(src: &Path, dst: &Path, remove_stale: bool, skip_existing_top_dirs: bool, depth: usize) -> usize {
+    if !src.is_dir() {
+        return 0;
+    }
+    if std::fs::create_dir_all(dst).is_err() {
+        return 0;
+    }
+    let mut copied = 0usize;
+    let mut src_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Ok(rd) = std::fs::read_dir(src) {
+        for entry in rd.flatten() {
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if should_skip_sync_name(&fname) {
+                continue;
+            }
+            src_names.insert(fname.to_ascii_lowercase());
+            let sp = entry.path();
+            let dp = dst.join(&fname);
+            if sp.is_dir() {
+                if skip_existing_top_dirs && depth == 0 && dp.is_dir() {
+                    continue;
+                }
+                copied += sync_dir_incremental(&sp, &dp, remove_stale, false, depth + 1);
+            } else if sp.is_file() && file_needs_copy(&sp, &dp) {
+                if std::fs::copy(&sp, &dp).is_ok() {
+                    copied += 1;
+                }
+            }
+        }
+    }
+    if remove_stale {
+        if let Ok(rd) = std::fs::read_dir(dst) {
+            for entry in rd.flatten() {
+                let fname = entry.file_name().to_string_lossy().to_string();
+                if !src_names.contains(&fname.to_ascii_lowercase()) {
+                    let dp = entry.path();
+                    if dp.is_file() {
+                        let _ = std::fs::remove_file(dp);
+                    }
+                }
+            }
+        }
+    }
+    copied
+}
+
+fn mod_files_by_lower(dir: &Path) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            if e.path().is_file() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if !should_skip_sync_name(&n) {
+                    out.insert(n.to_ascii_lowercase(), n);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Sync a pack's `mods/` into its Prism copy without undoing what was changed in the copy:
+/// a record of the last sync tells a mod removed in Prism (it is set aside in the source as
+/// `.disabled`, so it isn't copied back) from a mod new in the source, and a mod added in Prism
+/// is copied back to the source. Then the source is mirrored as before.
+fn sync_mods_keeping_copy_changes(src: &Path, dst: &Path) -> usize {
+    let record = dst.parent().map(|p| p.join(".packpilot-mods-sync.json")).unwrap_or_else(|| dst.join("..").join(".packpilot-mods-sync.json"));
+    let last: Option<std::collections::HashSet<String>> = std::fs::read_to_string(&record)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok())
+        .map(|v| v.into_iter().collect());
+    if let Some(last) = &last {
+        let src_now = mod_files_by_lower(src);
+        let dst_now = mod_files_by_lower(dst);
+        for low in last {
+            if !dst_now.contains_key(low) {
+                if let Some(real) = src_now.get(low) {
+                    let from = src.join(real);
+                    let _ = std::fs::rename(&from, src.join(format!("{real}.disabled")));
+                }
+            }
+        }
+        for (low, real) in &dst_now {
+            if !last.contains(low) && !src_now.contains_key(low) {
+                let _ = std::fs::copy(dst.join(real), src.join(real));
+            }
+        }
+    }
+    let copied = sync_dir_incremental(src, dst, true, false, 0);
+    let names: Vec<String> = mod_files_by_lower(src).into_keys().collect();
+    let _ = atomic_write(&record, &serde_json::to_string(&names).unwrap_or_else(|_| "[]".into()));
+    copied
+}
+
+fn write_prism_instance_cfg(inst_dir: &Path, display_name: &str, ram_mb: u64) -> Result<(), String> {
+    let cfg_path = inst_dir.join("instance.cfg");
+    let min_mb = ram_mb.min(2048);
+    if cfg_path.is_file() {
+        let raw = std::fs::read_to_string(&cfg_path).unwrap_or_else(|_| "[General]\n".into());
+        let mut lines = Vec::new();
+        let (mut has_name, mut has_ov, mut has_max, mut has_min) = (false, false, false, false);
+        for line in raw.lines() {
+            if line.starts_with("name=") {
+                lines.push(format!("name={display_name}"));
+                has_name = true;
+            } else if line.starts_with("OverrideMemory=") {
+                lines.push("OverrideMemory=true".into());
+                has_ov = true;
+            } else if line.starts_with("MaxMemAlloc=") {
+                lines.push(format!("MaxMemAlloc={ram_mb}"));
+                has_max = true;
+            } else if line.starts_with("MinMemAlloc=") {
+                lines.push(format!("MinMemAlloc={min_mb}"));
+                has_min = true;
+            } else {
+                lines.push(line.to_string());
+            }
+        }
+        if !has_name {
+            lines.push(format!("name={display_name}"));
+        }
+        if !has_ov {
+            lines.push("OverrideMemory=true".into());
+        }
+        if !has_max {
+            lines.push(format!("MaxMemAlloc={ram_mb}"));
+        }
+        if !has_min {
+            lines.push(format!("MinMemAlloc={min_mb}"));
+        }
+        atomic_write(&cfg_path, &(lines.join("\n") + "\n"))
+    } else {
+        let cfg = format!(
+            "[General]\nConfigVersion=1.2\nInstanceType=OneSix\nname={display_name}\niconKey=default\nOverrideMemory=true\nMaxMemAlloc={ram_mb}\nMinMemAlloc={min_mb}\n"
+        );
+        atomic_write(&cfg_path, &cfg)
+    }
+}
+
+/// Create or sync a full Prism Launcher instance from any modpack folder (`game_dir`), writing
+/// `mmc-pack.json`, `instance.cfg` (with memory allocation), and syncing mods, shaders, resource
+/// packs, configs, KubeJS, datapacks, `options.txt`, and worlds into `.minecraft/`.
+pub fn provision_prism_instance(
+    prism_instances: &Path,
+    source_game_dir: &Path,
+    pack_name: &str,
+    mc_version: &str,
+    loader: &str,
+    loader_version: Option<&str>,
+    ram_mb: u64,
+    progress: &dyn Fn(String),
+) -> Result<(String, usize, bool), String> {
+    let mc = mc_version.trim();
+    if mc.is_empty() {
+        return Err("Não consegui descobrir qual versão do Minecraft este modpack usa para criar a instância no Prism.".into());
+    }
+    let ld = loader.trim().to_ascii_lowercase();
+    let resolved_lv = match loader_version.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) => v.to_string(),
+        None => match ld.as_str() {
+            "fabric" => {
+                progress(format!("Consultando a versão estável do Fabric para {mc}…"));
+                latest_stable_fabric(mc)?
+            }
+            "forge" | "neoforge" => {
+                progress(format!("Consultando a versão recomendada do {ld} para {mc}…"));
+                loader_release(&ld, mc)?
+            }
+            _ => String::new(),
+        },
+    };
+
+    let base_slug = slug(pack_name);
+    let folder = if base_slug.is_empty() {
+        format!("{}-{mc}", if ld.is_empty() { "minecraft" } else { &ld })
+    } else if base_slug.contains(mc) {
+        base_slug
+    } else {
+        format!("{base_slug}-{mc}")
+    };
+    let inst = prism_instances.join(&folder);
+    let dst_gd = inst.join(".minecraft");
+    let created_new = !inst.join("instance.cfg").is_file();
+
+    for sub in ["mods", "shaderpacks", "resourcepacks"] {
+        std::fs::create_dir_all(dst_gd.join(sub)).map_err(|e| format!("Não consegui criar a pasta da instância no Prism: {e}"))?;
+    }
+
+    // Sync modpack files BEFORE writing instance.cfg so Prism's watcher only sees a complete instance.
+    let mut copied = 0usize;
+    if norm_path_str(source_game_dir) != norm_path_str(&dst_gd) {
+        progress("Copiando mods, shaders e texturas para o Prism Launcher…".into());
+        copied += sync_mods_keeping_copy_changes(&source_game_dir.join("mods"), &dst_gd.join("mods"));
+        copied += sync_dir_incremental(&source_game_dir.join("shaderpacks"), &dst_gd.join("shaderpacks"), false, false, 0);
+        copied += sync_dir_incremental(&source_game_dir.join("resourcepacks"), &dst_gd.join("resourcepacks"), false, false, 0);
+        progress("Copiando configurações e mundos para o Prism Launcher…".into());
+        for sub in [
+            "config",
+            "defaultconfigs",
+            "kubejs",
+            "datapacks",
+            "scripts",
+            "global_packs",
+            "paxi",
+            "openloader",
+            "local",
+            "patchouli_books",
+        ] {
+            copied += sync_dir_incremental(&source_game_dir.join(sub), &dst_gd.join(sub), false, false, 0);
+        }
+        for fname in ["options.txt", "servers.dat"] {
+            let src_f = source_game_dir.join(fname);
+            let dst_f = dst_gd.join(fname);
+            if src_f.is_file() && !dst_f.is_file() && std::fs::copy(&src_f, &dst_f).is_ok() {
+                copied += 1;
+            }
+        }
+        copied += sync_dir_incremental(&source_game_dir.join("saves"), &dst_gd.join("saves"), false, true, 0);
+    }
+
+    let mut components = vec![json!({"uid": "net.minecraft", "version": mc, "important": true})];
+    match ld.as_str() {
+        "fabric" => {
+            components.push(json!({"uid": "net.fabricmc.intermediary", "version": mc, "dependencyOnly": true}));
+            components.push(json!({"uid": "net.fabricmc.fabric-loader", "version": resolved_lv}));
+        }
+        "forge" => {
+            components.push(json!({"uid": "net.minecraftforge", "version": resolved_lv}));
+        }
+        "neoforge" => {
+            components.push(json!({"uid": "net.neoforged", "version": resolved_lv}));
+        }
+        "quilt" => {
+            if !resolved_lv.is_empty() {
+                components.push(json!({"uid": "org.quiltmc.quilt-loader", "version": resolved_lv}));
+            }
+        }
+        _ => {}
+    }
+    let mmc_pack = json!({"components": components, "formatVersion": 1});
+    atomic_write(
+        &inst.join("mmc-pack.json"),
+        &(serde_json::to_string_pretty(&mmc_pack).unwrap_or_default() + "\n"),
+    )?;
+    write_prism_instance_cfg(&inst, pack_name, ram_mb.max(2048))?;
+    Ok((folder, copied, created_new))
+}
+
+/// Ensure a profile entry pointing directly to `game_dir` exists in the Official Launcher's
+/// `launcher_profiles.json` (installing its loader metadata in `versions/` if missing) and bump
+/// `lastUsed` so the Official Launcher opens with it pre-selected.
+fn ensure_official_profile_for_launch(
+    mc_dir: &Path,
+    game_dir: &Path,
+    pack_name: &str,
+    mc_version: Option<&str>,
+    loader: Option<&str>,
+    loader_version: Option<&str>,
+    ram_gb: u64,
+    progress: &dyn Fn(String),
+) -> Result<(String, bool), String> {
+    if let Some(existing_name) = select_official_profile_for_launch(mc_dir, game_dir) {
+        return Ok((existing_name, false));
+    }
+    let Some(mc) = mc_version.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err("Não consegui identificar a versão do Minecraft deste modpack para registrar no Launcher oficial.".into());
+    };
+    let ld = loader.unwrap_or("vanilla").trim().to_ascii_lowercase();
+    let version_id = match ld.as_str() {
+        "vanilla" | "" => mc.to_string(),
+        "fabric" => {
+            let det = detect_official(mc_dir);
+            if let Some(p) = det.profiles.iter().find(|p| p.loader == "fabric" && p.mc_version.as_deref() == Some(mc)) {
+                p.profile_name.clone()
+            } else {
+                progress(format!("Preparando o Fabric {mc} no Launcher oficial…"));
+                let lv = match loader_version.map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(v) => v.to_string(),
+                    None => latest_stable_fabric(mc)?,
+                };
+                let url = format!("{FABRIC_META}/versions/loader/{}/{}/profile/json", http::url_encode(mc), http::url_encode(&lv));
+                let body = http::get_text(&url).map_err(|e| format!("Servidor do Fabric respondeu: {e}"))?;
+                let vid = format!("fabric-loader-{lv}-{mc}");
+                let vdir = mc_dir.join("versions").join(&vid);
+                std::fs::create_dir_all(&vdir).map_err(|e| e.to_string())?;
+                atomic_write(&vdir.join(format!("{vid}.json")), &body)?;
+                vid
+            }
+        }
+        "forge" | "neoforge" => {
+            let det = detect_official(mc_dir);
+            let want_lv = loader_version.map(str::trim).filter(|s| !s.is_empty());
+            if let Some(p) = det.profiles.iter().find(|p| {
+                p.loader == ld
+                    && p.mc_version.as_deref() == Some(mc)
+                    && want_lv.map(|req| p.loader_version.as_deref() == Some(req)).unwrap_or(true)
+            }) {
+                p.profile_name.clone()
+            } else {
+                let env_off = Env::Official { mc_dir: mc_dir.to_path_buf() };
+                let res = install_forge_or_neoforge(&env_off, &ld, mc, Some(pack_name), want_lv, progress);
+                if res["success"].as_bool() != Some(true) {
+                    return Err(res["error"].as_str().unwrap_or("Falha ao preparar loader no Launcher oficial.").to_string());
+                }
+                res["profileName"].as_str().unwrap_or(mc).to_string()
+            }
+        }
+        _ => mc.to_string(),
+    };
+
+    let lp_path = mc_dir.join("launcher_profiles.json");
+    let raw = std::fs::read_to_string(&lp_path).map_err(|_| "launcher_profiles.json não encontrado. Abra o Minecraft Launcher oficial uma vez primeiro.".to_string())?;
+    let mut lp: Value = serde_json::from_str(&raw).map_err(|e| format!("launcher_profiles.json inválido: {e}"))?;
+    let Some(profiles) = lp["profiles"].as_object_mut() else {
+        return Err("launcher_profiles.json sem lista de perfis.".into());
+    };
+    let key = format!("packpilot-{}-{}", slug(pack_name), slug(mc));
+    profiles.insert(
+        key,
+        json!({
+            "name": pack_name,
+            "type": "custom",
+            "created": now_iso(),
+            "lastUsed": now_iso(),
+            "lastVersionId": version_id,
+            "icon": "Furnace",
+            "gameDir": s(game_dir),
+            "javaArgs": update_jvm_xmx(None, ram_gb.clamp(2, 64)),
+        }),
+    );
+    let _ = std::fs::copy(&lp_path, mc_dir.join("launcher_profiles.json.bak"));
+    let text = serde_json::to_string_pretty(&lp).unwrap_or_default() + "\n";
+    atomic_write(&lp_path, &text)?;
+    Ok((pack_name.to_string(), true))
+}
+
+/// Launch a modpack through the user's chosen launcher (`"auto"`, `"official"`, `"prism"`,
+/// `"modrinth"`, or `"curseforge"`). Automatically provisions the instance in Prism Launcher
+/// (writing `mmc-pack.json`, `instance.cfg` with RAM, and syncing mods/shaders/configs/worlds)
+/// or registers the profile in Official Launcher when the modpack comes from another launcher!
+pub fn launch_profile_with_hints(
+    env: &Env,
+    game_dir: &Path,
+    chosen_launcher: &str,
+    hints: &LaunchHints,
+    progress: &dyn Fn(String),
+) -> Result<Value, String> {
+    let owner = owner_launcher_of(env, game_dir);
+    let installed = detect_installed_launchers();
+    let pick_id = match chosen_launcher.trim().to_ascii_lowercase().as_str() {
+        "" | "auto" => {
+            if owner != "unknown" && installed.iter().any(|l| l.id == owner && l.installed) {
+                owner.as_str()
+            } else {
+                installed
+                    .iter()
+                    .find(|l| l.installed)
+                    .map(|l| l.id)
+                    .ok_or("Nenhum launcher do Minecraft (Oficial, Prism, Modrinth ou CurseForge) foi encontrado neste computador.")?
+            }
+        }
+        "official" | "normal" | "oficial" => "official",
+        "prism" | "prismlauncher" => "prism",
+        "modrinth" => "modrinth",
+        "curseforge" | "cf" => "curseforge",
+        other => return Err(format!("Launcher desconhecido: \"{other}\". Escolha official, prism, modrinth ou curseforge.")),
+    };
+
+    let launcher_info = installed
+        .iter()
+        .find(|l| l.id == pick_id && l.installed)
+        .ok_or_else(|| format!("O {} não foi encontrado instalado neste computador.", launcher_display_name(pick_id)))?;
+
+    let (pack_label, mc_ver, loader, mut loader_ver) = resolve_pack_metadata(env, game_dir, hints);
+    // Auto-repair NeoForge 21.1.262+ + Forgified Fabric API < 0.116.15 custom_payload crash before launching!
+    let mut compat_fix_note: Option<String> = None;
+    if let Ok(Some((old_v, new_v))) = repair_neoforge_ffapi_compat(env, game_dir, loader.as_deref(), loader_ver.as_deref(), progress) {
+        loader_ver = Some(new_v.clone());
+        compat_fix_note = Some(format!(" (NeoForge ajustado automaticamente de {old_v} → {new_v} para corrigir o erro de custom_payload!)"));
+    } else if detect_neoforge_ffapi_issue(game_dir, loader.as_deref(), loader_ver.as_deref()).is_some() {
+        // Source pack from another launcher (e.g. Official/CurseForge) being provisioned into Prism/Official:
+        // use the safe NeoForge version directly for the new instance.
+        let safe_v = read_pinned_loader_version(game_dir)
+            .filter(|v| !is_neoforge_ffapi_broken(v))
+            .unwrap_or_else(|| SAFE_NEOFORGE_1_21_1_FFAPI.to_string());
+        let old_v = loader_ver.clone().unwrap_or_default();
+        loader_ver = Some(safe_v.clone());
+        compat_fix_note = Some(format!(" (NeoForge ajustado automaticamente de {old_v} → {safe_v} para evitar o erro de custom_payload!)"));
+    }
+    let fix_suffix = compat_fix_note.as_deref().unwrap_or("");
+    let ram_plan = recommend_profile_ram(env, game_dir, None, ShaderRamTier::Auto, None);
+    let target_ram_gb = ram_plan.current_ram_gb().unwrap_or(ram_plan.recommended_gb).max(ram_plan.recommended_gb);
+    let target_ram_mb = target_ram_gb * 1024;
+
+    match pick_id {
+        "prism" => {
+            // If this folder is already a Prism instance, launch it directly!
+            if let Some(inst_dir) = find_prism_instance_dir(game_dir) {
+                let inst = inst_dir.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+                if !inst.is_empty() {
+                    if compat_fix_note.is_some() {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                    spawn_detached(&launcher_info.target, &["--launch", &inst])?;
+                    return Ok(json!({
+                        "success": true,
+                        "launcher": "prism",
+                        "launcherLabel": launcher_info.label,
+                        "directLaunch": true,
+                        "provisioned": false,
+                        "loaderFixed": compat_fix_note.is_some(),
+                        "instance": inst,
+                        "message": format!("Iniciando \"{pack_label}\" direto pelo Prism Launcher!{fix_suffix}"),
+                    }));
+                }
+            }
+            // Otherwise, automatically create & sync a real Prism instance with loader, RAM, mods, shaders, configs and worlds!
+            let prism_root = match env {
+                Env::Prism { instances_dir, .. } => instances_dir.clone(),
+                _ => prism_instances_dir(&default_prism_dir()),
+            };
+            std::fs::create_dir_all(&prism_root).map_err(|e| format!("Não consegui acessar a pasta de instâncias do Prism Launcher: {e}"))?;
+            let mc_s = mc_ver.as_deref().ok_or_else(|| {
+                format!("Não consegui identificar a versão do Minecraft de \"{pack_label}\" para criar a instância no Prism Launcher.")
+            })?;
+            let ld_s = loader.as_deref().unwrap_or("fabric");
+            let (inst_folder, copied, created_new) = provision_prism_instance(
+                &prism_root,
+                game_dir,
+                &pack_label,
+                mc_s,
+                ld_s,
+                loader_ver.as_deref(),
+                target_ram_mb,
+                progress,
+            )?;
+            // Give a running Prism Launcher a brief moment to notice the new instance.cfg via QFileSystemWatcher.
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            spawn_detached(&launcher_info.target, &["--launch", &inst_folder])?;
+            let msg = if created_new {
+                format!("Instância \"{pack_label}\" ({mc_s} {ld_s}, {target_ram_gb} GB de RAM, {copied} arquivo(s)) criada no Prism Launcher e iniciando agora!{fix_suffix}")
+            } else if copied > 0 {
+                format!("Instância \"{pack_label}\" sincronizada no Prism Launcher ({copied} arquivo(s) atualizado(s), {target_ram_gb} GB de RAM) e iniciando agora!{fix_suffix}")
+            } else {
+                format!("Iniciando \"{pack_label}\" direto pelo Prism Launcher ({target_ram_gb} GB de RAM)!{fix_suffix}")
+            };
+            Ok(json!({
+                "success": true,
+                "launcher": "prism",
+                "launcherLabel": launcher_info.label,
+                "directLaunch": true,
+                "provisioned": created_new,
+                "loaderFixed": compat_fix_note.is_some(),
+                "filesSynced": copied,
+                "instance": inst_folder,
+                "ramGb": target_ram_gb,
+                "message": msg,
+            }))
+        }
+        "official" => {
+            let mut provisioned = false;
+            let selected = if let Some(mc_dir) = find_official_mc_dir(env, game_dir) {
+                match ensure_official_profile_for_launch(
+                    &mc_dir,
+                    game_dir,
+                    &pack_label,
+                    mc_ver.as_deref(),
+                    loader.as_deref(),
+                    loader_ver.as_deref(),
+                    target_ram_gb,
+                    progress,
+                ) {
+                    Ok((name, created)) => {
+                        provisioned = created;
+                        Some(name)
+                    }
+                    Err(_) => select_official_profile_for_launch(&mc_dir, game_dir),
+                }
+            } else {
+                None
+            };
+            spawn_detached(&launcher_info.target, &[])?;
+            let msg = match (selected.as_deref(), provisioned) {
+                (Some(name), true) => format!("Perfil \"{name}\" criado no Minecraft Launcher oficial ({target_ram_gb} GB de RAM) e já selecionado — se o launcher já estava aberto, reinicie-o e clique em Jogar!{fix_suffix}"),
+                (Some(name), false) => format!("Abrindo o Minecraft Launcher oficial com o perfil \"{name}\" selecionado — é só clicar em Jogar!{fix_suffix}"),
+                (None, _) => format!("Minecraft Launcher oficial aberto! (\"{pack_label}\" está na pasta de outro launcher: {}.){fix_suffix}", launcher_display_name(&owner)),
+            };
+            Ok(json!({
+                "success": true,
+                "launcher": "official",
+                "launcherLabel": launcher_info.label,
+                "directLaunch": false,
+                "provisioned": provisioned,
+                "loaderFixed": compat_fix_note.is_some(),
+                "selectedProfile": selected,
+                "message": msg,
+            }))
+        }
+        "modrinth" => {
+            spawn_detached(&launcher_info.target, &[])?;
+            Ok(json!({
+                "success": true,
+                "launcher": "modrinth",
+                "launcherLabel": launcher_info.label,
+                "directLaunch": false,
+                "message": format!("Abrindo o Modrinth App! Clique em Jogar no perfil \"{pack_label}\"."),
+            }))
+        }
+        "curseforge" => {
+            spawn_detached(&launcher_info.target, &[])?;
+            let prism_tip = if installed.iter().any(|l| l.id == "prism" && l.installed) {
+                " (Dica: se preferir iniciar o jogo direto em 1 clique sem abrir o CurseForge, escolha Prism Launcher ao lado de Jogar.)"
+            } else {
+                ""
+            };
+            Ok(json!({
+                "success": true,
+                "launcher": "curseforge",
+                "launcherLabel": launcher_info.label,
+                "directLaunch": false,
+                "message": format!("Abrindo o CurseForge App! Clique em Jogar no perfil \"{pack_label}\".{prism_tip}"),
+            }))
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// Ask Prism Launcher to natively import a `.mrpack` or CurseForge `.zip` archive (`--import`).
+pub fn prism_import_archive(archive_path: &Path) -> Result<Value, String> {
+    let target = find_prism_launcher_target().ok_or("Prism Launcher não encontrado neste computador.")?;
+    let p_str = archive_path.to_string_lossy().to_string();
+    spawn_detached(&target, &["--import", &p_str])?;
+    let fname = archive_path.file_name().and_then(|n| n.to_str()).unwrap_or("modpack");
+    Ok(json!({
+        "success": true,
+        "launcher": "prism",
+        "importedViaPrism": true,
+        "message": format!("Enviado \"{fname}\" para o Prism Launcher importar! Confirme na janela do Prism e clique em ⟳ Atualizar aqui para jogar."),
+    }))
+}
+
+/// Resolve a Prism Launcher `Env` directly (ignoring whether Official is the default).
+pub fn prism_env_for_prefs(p: &LauncherPrefs) -> Option<Env> {
+    let prism = if p.prism_dir.trim().is_empty() {
+        default_prism_dir()
+    } else {
+        PathBuf::from(p.prism_dir.trim())
+    };
+    let inst = prism_instances_dir(&prism);
+    if prism.is_dir() || inst.is_dir() || find_prism_launcher_target().is_some() {
+        Some(Env::Prism { data_dir: prism, instances_dir: inst })
+    } else {
+        None
+    }
+}
+
+// ---------- Safe modpack deletion ----------
+
+#[derive(Clone, Debug)]
+pub struct DeleteModpackSurvey {
+    pub name: String,
+    pub game_dir: String,
+    pub delete_root: String,
+    pub launcher: String,
+    pub size_bytes: u64,
+    pub mod_count: usize,
+    pub worlds: Vec<String>,
+    pub can_delete: bool,
+    pub block_reason: Option<String>,
+}
+
+impl DeleteModpackSurvey {
+    pub fn size_mb(&self) -> f64 {
+        (self.size_bytes as f64) / 1_048_576.0
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "success": self.can_delete,
+            "survey": true,
+            "name": self.name,
+            "gameDir": self.game_dir,
+            "deleteRoot": self.delete_root,
+            "launcher": self.launcher,
+            "launcherLabel": launcher_display_name(&self.launcher),
+            "sizeBytes": self.size_bytes,
+            "sizeMb": (self.size_mb() * 10.0).round() / 10.0,
+            "modCount": self.mod_count,
+            "worlds": self.worlds,
+            "canDelete": self.can_delete,
+            "blockReason": self.block_reason,
+        })
+    }
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(rd) = std::fs::read_dir(path) else { return 0 };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if let Ok(md) = entry.metadata() {
+            if md.is_file() {
+                total = total.saturating_add(md.len());
+            } else if md.is_dir() {
+                total = total.saturating_add(dir_size_bytes(&p));
+            }
+        }
+    }
+    total
+}
+
+fn list_world_names(game_dir: &Path) -> Vec<String> {
+    let saves = game_dir.join("saves");
+    let Ok(rd) = std::fs::read_dir(&saves) else { return Vec::new() };
+    let mut out: Vec<String> = rd
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    out.sort();
+    out
+}
+
+fn is_protected_root_dir(env: &Env, candidate: &Path) -> bool {
+    let norm = norm_path_str(candidate);
+    if norm.is_empty() || norm.len() <= 3 {
+        return true;
+    }
+    let mut forbidden: Vec<PathBuf> = vec![
+        default_official_dir(),
+        default_prism_dir(),
+        prism_instances_dir(&default_prism_dir()),
+        default_modrinth_profiles_dir(),
+        default_curseforge_instances_dir(),
+    ];
+    if let Some(mr_root) = default_modrinth_profiles_dir().parent() {
+        forbidden.push(mr_root.to_path_buf());
+    }
+    if let Some(home) = dirs::home_dir() {
+        forbidden.push(home);
+    }
+    match env {
+        Env::Official { mc_dir } => {
+            forbidden.push(mc_dir.clone());
+            forbidden.push(mc_dir.join(MANAGED_DIRNAME));
+        }
+        Env::Prism { data_dir, instances_dir } => {
+            forbidden.push(data_dir.clone());
+            forbidden.push(instances_dir.clone());
+        }
+    }
+    forbidden.into_iter().any(|f| norm_path_str(&f) == norm)
+}
+
+/// Inspect a modpack before deleting it: calculates exact disk space, counts mods, lists worlds
+/// inside `saves/`, detects the owning launcher, and blocks deleting shared `.minecraft` or root dirs.
+pub fn survey_delete_modpack(env: &Env, game_dir: &Path) -> DeleteModpackSurvey {
+    let (pack_name, _, _, _) = resolve_pack_metadata(env, game_dir, &LaunchHints::default());
+    let mut launcher = owner_launcher_of(env, game_dir);
+    if launcher == "unknown" {
+        let norm = norm_path_str(game_dir);
+        if norm.contains("/curseforge/") {
+            launcher = "curseforge".into();
+        } else if norm.contains("/modrinthapp/profiles/") {
+            launcher = "modrinth".into();
+        } else if norm.contains("/modbot-profiles/") {
+            launcher = "official".into();
+        }
+    }
+    let delete_root = if let Some(inst) = find_prism_instance_dir(game_dir) {
+        launcher = "prism".into();
+        inst
+    } else {
+        game_dir.to_path_buf()
+    };
+
+    let mut can_delete = true;
+    let mut block_reason = None;
+    if !delete_root.is_dir() {
+        can_delete = false;
+        block_reason = Some("A pasta deste modpack não existe mais neste computador.".into());
+    } else if is_protected_root_dir(env, game_dir)
+        || is_protected_root_dir(env, &delete_root)
+        || game_dir.join("launcher_profiles.json").is_file()
+    {
+        can_delete = false;
+        block_reason = Some(
+            "Por segurança, não é possível excluir a pasta compartilhada principal do Minecraft (.minecraft). Apenas modpacks isolados podem ser excluídos.".into(),
+        );
+    }
+
+    let size_bytes = if can_delete { dir_size_bytes(&delete_root) } else { 0 };
+    let (_, mods) = list_files(&game_dir.join("mods").to_string_lossy(), ".jar");
+    let worlds = list_world_names(game_dir);
+
+    DeleteModpackSurvey {
+        name: pack_name,
+        game_dir: s(game_dir),
+        delete_root: s(&delete_root),
+        launcher,
+        size_bytes,
+        mod_count: mods.len(),
+        worlds,
+        can_delete,
+        block_reason,
+    }
+}
+
+fn remove_official_launcher_entries(mc_dir: &Path, game_dir: &Path) -> usize {
+    let lp_path = mc_dir.join("launcher_profiles.json");
+    let Ok(raw) = std::fs::read_to_string(&lp_path) else { return 0 };
+    let Ok(mut lp) = serde_json::from_str::<Value>(&raw) else { return 0 };
+    let target_norm = norm_path_str(game_dir);
+    let Some(profiles) = lp["profiles"].as_object_mut() else { return 0 };
+    let keys_to_remove: Vec<String> = profiles
+        .iter()
+        .filter_map(|(k, e)| {
+            let gd = e["gameDir"].as_str().unwrap_or("").trim();
+            if !gd.is_empty() && norm_path_str(Path::new(gd)) == target_norm {
+                Some(k.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    if keys_to_remove.is_empty() {
+        return 0;
+    }
+    for k in &keys_to_remove {
+        profiles.remove(k);
+    }
+    let _ = std::fs::copy(&lp_path, mc_dir.join("launcher_profiles.json.bak"));
+    let text = serde_json::to_string_pretty(&lp).unwrap_or_default() + "\n";
+    let _ = atomic_write(&lp_path, &text);
+    keys_to_remove.len()
+}
+
+fn remove_curseforge_registry_entry(registry_path: &Path, game_dir: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(registry_path) else { return false };
+    let Ok(mut val) = serde_json::from_str::<Value>(&raw) else { return false };
+    let Some(arr) = val.as_array_mut() else { return false };
+    let target_norm = norm_path_str(game_dir);
+    let before = arr.len();
+    arr.retain(|e| {
+        let p = e["installPath"].as_str().unwrap_or("").trim();
+        p.is_empty() || norm_path_str(Path::new(p)) != target_norm
+    });
+    if arr.len() == before {
+        return false;
+    }
+    let bak = registry_path.with_extension("json.bak");
+    let _ = std::fs::copy(registry_path, bak);
+    let text = serde_json::to_string_pretty(&val).unwrap_or_default() + "\n";
+    atomic_write(registry_path, &text).is_ok()
+}
+
+fn remove_modrinth_db_entry(game_dir: &Path) -> bool {
+    let Some(db) = find_modrinth_app_db(game_dir) else { return false };
+    let Some(folder) = game_dir.file_name().and_then(|n| n.to_str()) else { return false };
+    let Ok(conn) = rusqlite::Connection::open(&db) else { return false };
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(1500));
+    conn.execute("DELETE FROM instances WHERE path = ?1", [folder]).is_ok()
+}
+
+/// Safely delete an unused isolated modpack (across Official, Prism, CurseForge, or Modrinth App).
+/// When `confirmed` is false, returns the survey (disk space + worlds in `saves/`) without touching disk.
+pub fn delete_modpack(env: &Env, game_dir: &Path, confirmed: bool) -> Result<Value, String> {
+    let survey = survey_delete_modpack(env, game_dir);
+    if !survey.can_delete {
+        return Err(survey.block_reason.unwrap_or_else(|| "Não é possível excluir esta pasta.".into()));
+    }
+    if !confirmed {
+        let mut v = survey.to_json();
+        v["confirmed"] = json!(false);
+        v["next"] = json!("Tell the user the pack name, size to free, and ANY worlds in saves/ that would be lost; call again with confirmed:true only after they explicitly confirm.");
+        return Ok(v);
+    }
+
+    // Remove launcher registry references first (with .bak backups).
+    if let Some(mc_dir) = find_official_mc_dir(env, game_dir) {
+        let _ = remove_official_launcher_entries(&mc_dir, game_dir);
+    }
+    if survey.launcher == "curseforge" {
+        for reg in curseforge_registry_paths() {
+            if reg.is_file() {
+                let _ = remove_curseforge_registry_entry(&reg, game_dir);
+            }
+        }
+    }
+    if survey.launcher == "modrinth" {
+        let _ = remove_modrinth_db_entry(game_dir);
+    }
+
+    let root = PathBuf::from(&survey.delete_root);
+    std::fs::remove_dir_all(&root).map_err(|e| {
+        format!(
+            "Não consegui excluir a pasta do modpack ({e}). Feche o Minecraft e o {} se estiverem abertos e tente novamente.",
+            launcher_display_name(&survey.launcher)
+        )
+    })?;
+
+    let freed_mb = (survey.size_mb() * 10.0).round() / 10.0;
+    let size_txt = if freed_mb >= 1024.0 {
+        format!("{:.2} GB", freed_mb / 1024.0)
+    } else {
+        format!("{:.0} MB", freed_mb)
+    };
+    Ok(json!({
+        "success": true,
+        "confirmed": true,
+        "deletedName": survey.name,
+        "launcher": survey.launcher,
+        "launcherLabel": launcher_display_name(&survey.launcher),
+        "freedMb": freed_mb,
+        "worldsDeleted": survey.worlds,
+        "message": format!("Modpack \"{}\" excluído com sucesso! ({size_txt} liberados no disco.)", survey.name),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1318,6 +3645,313 @@ mod tests {
         assert_eq!(clist.len(), 1);
         assert_eq!(clist[0].loader, "neoforge");
         assert!(clist[0].display_name.as_deref().unwrap_or("").contains("CurseForge"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parses_ram_hints_and_updates_jvm_xmx() {
+        assert_eq!(parse_xmx_mb("-Xmx6G -XX:+UseG1GC"), Some(6144));
+        assert_eq!(parse_xmx_mb("-Xmx8192M -Xms2G"), Some(8192));
+        assert_eq!(
+            update_jvm_xmx(Some("-Xmx6G -XX:+UseG1GC"), 10),
+            "-Xmx10G -XX:+UseG1GC"
+        );
+        assert_eq!(
+            update_jvm_xmx(Some("-Xmx12G -Xms10G -XX:+UseG1GC"), 6),
+            "-Xmx6G -Xms3G -XX:+UseG1GC"
+        );
+        assert_eq!(parse_recommended_ram_hint("Recommended RAM: 6GB for smooth gameplay"), Some(6));
+        assert_eq!(parse_recommended_ram_hint("Alocar pelo menos 8 GB de memória"), Some(8));
+        assert_eq!(classify_shader_name("SEUS_PTGI_HRR_3.zip"), ShaderRamTier::Heavy);
+        assert_eq!(classify_shader_name("ComplementaryUnbound_r5.zip"), ShaderRamTier::Standard);
+    }
+
+    #[test]
+    fn persists_ram_across_official_prism_curseforge_and_modrinth() {
+        let tmp = std::env::temp_dir().join(format!("pp-ram-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // 1. Official launcher
+        let mc_dir = tmp.join("official");
+        let pack_dir = mc_dir.join("modbot-profiles").join("1.21.1-sky");
+        std::fs::create_dir_all(pack_dir.join("mods")).unwrap();
+        std::fs::create_dir_all(pack_dir.join("shaderpacks")).unwrap();
+        std::fs::write(pack_dir.join("shaderpacks").join("SEUS_PTGI.zip"), b"s").unwrap();
+        let lp = json!({
+            "profiles": {
+                "sky": {
+                    "name": "Sky Pack",
+                    "lastVersionId": "neoforge-21.1",
+                    "gameDir": pack_dir.to_string_lossy(),
+                    "javaArgs": "-Xmx6G -XX:+UseG1GC"
+                }
+            }
+        });
+        std::fs::write(mc_dir.join("launcher_profiles.json"), lp.to_string()).unwrap();
+        let env = Env::Official { mc_dir: mc_dir.clone() };
+        let plan = recommend_profile_ram(&env, &pack_dir, Some(6), ShaderRamTier::Auto, None);
+        assert_eq!(plan.launcher, "official");
+        assert_eq!(plan.current_ram_gb(), Some(6));
+        assert_eq!(plan.base_modpack_gb, 6);
+        assert_eq!(plan.shader_bonus_gb, 4);
+        assert_eq!(plan.ideal_gb, 10);
+
+        let res = set_profile_ram(&env, &pack_dir, 10).unwrap();
+        assert_eq!(res["previousRamGb"].as_u64(), Some(6));
+        assert_eq!(res["newRamGb"].as_u64(), Some(10));
+        assert_eq!(read_profile_ram_mb(&env, &pack_dir), ("official".into(), Some(10240)));
+
+        // 2. Prism Launcher
+        let prism_inst = tmp.join("prism_inst");
+        let prism_gd = prism_inst.join(".minecraft");
+        std::fs::create_dir_all(prism_gd.join("mods")).unwrap();
+        std::fs::write(prism_inst.join("instance.cfg"), "[General]\nname=Test\nOverrideMemory=true\nMaxMemAlloc=6144\n").unwrap();
+        set_profile_ram(&env, &prism_gd, 10).unwrap();
+        assert_eq!(read_profile_ram_mb(&env, &prism_gd), ("prism".into(), Some(10240)));
+
+        // 3. CurseForge App
+        let cf_gd = tmp.join("cf_inst");
+        std::fs::create_dir_all(cf_gd.join("mods")).unwrap();
+        std::fs::write(cf_gd.join("minecraftinstance.json"), r#"{"name":"CF","allocatedMemory":6144,"isMemoryOverride":false}"#).unwrap();
+        set_profile_ram(&env, &cf_gd, 10).unwrap();
+        assert_eq!(read_profile_ram_mb(&env, &cf_gd), ("curseforge".into(), Some(10240)));
+
+        // 4. Modrinth profile.json
+        let mr_gd = tmp.join("mr_inst");
+        std::fs::create_dir_all(mr_gd.join("mods")).unwrap();
+        std::fs::write(mr_gd.join("profile.json"), r#"{"name":"MR","java":{"memory":{"maximum":6144}}}"#).unwrap();
+        set_profile_ram(&env, &mr_gd, 10).unwrap();
+        assert_eq!(read_profile_ram_mb(&env, &mr_gd), ("modrinth".into(), Some(10240)));
+
+        // 5. Launch pre-selection bumps lastUsed in Official launcher_profiles.json
+        let picked = select_official_profile_for_launch(&mc_dir, &pack_dir);
+        assert_eq!(picked.as_deref(), Some("Sky Pack"));
+        let lp_after: Value = serde_json::from_str(&std::fs::read_to_string(mc_dir.join("launcher_profiles.json")).unwrap()).unwrap();
+        assert!(lp_after["profiles"]["sky"]["lastUsed"].as_str().unwrap_or("").starts_with("20"));
+        assert_eq!(owner_launcher_of(&env, &prism_gd), "prism");
+        assert_eq!(owner_launcher_of(&env, &cf_gd), "curseforge");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn provisions_prism_instance_with_mods_shaders_configs_ram_and_worlds() {
+        let tmp = std::env::temp_dir().join(format!("pp-prism-prov-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let src = tmp.join("source_pack");
+        std::fs::create_dir_all(src.join("mods")).unwrap();
+        std::fs::create_dir_all(src.join("shaderpacks")).unwrap();
+        std::fs::create_dir_all(src.join("config")).unwrap();
+        std::fs::create_dir_all(src.join("saves").join("MeuMundo")).unwrap();
+        std::fs::write(src.join("mods").join("create.jar"), b"mod-a").unwrap();
+        std::fs::write(src.join("mods").join("sodium.jar"), b"mod-b").unwrap();
+        std::fs::write(src.join("shaderpacks").join("Complementary.zip"), b"sh").unwrap();
+        std::fs::write(src.join("config").join("create.toml"), b"ok=true").unwrap();
+        std::fs::write(src.join("saves").join("MeuMundo").join("level.dat"), b"world").unwrap();
+        std::fs::write(src.join("saves").join("MeuMundo").join("session.lock"), b"lock").unwrap();
+
+        let prism_insts = tmp.join("prism_instances");
+        let (folder, copied, created) = provision_prism_instance(
+            &prism_insts,
+            &src,
+            "Isabel's Aeroscapes",
+            "1.21.1",
+            "neoforge",
+            Some("21.1.230"),
+            10240,
+            &|_| {},
+        )
+        .unwrap();
+        assert!(created);
+        assert!(copied >= 5);
+        let inst = prism_insts.join(&folder);
+        assert!(inst.join(".minecraft/mods/create.jar").is_file());
+        assert!(inst.join(".minecraft/shaderpacks/Complementary.zip").is_file());
+        assert!(inst.join(".minecraft/config/create.toml").is_file());
+        assert!(inst.join(".minecraft/saves/MeuMundo/level.dat").is_file());
+        assert!(!inst.join(".minecraft/saves/MeuMundo/session.lock").exists());
+
+        let mmc: Value = serde_json::from_str(&std::fs::read_to_string(inst.join("mmc-pack.json")).unwrap()).unwrap();
+        let comps = mmc["components"].as_array().unwrap();
+        assert!(comps.iter().any(|c| c["uid"] == "net.minecraft" && c["version"] == "1.21.1"));
+        assert!(comps.iter().any(|c| c["uid"] == "net.neoforged" && c["version"] == "21.1.230"));
+
+        let cfg = std::fs::read_to_string(inst.join("instance.cfg")).unwrap();
+        assert!(cfg.contains("OverrideMemory=true"));
+        assert!(cfg.contains("MaxMemAlloc=10240"));
+        assert!(cfg.contains("name=Isabel's Aeroscapes"));
+
+        // Re-sync removes deleted mods from Prism while preserving Prism world progress
+        std::fs::remove_file(src.join("mods").join("sodium.jar")).unwrap();
+        std::fs::write(inst.join(".minecraft/saves/MeuMundo/prism_progress.dat"), b"keep").unwrap();
+        let (_, _, created2) = provision_prism_instance(
+            &prism_insts,
+            &src,
+            "Isabel's Aeroscapes",
+            "1.21.1",
+            "neoforge",
+            Some("21.1.230"),
+            10240,
+            &|_| {},
+        )
+        .unwrap();
+        assert!(!created2);
+        assert!(!inst.join(".minecraft/mods/sodium.jar").exists());
+        assert!(inst.join(".minecraft/saves/MeuMundo/prism_progress.dat").is_file());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn detects_curseforge_from_overwolf_registry_json() {
+        let tmp = std::env::temp_dir().join(format!("pp-cf-reg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let pack_a = tmp.join("custom_drive").join("Reclamation");
+        let pack_b = tmp.join("custom_drive").join("NeoPack");
+        std::fs::create_dir_all(pack_a.join("mods")).unwrap();
+        std::fs::create_dir_all(pack_b.join("mods")).unwrap();
+        let reg_path = tmp.join("MinecraftGameInstance.json");
+        let reg = json!([
+            {
+                "name": "Reclamation",
+                "installPath": format!("{}\\", pack_a.to_string_lossy()),
+                "gameVersion": "1.20.1",
+                "baseModLoader": {"name": "forge-47.4.0", "forgeVersion": "47.4.0"}
+            },
+            {
+                "name": "NeoPack",
+                "installPath": pack_b.to_string_lossy(),
+                "gameVersion": "1.21.1",
+                "baseModLoader": {"name": "neoforge-21.1.72", "forgeVersion": null}
+            }
+        ]);
+        std::fs::write(&reg_path, serde_json::to_string_pretty(&reg).unwrap()).unwrap();
+
+        let found = detect_curseforge_from_registry(&reg_path);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].loader, "forge");
+        assert_eq!(found[0].loader_version.as_deref(), Some("47.4.0"));
+        assert_eq!(found[1].loader, "neoforge");
+        assert_eq!(found[1].loader_version.as_deref(), Some("21.1.72"));
+
+        // Registry cleanup removes only the deleted pack
+        assert!(remove_curseforge_registry_entry(&reg_path, &pack_a));
+        let remaining = detect_curseforge_from_registry(&reg_path);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].loader, "neoforge");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn surveys_and_deletes_isolated_modpacks_safely() {
+        let tmp = std::env::temp_dir().join(format!("pp-del-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Official isolated pack + shared .minecraft
+        let mc_dir = tmp.join("official");
+        let pack_dir = mc_dir.join("modbot-profiles").join("1.21.1-oldpack");
+        std::fs::create_dir_all(pack_dir.join("mods")).unwrap();
+        std::fs::create_dir_all(pack_dir.join("saves").join("Sobrevivencia")).unwrap();
+        std::fs::write(pack_dir.join("mods").join("demo.jar"), vec![0u8; 4096]).unwrap();
+        let lp = json!({
+            "profiles": {
+                "pack-1": {
+                    "name": "Old Pack",
+                    "lastVersionId": "fabric-loader-0.16.0-1.21.1",
+                    "gameDir": pack_dir.to_string_lossy(),
+                }
+            }
+        });
+        std::fs::write(mc_dir.join("launcher_profiles.json"), serde_json::to_string_pretty(&lp).unwrap()).unwrap();
+        let env = Env::Official { mc_dir: mc_dir.clone() };
+
+        // Must refuse deleting root .minecraft
+        let root_survey = survey_delete_modpack(&env, &mc_dir);
+        assert!(!root_survey.can_delete);
+        assert!(delete_modpack(&env, &mc_dir, true).is_err());
+
+        // Survey isolated pack reports worlds + size and leaves files intact
+        let s_res = delete_modpack(&env, &pack_dir, false).unwrap();
+        assert_eq!(s_res["confirmed"], false);
+        assert_eq!(s_res["worlds"], json!(["Sobrevivencia"]));
+        assert!(pack_dir.is_dir());
+
+        // Confirmed delete removes folder AND cleans launcher_profiles.json
+        let d_res = delete_modpack(&env, &pack_dir, true).unwrap();
+        assert_eq!(d_res["success"], true);
+        assert!(!pack_dir.exists());
+        let lp_after: Value = serde_json::from_str(&std::fs::read_to_string(mc_dir.join("launcher_profiles.json")).unwrap()).unwrap();
+        assert!(lp_after["profiles"].as_object().unwrap().is_empty());
+
+        // Prism instance deletes the whole instance folder (not just .minecraft)
+        let prism_inst = tmp.join("prism").join("instances").join("my-prism-pack");
+        let prism_gd = prism_inst.join(".minecraft");
+        std::fs::create_dir_all(prism_gd.join("mods")).unwrap();
+        std::fs::write(prism_inst.join("instance.cfg"), "[General]\nname=My Prism Pack\n").unwrap();
+        let p_res = delete_modpack(&env, &prism_gd, true).unwrap();
+        assert_eq!(p_res["success"], true);
+        assert!(!prism_inst.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn preserves_exact_neoforge_version_and_repairs_ffapi_custom_payload_crash() {
+        assert!(is_neoforge_ffapi_broken("21.1.268"));
+        assert!(is_neoforge_ffapi_broken("21.1.262"));
+        assert!(!is_neoforge_ffapi_broken("21.1.261"));
+        assert!(!is_neoforge_ffapi_broken("21.1.234"));
+        assert!(!is_neoforge_ffapi_broken("21.1.230"));
+
+        let tmp = std::env::temp_dir().join(format!("pp-nf-ffapi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let instances = tmp.join("instances");
+        std::fs::create_dir_all(&instances).unwrap();
+
+        // Pre-existing broken Prism instance at NeoForge 21.1.268 with FFAPI custom_payload crash in latest.log
+        let broken_inst = instances.join("broken-pack-1.21.1");
+        let broken_gd = broken_inst.join(".minecraft");
+        std::fs::create_dir_all(broken_gd.join("mods")).unwrap();
+        std::fs::create_dir_all(broken_gd.join("logs")).unwrap();
+        std::fs::write(broken_inst.join("instance.cfg"), "[General]\nname=Broken Pack\n").unwrap();
+        std::fs::write(
+            broken_inst.join("mmc-pack.json"),
+            r#"{"components":[{"uid":"net.minecraft","version":"1.21.1","important":true},{"uid":"net.neoforged","version":"21.1.268","cachedVersion":"21.1.268"}],"formatVersion":1}"#,
+        )
+        .unwrap();
+        // Simulate latest.log with the real crash followed by 130 lines of shutdown logs
+        let mut log = String::from("Booting\nCaused by: java.lang.RuntimeException: Failed encoding custom payload fabric:accepted_attachments_v1: java.lang.UnsupportedOperationException\n\tat org.sinytra.fabric.networking_api.NeoNetworkRegistrar.lambda$static$0(NeoNetworkRegistrar.java:27)\n");
+        for i in 0..130 {
+            log.push_str(&format!("[Server thread/INFO]: Saving chunk {i}\n"));
+        }
+        std::fs::write(broken_gd.join("logs").join("latest.log"), &log).unwrap();
+
+        // 1. read_crash_report must still extract lastErrorExcerpt even after 130 shutdown lines!
+        let report = read_crash_report(&broken_gd.to_string_lossy());
+        assert!(
+            report["lastErrorExcerpt"]
+                .as_str()
+                .unwrap_or("")
+                .contains("fabric:accepted_attachments_v1"),
+            "lastErrorExcerpt must surface the root exception even after shutdown logs"
+        );
+
+        // 2. prism_loader_instance with pinned loader_version MUST use 21.1.234 (never steal 21.1.268!)
+        let created = prism_loader_instance(&instances, "1.21.1", "neoforge", "Pinned Pack", Some("21.1.234"));
+        assert_eq!(created["success"], true);
+        assert_eq!(created["loaderVersion"], "21.1.234");
+
+        // 3. repair_neoforge_ffapi_compat automatically downgrades broken-pack from 21.1.268 -> 21.1.234
+        let env = Env::Prism { data_dir: tmp.clone(), instances_dir: instances.clone() };
+        let fixed = repair_neoforge_ffapi_compat(&env, &broken_gd, Some("neoforge"), Some("21.1.268"), &|_| {}).unwrap();
+        assert_eq!(fixed, Some(("21.1.268".into(), "21.1.234".into())));
+        let mmc_after: Value = serde_json::from_str(&std::fs::read_to_string(broken_inst.join("mmc-pack.json")).unwrap()).unwrap();
+        let nf = mmc_after["components"].as_array().unwrap().iter().find(|c| c["uid"] == "net.neoforged").unwrap();
+        assert_eq!(nf["version"], "21.1.234");
+        assert!(nf.get("cachedVersion").is_none());
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

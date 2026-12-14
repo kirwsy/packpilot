@@ -21,6 +21,7 @@ const HERACLES_MAX_AMOUNT: i64 = 999;
 
 const FTB_MAX_CHAPTERS: usize = 40;
 const FTB_MAX_QUESTS_PER_CALL: usize = 24;
+const FTB_MAX_QUESTS_PER_CHAPTER: usize = 96;
 const FTB_MAX_SECTIONS: usize = 10;
 const FTB_MAX_TASKS: usize = 5;
 const FTB_MAX_REWARDS: usize = 4;
@@ -183,7 +184,7 @@ fn extract_jar_mod_ids<R: std::io::Read + std::io::Seek>(za: &mut zip::ZipArchiv
     if let Ok(f) = za.by_name("fabric.mod.json") {
         let mut s = String::new();
         if f.take(512 * 1024).read_to_string(&mut s).is_ok() {
-            if let Ok(v) = serde_json::from_str::<Value>(&s) {
+            if let Some(v) = crate::health::lenient_json(&s) {
                 if let Some(id) = v["id"].as_str().filter(|x| !x.is_empty()) {
                     ids.push(id.to_string());
                 }
@@ -913,9 +914,8 @@ pub fn write_quests(args: &Value) -> Result<Value, String> {
     let mut manifest = read_heracles_manifest(&heracles_dir);
     let on_disk = scan_heracles_disk(&quests_dir);
     let prev = manifest.chapters.get(&chapter).cloned();
-    if append && prev.is_none() {
-        return Err(format!("No Modbot chapter \"{chapter}\" exists yet to append to — write it first without append."));
-    }
+    // Appending to a chapter that doesn't exist yet simply starts it.
+    let append = append && prev.is_some();
     if append && quests_arr.is_empty() {
         return Err("append:true requires at least one quest.".into());
     }
@@ -1380,6 +1380,9 @@ struct FtbChapterRec {
     tables: Vec<String>,
     quest_ids: BTreeMap<String, String>, // local_id -> hex_id
     lang_keys: Vec<String>,
+    /// The quests as the AI sent them ({role, section, quest}), so `append` can grow the chapter.
+    #[serde(default)]
+    inputs: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1486,46 +1489,206 @@ fn ftb_icon_val(v21: bool, id: &str) -> Snbt {
     }
 }
 
-/// Read simple `"key": "value"` / `"key": [ "a", "b" ]` entries from `lang/en_us.snbt` so we preserve foreign keys.
-fn read_ftb_lang_lines(root: &Path) -> BTreeMap<String, Snbt> {
-    let mut map = BTreeMap::new();
-    let Ok(text) = std::fs::read_to_string(root.join("lang").join("en_us.snbt")) else { return map };
-    let mut lines = text.lines().peekable();
-    while let Some(raw) = lines.next() {
-        let l = raw.trim();
-        if l == "{" || l == "}" || l.is_empty() {
+// ---------- FTB Quests translation files (lang/<locale>.snbt, lang/<locale>/**/*.snbt) ----------
+//
+// FTB Quests 1.21 (and late 1.20.1 builds) keep quest texts in translation files instead of the
+// chapter files. These helpers change one entry at a time in place, so every other line of the
+// pack's own files (texts written on one line, other languages, comments) stays exactly as it was.
+
+/// Every quoted string in `s`, unescaped (`["a" "b"]`, `["a", "b"]` or `"a"`).
+fn snbt_strings(s: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut chars = s.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c != '"' {
             continue;
         }
-        let Some((k_part, v_part)) = l.split_once(':') else { continue };
-        let key = k_part.trim().trim_matches('"').to_string();
-        let val = v_part.trim();
-        if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
-            let unesc = serde_json::from_str::<String>(val).unwrap_or_else(|_| val[1..val.len() - 1].to_string());
-            map.insert(key, Snbt::Str(unesc));
-        } else if val == "[" {
-            let mut arr = vec![];
-            while let Some(nl) = lines.next() {
-                let nt = nl.trim();
-                if nt == "]" {
-                    break;
-                }
-                if nt.starts_with('"') && nt.ends_with('"') && nt.len() >= 2 {
-                    let unesc = serde_json::from_str::<String>(nt).unwrap_or_else(|_| nt[1..nt.len() - 1].to_string());
-                    arr.push(Snbt::Str(unesc));
+        let mut end = None;
+        let mut esc = false;
+        for (j, d) in chars.by_ref() {
+            if esc {
+                esc = false;
+            } else if d == '\\' {
+                esc = true;
+            } else if d == '"' {
+                end = Some(j);
+                break;
+            }
+        }
+        let Some(j) = end else { break };
+        let raw = &s[i..=j];
+        out.push(serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw[1..raw.len() - 1].replace("\\\"", "\"")));
+    }
+    out
+}
+
+/// One entry of a translation file: its key, value and the lines it takes (inclusive).
+struct LangEntry {
+    key: String,
+    val: Snbt,
+    start: usize,
+    end: usize,
+}
+
+fn parse_ftb_lang(lines: &[String]) -> Vec<LangEntry> {
+    let mut out = vec![];
+    let mut i = 0;
+    while i < lines.len() {
+        let l = lines[i].trim();
+        if l.is_empty() || l == "{" || l == "}" || l.starts_with("//") {
+            i += 1;
+            continue;
+        }
+        let (key, rest) = if l.starts_with('"') {
+            let Some(k) = snbt_strings(l).into_iter().next() else {
+                i += 1;
+                continue;
+            };
+            let after = l[1..].find("\":").map(|p| &l[p + 3..]).unwrap_or("");
+            (k, after)
+        } else {
+            match l.split_once(':') {
+                Some((k, r)) => (k.trim().to_string(), r),
+                None => {
+                    i += 1;
+                    continue;
                 }
             }
-            map.insert(key, Snbt::List(arr));
+        };
+        let v = rest.trim();
+        let start = i;
+        let mut end = i;
+        let val = if v.starts_with('[') && !v.trim_end_matches(',').ends_with(']') {
+            let mut items = snbt_strings(&v[1..]);
+            let mut j = i + 1;
+            while j < lines.len() {
+                let t = lines[j].trim();
+                if t.starts_with(']') {
+                    break;
+                }
+                items.extend(snbt_strings(t));
+                j += 1;
+            }
+            end = j.min(lines.len().saturating_sub(1));
+            Snbt::List(items.into_iter().map(Snbt::Str).collect())
+        } else if v.starts_with('[') {
+            Snbt::List(snbt_strings(v).into_iter().map(Snbt::Str).collect())
+        } else if v.starts_with('"') {
+            Snbt::Str(snbt_strings(v).into_iter().next().unwrap_or_default())
+        } else {
+            Snbt::Str(v.trim_end_matches(',').to_string())
+        };
+        if !key.is_empty() {
+            out.push(LangEntry { key, val, start, end });
         }
+        i = end + 1;
     }
+    out
+}
+
+fn read_lines(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path).map(|t| t.lines().map(String::from).collect()).unwrap_or_default()
+}
+
+/// The entries of one translation file as a map.
+fn read_ftb_lang_file(path: &Path, map: &mut BTreeMap<String, Snbt>) {
+    for e in parse_ftb_lang(&read_lines(path)) {
+        map.insert(e.key, e.val);
+    }
+}
+
+/// The entries of `lang/en_us.snbt`.
+fn read_ftb_lang_lines(root: &Path) -> BTreeMap<String, Snbt> {
+    let mut map = BTreeMap::new();
+    read_ftb_lang_file(&root.join("lang").join("en_us.snbt"), &mut map);
     map
 }
 
-fn write_ftb_lang(root: &Path, map: &BTreeMap<String, Snbt>) -> Result<(), String> {
-    let fields: Vec<(String, Snbt)> = map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    write_atomic(&root.join("lang").join("en_us.snbt"), &format!("{}\n", format_snbt(&Snbt::Obj(fields), 0)))
+/// Every translation file of the quest book, in every language and layout.
+fn ftb_lang_files(root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() && depth < 4 {
+                walk(&p, depth + 1, out);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("snbt") {
+                out.push(p);
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(&root.join("lang"), 0, &mut out);
+    out.sort();
+    out
 }
 
-fn write_ftb_chapter_groups(root: &Path, manifest: &FtbManifest, v21: bool, lang: &mut BTreeMap<String, Snbt>) -> Result<(), String> {
+/// Whether the book keeps its texts in translation files (FTB Quests 1.21 layout).
+fn ftb_uses_lang(root: &Path) -> bool {
+    root.join("lang").is_dir()
+}
+
+/// Where new texts for the chapter file `file_base` go: `lang/en_us.snbt`, or the chapter's own file
+/// when the pack splits its translations per chapter (`lang/en_us/chapters/`).
+fn ftb_lang_target(root: &Path, file_base: &str) -> PathBuf {
+    let single = root.join("lang").join("en_us.snbt");
+    let split = root.join("lang").join("en_us");
+    if split.is_dir() && !single.is_file() {
+        split.join("chapters").join(format!("{file_base}.snbt"))
+    } else {
+        single
+    }
+}
+
+fn render_lang_entry(key: &str, val: &Snbt, level: usize) -> Vec<String> {
+    let pad = "\t".repeat(level);
+    format!("{pad}{}: {}", snbt_key(key), format_snbt(val, level)).lines().map(String::from).collect()
+}
+
+/// Set (`Some`) or remove (`None`) translation keys. A key is changed in every translation file
+/// that has it (English, Portuguese, per-chapter files); a key that's nowhere yet goes to `target`.
+fn ftb_lang_apply(root: &Path, changes: &[(String, Option<Snbt>)], target: &Path) -> Result<(), String> {
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let mut files: Vec<(PathBuf, Vec<String>, bool)> = ftb_lang_files(root).into_iter().map(|p| {
+        let l = read_lines(&p);
+        (p, l, false)
+    }).collect();
+    if !files.iter().any(|(p, _, _)| p == target) {
+        files.push((target.to_path_buf(), read_lines(target), false));
+    }
+    for (key, val) in changes {
+        let mut found = false;
+        for (_, lines, dirty) in files.iter_mut() {
+            let Some(e) = parse_ftb_lang(lines).into_iter().find(|e| &e.key == key) else { continue };
+            found = true;
+            let level = lines[e.start].bytes().take_while(|&b| b == b'\t').count().max(1);
+            let new_lines = val.as_ref().map(|v| render_lang_entry(key, v, level)).unwrap_or_default();
+            lines.splice(e.start..=e.end, new_lines);
+            *dirty = true;
+        }
+        if found {
+            continue;
+        }
+        let Some(v) = val else { continue };
+        let (_, lines, dirty) = files.iter_mut().find(|(p, _, _)| p == target).expect("target is listed");
+        if lines.iter().all(|l| l.trim().is_empty()) {
+            *lines = vec!["{".into(), "}".into()];
+        }
+        let close = lines.iter().rposition(|l| l.trim() == "}").unwrap_or(lines.len());
+        lines.splice(close..close, render_lang_entry(key, v, 1));
+        *dirty = true;
+    }
+    for (path, lines, dirty) in files {
+        if dirty {
+            write_atomic(&path, &format!("{}\n", lines.join("\n")))?;
+        }
+    }
+    Ok(())
+}
+
+fn write_ftb_chapter_groups(root: &Path, manifest: &FtbManifest, use_lang: bool, lang: &mut Vec<(String, Option<Snbt>)>) -> Result<(), String> {
     // Preserve any existing group ids from chapter_groups.snbt that aren't in manifest.groups
     let mut entries: Vec<Snbt> = vec![];
     let our_ids: HashSet<&str> = manifest.groups.values().map(|s| s.as_str()).collect();
@@ -1556,8 +1719,8 @@ fn write_ftb_chapter_groups(root: &Path, manifest: &FtbManifest, v21: bool, lang
     }
     for (name, id) in &manifest.groups {
         let mut f = vec![("id".into(), Snbt::Str(id.clone()))];
-        if v21 {
-            lang.insert(format!("chapter_group.{id}.title"), Snbt::Str(name.clone()));
+        if use_lang {
+            lang.push((format!("chapter_group.{id}.title"), Some(Snbt::Str(name.clone()))));
         } else {
             f.push(("title".into(), Snbt::Str(name.clone())));
         }
@@ -1570,12 +1733,16 @@ fn write_ftb_chapter_groups(root: &Path, manifest: &FtbManifest, v21: bool, lang
 /// Tool: `write_ftb_quests` (FTB Quests SNBT for MC 1.20.x & 1.21.x)
 pub fn write_ftb_quests(args: &Value) -> Result<Value, String> {
     let game_dir = assert_game_dir(args["game_dir"].as_str().unwrap_or(""))?;
-    let mc_version = args["mc_version"].as_str().unwrap_or("").trim();
+    // The pack's own version wins over the one the AI passed (a wrong guess would write the wrong format).
+    let pack_mc = crate::libfix::pack_versions(&game_dir).0;
+    let mc_arg = args["mc_version"].as_str().unwrap_or("").trim().to_string();
+    let mc_owned = pack_mc.clone().filter(|s| !s.trim().is_empty()).unwrap_or(mc_arg);
+    let mc_version = mc_owned.as_str();
     if mc_version.is_empty() {
         return Err("mc_version is required (e.g. '1.20.1' or '1.21.1') to pick the FTB Quests file format.".into());
     }
     let chapter = args["chapter"].as_str().unwrap_or("").trim().to_string();
-    if chapter.is_empty() || chapter.len() > 48 || chapter.contains('/') || chapter.contains('\\') {
+    if chapter.is_empty() || chapter.chars().count() > 48 || chapter.contains('/') || chapter.contains('\\') {
         return Err("chapter must be 1–48 characters with no slashes.".into());
     }
     let root = game_dir.join("config").join("ftbquests").join("quests");
@@ -1584,9 +1751,11 @@ pub fn write_ftb_quests(args: &Value) -> Result<Value, String> {
     if !has_ftb {
         return Err("FTB Quests isn't installed in this profile's mods folder yet. On 1.20.1 Fabric/Forge you can install Odyssey Quests ('odyssey-quests') from Modrinth and use write_quests, or ask the user to put FTB Quests (from CurseForge) in their mods folder first.".into());
     }
+    // Item stacks change shape in 1.21; texts live in translation files when the book has a lang folder.
     let v21 = ftb_is_v21(mc_version);
+    let use_lang = v21 || ftb_uses_lang(&root);
     let mut manifest = load_ftb_manifest(&root);
-    let mut lang = if v21 { read_ftb_lang_lines(&root) } else { BTreeMap::new() };
+    let mut lang_changes: Vec<(String, Option<Snbt>)> = vec![];
 
     // Remove Modbot chapter
     if args["remove"].as_bool() == Some(true) {
@@ -1595,20 +1764,35 @@ pub fn write_ftb_quests(args: &Value) -> Result<Value, String> {
             for t in &rec.tables {
                 let _ = std::fs::remove_file(root.join("reward_tables").join(format!("{t}.snbt")));
             }
-            for k in &rec.lang_keys {
-                lang.remove(k);
-            }
-            if v21 {
-                write_ftb_lang(&root, &lang)?;
-            }
+            let changes: Vec<(String, Option<Snbt>)> = rec.lang_keys.iter().map(|k| (k.clone(), None)).collect();
+            ftb_lang_apply(&root, &changes, &ftb_lang_target(&root, &rec.file))?;
             write_atomic(&root.join(".modbot-ftbquests.json"), &format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap_or_default()))?;
             return Ok(json!({"success": true, "removed": true, "chapter": chapter}));
         }
-        return Ok(json!({"success": true, "removed": false, "chapter": chapter, "note": "No Modbot chapter with that name."}));
+        return Ok(json!({"success": true, "removed": false, "chapter": chapter, "note": "No chapter Packpilot wrote has that name. Chapters that came with the pack are changed with edit_quest (remove:true deletes one quest)."}));
     }
 
-    let archetype = args["archetype"].as_str().unwrap_or("ladder");
-    let group_name = args["group"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Main Questline").to_string();
+    // A chapter that came with the pack keeps its name: writing would add a second chapter with the same title.
+    if !manifest.chapters.contains_key(&chapter) {
+        let tree = load_quest_tree(&game_dir);
+        if let Some(c) = tree.chapters.iter().find(|c| c.system == "FTB Quests" && strip_ftb_codes(&c.name).eq_ignore_ascii_case(&chapter)) {
+            return Err(format!(
+                "The pack already has a chapter called \"{}\" (it came with the pack). Don't rewrite it: change its quests with edit_quest, or write your new quests in a chapter with another name (they can depend on its quests by their 16-character ids from read_quest_book).",
+                c.name
+            ));
+        }
+    }
+
+    let prev = manifest.chapters.get(&chapter).cloned();
+    let append = args["append"].as_bool() == Some(true);
+    let archetype = args["archetype"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or("ladder");
+    let group_name = args["group"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| prev.as_ref().map(|p| p.group.clone()).filter(|g| !g.is_empty()))
+        .unwrap_or_else(|| "Main Questline".to_string());
 
     // Collect quests from `start`, `sections[].quests`, `finale`
     struct FtbQInput {
@@ -1617,10 +1801,17 @@ pub fn write_ftb_quests(args: &Value) -> Result<Value, String> {
         section_name: Option<String>,
         raw: Value,
     }
-    let mut q_inputs: Vec<FtbQInput> = vec![];
+    let role_of = |r: &str| -> &'static str {
+        match r {
+            "start" => "start",
+            "finale" => "finale",
+            _ => "normal",
+        }
+    };
+    let mut new_inputs: Vec<FtbQInput> = vec![];
     if let Some(st) = args["start"].as_object() {
         let lid = st.get("id").and_then(|v| v.as_str()).unwrap_or("start").to_string();
-        q_inputs.push(FtbQInput { local_id: lid, role: "start", section_name: None, raw: args["start"].clone() });
+        new_inputs.push(FtbQInput { local_id: lid, role: "start", section_name: None, raw: args["start"].clone() });
     }
     if let Some(secs) = args["sections"].as_array() {
         if secs.len() > FTB_MAX_SECTIONS {
@@ -1631,7 +1822,7 @@ pub fn write_ftb_quests(args: &Value) -> Result<Value, String> {
             if let Some(qs) = s["quests"].as_array() {
                 for (qi, q) in qs.iter().enumerate() {
                     let lid = q["id"].as_str().unwrap_or("").to_string();
-                    q_inputs.push(FtbQInput {
+                    new_inputs.push(FtbQInput {
                         local_id: lid,
                         role: "normal",
                         section_name: if qi == 0 && !sname.is_empty() { Some(sname.clone()) } else { None },
@@ -1641,18 +1832,58 @@ pub fn write_ftb_quests(args: &Value) -> Result<Value, String> {
             }
         }
     }
+    // Some models send a flat `quests` list (like write_quests): take it as one section.
+    if let Some(qs) = args["quests"].as_array() {
+        for q in qs {
+            let lid = q["id"].as_str().unwrap_or("").to_string();
+            new_inputs.push(FtbQInput { local_id: lid, role: "normal", section_name: None, raw: q.clone() });
+        }
+    }
     if let Some(fin) = args["finale"].as_object() {
         let lid = fin.get("id").and_then(|v| v.as_str()).unwrap_or("finale").to_string();
-        q_inputs.push(FtbQInput { local_id: lid, role: "finale", section_name: None, raw: args["finale"].clone() });
+        new_inputs.push(FtbQInput { local_id: lid, role: "finale", section_name: None, raw: args["finale"].clone() });
     }
-    if q_inputs.is_empty() {
+    if new_inputs.is_empty() {
         return Err("Provide at least one quest in start, sections, or finale (or pass remove:true).".into());
     }
-    if q_inputs.len() > FTB_MAX_QUESTS_PER_CALL {
-        return Err(format!("At most {FTB_MAX_QUESTS_PER_CALL} quests per call (got {}).", q_inputs.len()));
+    if new_inputs.len() > FTB_MAX_QUESTS_PER_CALL {
+        return Err(format!(
+            "At most {FTB_MAX_QUESTS_PER_CALL} quests per call (got {}). Send the first part now and the rest in more calls with the same chapter and append:true.",
+            new_inputs.len()
+        ));
     }
     if !manifest.chapters.contains_key(&chapter) && manifest.chapters.len() >= FTB_MAX_CHAPTERS {
         return Err(format!("Book already has {FTB_MAX_CHAPTERS} chapters (maximum)."));
+    }
+
+    // append:true keeps the quests this chapter already has; a quest sent again with the same id replaces its old version.
+    let mut q_inputs: Vec<FtbQInput> = vec![];
+    if append {
+        if let Some(p) = &prev {
+            if p.inputs.is_empty() && !p.quest_ids.is_empty() {
+                return Err(format!(
+                    "Chapter \"{chapter}\" was written by an older Packpilot and can't be grown with append. Write the whole chapter again in one call (up to {FTB_MAX_QUESTS_PER_CALL} quests), or put the new quests in a new chapter."
+                ));
+            }
+            let sent: HashSet<String> = new_inputs.iter().map(|q| q.local_id.clone()).collect();
+            for v in &p.inputs {
+                let raw = v["quest"].clone();
+                let lid = raw["id"].as_str().unwrap_or("").to_string();
+                if sent.contains(&lid) {
+                    continue;
+                }
+                q_inputs.push(FtbQInput {
+                    local_id: lid,
+                    role: role_of(v["role"].as_str().unwrap_or("")),
+                    section_name: v["section"].as_str().map(String::from),
+                    raw,
+                });
+            }
+        }
+    }
+    q_inputs.extend(new_inputs);
+    if q_inputs.len() > FTB_MAX_QUESTS_PER_CHAPTER {
+        return Err(format!("A chapter can hold at most {FTB_MAX_QUESTS_PER_CHAPTER} quests: start a new chapter for the rest."));
     }
 
     let mut local_ids: HashSet<String> = HashSet::new();
@@ -1665,8 +1896,35 @@ pub fn write_ftb_quests(args: &Value) -> Result<Value, String> {
         }
     }
 
-    // Allocate hex IDs
+    // Allocate hex IDs. Writing a chapter again frees its own old ids first, so every quest keeps its
+    // id (players keep their progress and other chapters' links to it still work).
     let mut taken = collect_all_ftb_ids(&root);
+    if let Some(p) = &prev {
+        let mut own = HashSet::new();
+        if let Ok(t) = std::fs::read_to_string(root.join("chapters").join(format!("{}.snbt", p.file))) {
+            collect_hex_ids_in_text(&t, &mut own);
+        }
+        for t in &p.tables {
+            if let Ok(text) = std::fs::read_to_string(root.join("reward_tables").join(format!("{t}.snbt"))) {
+                collect_hex_ids_in_text(&text, &mut own);
+            }
+        }
+        own.remove(&p.chapter_id.to_uppercase());
+        for id in own {
+            taken.remove(&id);
+        }
+    }
+    // Quests that came with the pack (any chapter), so new quests can continue its progression.
+    let book_quest_ids: HashMap<String, String> = if root.join("chapters").is_dir() {
+        load_quest_tree(&game_dir)
+            .chapters
+            .iter()
+            .filter(|c| c.system == "FTB Quests")
+            .flat_map(|c| c.quests.iter().map(|q| (q.id.to_uppercase(), q.id.clone())))
+            .collect()
+    } else {
+        HashMap::new()
+    };
     let chapter_id = manifest
         .chapters
         .get(&chapter)
@@ -1681,7 +1939,14 @@ pub fn write_ftb_quests(args: &Value) -> Result<Value, String> {
 
     let mut q_hex: BTreeMap<String, String> = BTreeMap::new();
     for qi in &q_inputs {
-        let hex = alloc_ftb_id(&format!("quest:{chapter}:{}", qi.local_id), &mut taken);
+        let old = prev.as_ref().and_then(|p| p.quest_ids.get(&qi.local_id)).cloned();
+        let hex = match old {
+            Some(h) => {
+                taken.insert(h.to_uppercase());
+                h
+            }
+            None => alloc_ftb_id(&format!("quest:{chapter}:{}", qi.local_id), &mut taken),
+        };
         q_hex.insert(qi.local_id.clone(), hex);
     }
 
@@ -1700,18 +1965,27 @@ pub fn write_ftb_quests(args: &Value) -> Result<Value, String> {
                 if ds == qi.local_id {
                     return Err(format!("quest \"{}\": cannot depend on itself.", qi.local_id));
                 }
+                let ds = ds.trim();
                 if let Some(h) = q_hex.get(ds) {
                     deps_hex.push(h.clone());
                     local_deps.push(ds.to_string());
+                } else if let Some(h) = book_quest_ids.get(&ds.to_uppercase()).filter(|_| ds.len() == 16) {
+                    // A quest that's already in the book (from read_quest_book), e.g. one that came with the pack.
+                    deps_hex.push(h.clone());
                 } else if let Some((other_ch, other_q)) = ds.split_once('/') {
                     let h = manifest
                         .chapters
                         .get(other_ch)
                         .and_then(|c| c.quest_ids.get(other_q))
-                        .ok_or_else(|| format!("quest \"{}\": cross-chapter dependency \"{ds}\" not found.", qi.local_id))?;
+                        .ok_or_else(|| format!("quest \"{}\": cross-chapter dependency \"{ds}\" not found. Use \"Chapter/quest_id\" for a chapter Packpilot wrote, or the 16-character id from read_quest_book for any other quest.", qi.local_id))?;
                     deps_hex.push(h.clone());
                 } else {
-                    return Err(format!("quest \"{}\": dependency \"{ds}\" not found in this chapter.", qi.local_id));
+                    let ids: Vec<&str> = q_hex.keys().map(String::as_str).collect();
+                    return Err(format!(
+                        "quest \"{}\": dependency \"{ds}\" not found. In this chapter use one of: {}; a quest in another chapter needs its 16-character id from read_quest_book.",
+                        qi.local_id,
+                        ids.join(", ")
+                    ));
                 }
             }
         }
@@ -1889,9 +2163,9 @@ pub fn write_ftb_quests(args: &Value) -> Result<Value, String> {
                             ("loot_size".into(), Snbt::Int(1)),
                             ("rewards".into(), Snbt::List(t_rews)),
                         ];
-                        if v21 {
+                        if use_lang {
                             let lk = format!("reward_table.{tid}.title");
-                            lang.insert(lk.clone(), Snbt::Str(format!("{chapter}: Choice")));
+                            lang_changes.push((lk.clone(), Some(Snbt::Str(format!("{chapter}: Choice")))));
                             lang_keys_added.push(lk);
                         } else {
                             tfields.push(("title".into(), Snbt::Str(format!("{chapter}: Choice"))));
@@ -1941,20 +2215,20 @@ pub fn write_ftb_quests(args: &Value) -> Result<Value, String> {
             .map(|a| a.iter().filter_map(|v| v.as_str()).map(|s| s.to_string()).take(12).collect())
             .unwrap_or_default();
 
-        if v21 {
+        if use_lang {
             if let Some(t) = title {
                 let k = format!("quest.{qid}.title");
-                lang.insert(k.clone(), Snbt::Str(t));
+                lang_changes.push((k.clone(), Some(Snbt::Str(t))));
                 lang_keys_added.push(k);
             }
             if let Some(s) = subtitle {
                 let k = format!("quest.{qid}.quest_subtitle");
-                lang.insert(k.clone(), Snbt::Str(s));
+                lang_changes.push((k.clone(), Some(Snbt::Str(s))));
                 lang_keys_added.push(k);
             }
             if !desc.is_empty() {
                 let k = format!("quest.{qid}.quest_desc");
-                lang.insert(k.clone(), Snbt::List(desc.into_iter().map(Snbt::Str).collect()));
+                lang_changes.push((k.clone(), Some(Snbt::List(desc.into_iter().map(Snbt::Str).collect()))));
                 lang_keys_added.push(k);
             }
         } else {
@@ -2020,9 +2294,9 @@ pub fn write_ftb_quests(args: &Value) -> Result<Value, String> {
     if let Some(ic) = chapter_icon {
         ch_fields.push(("icon".into(), ftb_icon_val(v21, &ic)));
     }
-    if v21 {
+    if use_lang {
         let lk = format!("chapter.{chapter_id}.title");
-        lang.insert(lk.clone(), Snbt::Str(chapter.clone()));
+        lang_changes.push((lk.clone(), Some(Snbt::Str(chapter.clone()))));
         lang_keys_added.push(lk);
     } else {
         ch_fields.push(("title".into(), Snbt::Str(chapter.clone())));
@@ -2036,11 +2310,24 @@ pub fn write_ftb_quests(args: &Value) -> Result<Value, String> {
         table_names.push(tname);
     }
     write_atomic(&root.join("chapters").join(format!("{file_base}.snbt")), &format!("{}\n", format_snbt(&Snbt::Obj(ch_fields), 0)))?;
-    write_ftb_chapter_groups(&root, &manifest, v21, &mut lang)?;
-    if v21 {
-        write_ftb_lang(&root, &lang)?;
+    // What the earlier version of this chapter left behind: choice tables and texts it no longer uses.
+    if let Some(p) = &prev {
+        for t in p.tables.iter().filter(|t| !table_names.contains(t)) {
+            let _ = std::fs::remove_file(root.join("reward_tables").join(format!("{t}.snbt")));
+        }
+        for k in p.lang_keys.iter().filter(|k| !lang_keys_added.contains(k)) {
+            lang_changes.push((k.clone(), None));
+        }
+    }
+    write_ftb_chapter_groups(&root, &manifest, use_lang, &mut lang_changes)?;
+    if use_lang {
+        ftb_lang_apply(&root, &lang_changes, &ftb_lang_target(&root, &file_base))?;
     }
 
+    let inputs: Vec<Value> = q_inputs
+        .iter()
+        .map(|q| json!({"role": q.role, "section": q.section_name, "quest": q.raw}))
+        .collect();
     manifest.chapters.insert(
         chapter.clone(),
         FtbChapterRec {
@@ -2051,6 +2338,7 @@ pub fn write_ftb_quests(args: &Value) -> Result<Value, String> {
             tables: table_names,
             quest_ids: q_hex.clone(),
             lang_keys: lang_keys_added,
+            inputs,
         },
     );
     write_atomic(&root.join(".modbot-ftbquests.json"), &format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap_or_default()))?;
@@ -2059,11 +2347,14 @@ pub fn write_ftb_quests(args: &Value) -> Result<Value, String> {
         "success": true,
         "system": "ftbquests",
         "format": if v21 { "v2101 (1.21+)" } else { "v2001 (1.20.x)" },
+        "textsIn": if use_lang { "translation files (lang/)" } else { "chapter file" },
         "chapter": chapter,
         "chapterId": chapter_id,
         "group": group_name,
+        "questsInChapter": q_hex.len(),
         "questsWritten": q_hex.len(),
         "questIds": q_hex,
+        "next": "Call read_quest_book with this chapter to confirm it, then tell the user to open a world (close the game first if it was open). To add more quests to this chapter later call write_ftb_quests again with the same chapter and append:true.",
     }))
 }
 
@@ -2225,53 +2516,17 @@ fn inline_snbt_field(line: &str, key: &str) -> Option<String> {
     (!raw.is_empty() && raw != "{" && raw != "[").then(|| raw.to_string())
 }
 
-fn read_ftb_lang_file(path: &Path, map: &mut BTreeMap<String, Snbt>) {
-    let Ok(text) = std::fs::read_to_string(path) else { return };
-    let mut lines = text.lines().peekable();
-    while let Some(raw) = lines.next() {
-        let l = raw.trim();
-        if l.is_empty() || l == "{" || l == "}" {
-            continue;
-        }
-        let Some((k_raw, v_raw)) = l.split_once(':') else { continue };
-        let key = unquote_snbt(k_raw);
-        let v_trim = v_raw.trim();
-        if v_trim == "[" {
-            let mut arr = vec![];
-            while let Some(item_line) = lines.next() {
-                let it = item_line.trim();
-                if it == "]" || it == "]," {
-                    break;
-                }
-                let s = unquote_snbt(it.trim_end_matches(','));
-                if !s.is_empty() {
-                    arr.push(Snbt::Str(s));
-                }
-            }
-            if !key.is_empty() {
-                map.insert(key, Snbt::List(arr));
-            }
-        } else if !key.is_empty() {
-            let val = unquote_snbt(v_trim.trim_end_matches(','));
-            if !val.is_empty() {
-                map.insert(key, Snbt::Str(val));
-            }
-        }
-    }
-}
-
-/// Load FTB Quests language entries from `lang/en_us.snbt`, `lang/en_us/chapters/*.snbt`, and `pt_br` overrides.
+/// Load FTB Quests texts: English first, then Portuguese over it (single files and per-chapter folders).
 fn load_ftb_view_lang(root: &Path) -> BTreeMap<String, Snbt> {
-    let mut map = read_ftb_lang_lines(root);
+    let mut map = BTreeMap::new();
+    let files = ftb_lang_files(root);
     for locale in ["en_us", "pt_br"] {
-        read_ftb_lang_file(&root.join("lang").join(format!("{locale}.snbt")), &mut map);
-        let ch_dir = root.join("lang").join(locale).join("chapters");
-        if let Ok(rd) = std::fs::read_dir(ch_dir) {
-            for e in rd.flatten() {
-                if e.path().extension().and_then(|s| s.to_str()) == Some("snbt") {
-                    read_ftb_lang_file(&e.path(), &mut map);
-                }
-            }
+        let dir = root.join("lang").join(locale);
+        for f in files.iter().filter(|f| f.file_stem().and_then(|s| s.to_str()) == Some(locale) && f.parent() == Some(&root.join("lang"))) {
+            read_ftb_lang_file(f, &mut map);
+        }
+        for f in files.iter().filter(|f| f.starts_with(&dir)) {
+            read_ftb_lang_file(f, &mut map);
         }
     }
     map
@@ -2956,6 +3211,346 @@ pub fn rename_chapter(game_dir: &Path, system: &str, source_file: &str, new_name
     write_atomic(path, &format!("{}\n", out.join("\n")))
 }
 
+// ---------- AI tools: read the whole quest book and edit existing quests ----------
+
+fn chapter_stem(c: &QuestChapterView) -> String {
+    Path::new(&c.source_file).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+fn find_chapter<'a>(tree: &'a QuestTreeView, wanted: &str) -> Result<&'a QuestChapterView, String> {
+    let w = strip_mc_codes(wanted).trim().to_lowercase();
+    let all = || tree.chapters.iter().map(|c| format!("\"{}\" ({})", c.name, c.system)).collect::<Vec<_>>().join(", ");
+    if tree.chapters.is_empty() {
+        return Err("This pack has no quest chapters yet. Create one with write_ftb_quests (FTB Quests) or write_quests (Odyssey Quests).".into());
+    }
+    let exact: Vec<&QuestChapterView> =
+        tree.chapters.iter().filter(|c| strip_mc_codes(&c.name).to_lowercase() == w || c.id.to_lowercase() == w || chapter_stem(c) == w).collect();
+    if exact.len() == 1 {
+        return Ok(exact[0]);
+    }
+    let part: Vec<&QuestChapterView> = tree.chapters.iter().filter(|c| strip_mc_codes(&c.name).to_lowercase().contains(&w)).collect();
+    if part.len() == 1 {
+        return Ok(part[0]);
+    }
+    if exact.len() > 1 || part.len() > 1 {
+        return Err(format!("More than one chapter matches \"{wanted}\". Use the exact name or file. Chapters: {}", all()));
+    }
+    Err(format!("No chapter called \"{wanted}\". Chapters in this pack: {}", all()))
+}
+
+fn find_quest<'a>(ch: &'a QuestChapterView, id: &str, title: &str) -> Result<&'a QuestNodeView, String> {
+    let id = id.trim();
+    if !id.is_empty() {
+        if let Some(q) = ch.quests.iter().find(|q| q.id.eq_ignore_ascii_case(id)) {
+            return Ok(q);
+        }
+    }
+    let key = if title.trim().is_empty() { id.to_lowercase() } else { strip_mc_codes(title).trim().to_lowercase() };
+    if key.is_empty() {
+        return Err("Pass quest_id (from read_quest_book) or quest (the quest's title).".into());
+    }
+    let exact: Vec<&QuestNodeView> = ch.quests.iter().filter(|q| strip_mc_codes(&q.title).to_lowercase() == key).collect();
+    if exact.len() == 1 {
+        return Ok(exact[0]);
+    }
+    let part: Vec<&QuestNodeView> = ch.quests.iter().filter(|q| strip_mc_codes(&q.title).to_lowercase().contains(&key)).collect();
+    if part.len() == 1 {
+        return Ok(part[0]);
+    }
+    let list: Vec<String> = ch.quests.iter().take(60).map(|q| format!("{} = \"{}\"", q.id, q.title)).collect();
+    Err(format!(
+        "{} quest in \"{}\" matches \"{}\". Use quest_id. Quests: {}",
+        if exact.len() + part.len() > 1 { "More than one" } else { "No" },
+        ch.name,
+        if title.trim().is_empty() { id } else { title.trim() },
+        list.join("; ")
+    ))
+}
+
+/// Keep a copy of a quest file before the AI changes it (`.packpilot-backups/quests/`).
+fn backup_quest_file(game_dir: &Path, path: &Path) -> Option<String> {
+    let dir = game_dir.join(".packpilot-backups").join("quests");
+    std::fs::create_dir_all(&dir).ok()?;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let mut name = format!("{}-{nanos:09}-{}", crate::storage::now_secs(), path.file_name()?.to_string_lossy());
+    let mut n = 1;
+    while dir.join(&name).exists() {
+        name = format!("{}-{nanos:09}-{n}-{}", crate::storage::now_secs(), path.file_name()?.to_string_lossy());
+        n += 1;
+    }
+    std::fs::copy(path, dir.join(&name)).ok()?;
+    Some(name)
+}
+
+/// Lines (start "{", end "}") of the FTB quest block whose `id` is `quest_id`.
+fn ftb_quest_range(lines: &[String], quest_id: &str) -> Option<(usize, usize)> {
+    let mut i = 0;
+    let mut in_quests = false;
+    while i < lines.len() {
+        let indent = lines[i].bytes().take_while(|&b| b == b'\t').count();
+        let t = lines[i].trim();
+        if indent == 1 {
+            if t == "quests: [" {
+                in_quests = true;
+            } else if t == "]" {
+                in_quests = false;
+            }
+        } else if in_quests && indent == 2 && t == "{" {
+            let start = i;
+            let mut j = i + 1;
+            let mut matched = false;
+            while j < lines.len() {
+                let ind = lines[j].bytes().take_while(|&b| b == b'\t').count();
+                let lt = lines[j].trim();
+                if ind == 2 && lt == "}" {
+                    break;
+                }
+                if ind == 3 {
+                    if let Some(r) = lt.strip_prefix("id:") {
+                        if unquote_snbt(r).eq_ignore_ascii_case(quest_id) {
+                            matched = true;
+                        }
+                    }
+                }
+                j += 1;
+            }
+            if matched && j < lines.len() {
+                return Some((start, j));
+            }
+            i = j;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Tool: `read_quest_book` — every chapter of every quest system, with real quest ids.
+pub fn read_quest_book(args: &Value) -> Result<Value, String> {
+    let game_dir = assert_game_dir(args["game_dir"].as_str().unwrap_or(""))?;
+    let tree = load_quest_tree(&game_dir);
+    let wanted = args["chapter"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let mut chapters = vec![];
+    match wanted {
+        Some(w) => {
+            let ch = find_chapter(&tree, w)?;
+            let quests: Vec<Value> = ch
+                .quests
+                .iter()
+                .map(|q| {
+                    json!({
+                        "id": q.id, "title": q.title, "subtitle": q.subtitle, "description": q.description,
+                        "icon": q.icon_id, "dependsOn": q.depends_on, "tasks": q.tasks, "rewards": q.rewards,
+                    })
+                })
+                .collect();
+            chapters.push(json!({"name": ch.name, "system": ch.system, "file": chapter_stem(ch), "questCount": ch.quests.len(), "quests": quests}));
+        }
+        None => {
+            for ch in &tree.chapters {
+                let titles: Vec<String> = ch.quests.iter().take(40).map(|q| format!("{} = {}", q.id, q.title)).collect();
+                chapters.push(json!({
+                    "name": ch.name, "system": ch.system, "file": chapter_stem(ch),
+                    "questCount": ch.quests.len(), "quests": titles,
+                }));
+            }
+        }
+    }
+    let mut log_errors = scan_log_errors(&game_dir, "ftbquests");
+    log_errors.extend(scan_log_errors(&game_dir, "heracles"));
+    Ok(json!({
+        "gameDir": game_dir.to_string_lossy(),
+        "ftbQuestsInstalled": tree.ftb_installed,
+        "odysseyQuestsInstalled": tree.heracles_installed,
+        "chapters": chapters,
+        "loadErrors": log_errors,
+        "next": if wanted.is_some() {
+            "To change one of these quests use edit_quest with its id. To add quests to an FTB chapter Packpilot made, call write_ftb_quests again with the same chapter name; for a chapter that came with the pack, create a new chapter instead of rewriting it."
+        } else {
+            "Call read_quest_book again with chapter for full details (tasks, rewards, texts) before editing."
+        },
+    }))
+}
+
+/// Tool: `edit_quest` — change an existing quest (any chapter, including ones that came with the
+/// pack): its texts, an item it asks for or gives, remove it, or rename its chapter.
+pub fn edit_quest(args: &Value) -> Result<Value, String> {
+    let game_dir = assert_game_dir(args["game_dir"].as_str().unwrap_or(""))?;
+    let chapter = args["chapter"].as_str().unwrap_or("").trim();
+    if chapter.is_empty() {
+        return Err("Pass chapter (its name from read_quest_book).".into());
+    }
+    let tree = load_quest_tree(&game_dir);
+    let ch = find_chapter(&tree, chapter)?.clone();
+    let is_ftb = ch.system == "FTB Quests";
+    let mut done: Vec<String> = vec![];
+    let mut backups: Vec<String> = vec![];
+
+    // Rename the chapter.
+    if let Some(new_name) = args["new_chapter_name"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        if !is_ftb {
+            return Err("Odyssey Quests chapters are renamed with write_quests (write the chapter under the new name, then quests:[] on the old one).".into());
+        }
+        backups.extend(backup_quest_file(&game_dir, Path::new(&ch.source_file)));
+        rename_chapter(&game_dir, &ch.system, &ch.source_file, new_name)?;
+        let root = game_dir.join("config").join("ftbquests").join("quests");
+        if ftb_uses_lang(&root) {
+            let stem = Path::new(&ch.source_file).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            ftb_lang_apply(&root, &[(format!("chapter.{}.title", ch.id), Some(Snbt::Str(new_name.to_string())))], &ftb_lang_target(&root, &stem))?;
+        }
+        // Keep Packpilot's own record in step, so later writes find the chapter under its new name.
+        let mut manifest = load_ftb_manifest(&root);
+        if let Some(old_key) = manifest.chapters.iter().find(|(_, r)| r.chapter_id.eq_ignore_ascii_case(&ch.id)).map(|(k, _)| k.clone()) {
+            if let Some(rec) = manifest.chapters.remove(&old_key) {
+                manifest.chapters.insert(new_name.to_string(), rec);
+                write_atomic(&root.join(".modbot-ftbquests.json"), &format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap_or_default()))?;
+            }
+        }
+        done.push(format!("chapter renamed to \"{new_name}\""));
+    }
+
+    let has_quest_arg = args["quest_id"].as_str().map_or(false, |s| !s.trim().is_empty()) || args["quest"].as_str().map_or(false, |s| !s.trim().is_empty());
+    if !has_quest_arg {
+        if done.is_empty() {
+            return Err("Say which quest to change (quest_id or quest), or pass new_chapter_name.".into());
+        }
+        return Ok(json!({"success": true, "chapter": ch.name, "changed": done, "backups": backups, "next": "Restart the game (or /reload in FTB edit mode) to see it."}));
+    }
+    let q = find_quest(&ch, args["quest_id"].as_str().unwrap_or(""), args["quest"].as_str().unwrap_or(""))?.clone();
+
+    // Remove the quest (and every link to it).
+    if args["remove"].as_bool() == Some(true) {
+        if is_ftb {
+            let path = Path::new(&ch.source_file);
+            backups.extend(backup_quest_file(&game_dir, path));
+            let text = std::fs::read_to_string(path).map_err(|e| format!("Falha ao ler capítulo: {e}"))?;
+            let lines: Vec<String> = text.lines().map(String::from).collect();
+            let (start, end) = ftb_quest_range(&lines, &q.id).ok_or_else(|| format!("Quest {} not found in the chapter file.", q.id))?;
+            let quoted = format!("\"{}\"", q.id);
+            let mut out: Vec<String> = vec![];
+            for (n, l) in lines.iter().enumerate() {
+                if n >= start && n <= end {
+                    continue;
+                }
+                if l.trim().eq_ignore_ascii_case(&quoted) {
+                    continue;
+                }
+                if l.contains("dependencies:") && l.contains(&quoted) {
+                    let cleaned = l.replace(&format!("{quoted}, "), "").replace(&format!(", {quoted}"), "").replace(&quoted, "");
+                    out.push(cleaned);
+                    continue;
+                }
+                out.push(l.clone());
+            }
+            write_atomic(path, &format!("{}\n", out.join("\n")))?;
+        } else {
+            let on_disk = scan_heracles_disk(&game_dir.join("config/heracles/quests"));
+            let path = on_disk.get(&q.id).ok_or_else(|| format!("Quest {} not found on disk.", q.id))?.clone();
+            backups.extend(backup_quest_file(&game_dir, &path));
+            std::fs::remove_file(&path).map_err(|e| format!("Não consegui remover a missão: {e}"))?;
+            for (_, other) in on_disk.iter().filter(|(id, _)| **id != q.id) {
+                let Ok(t) = std::fs::read_to_string(other) else { continue };
+                let Ok(mut v) = serde_json::from_str::<Value>(&t) else { continue };
+                if let Some(deps) = v["dependencies"].as_array_mut() {
+                    let before = deps.len();
+                    deps.retain(|d| d.as_str() != Some(q.id.as_str()));
+                    if deps.len() != before {
+                        let _ = write_atomic(other, &format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_default()));
+                    }
+                }
+            }
+        }
+        done.push(format!("quest \"{}\" removed", q.title));
+        return Ok(json!({"success": true, "chapter": ch.name, "quest": q.id, "changed": done, "backups": backups, "next": "Restart the game to see it."}));
+    }
+
+    // Swap an item the quest asks for or gives (checked against the installed mods).
+    if let Some(rep) = args["replace_item"].as_object() {
+        let from = rep.get("from").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let to_raw = rep.get("to").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if from.is_empty() || to_raw.is_empty() {
+            return Err("replace_item needs from and to (item ids like minecraft:iron_ingot).".into());
+        }
+        // "iron_ingot" means "minecraft:iron_ingot", as in the game.
+        let from = if from.contains(':') { from } else { format!("minecraft:{from}") };
+        let reg = scan_registry(&game_dir, args["mc_version"].as_str());
+        let to = reg.check_resource("item", &to_raw, "replace_item.to", false)?;
+        let (from_q, to_q) = (format!("\"{from}\""), format!("\"{to}\""));
+        if is_ftb {
+            let path = Path::new(&ch.source_file);
+            let text = std::fs::read_to_string(path).map_err(|e| format!("Falha ao ler capítulo: {e}"))?;
+            let mut lines: Vec<String> = text.lines().map(String::from).collect();
+            let (start, end) = ftb_quest_range(&lines, &q.id).ok_or_else(|| format!("Quest {} not found in the chapter file.", q.id))?;
+            let mut hits = 0;
+            for l in lines.iter_mut().take(end + 1).skip(start) {
+                if l.contains(&from_q) {
+                    hits += l.matches(&from_q).count();
+                    *l = l.replace(&from_q, &to_q);
+                }
+            }
+            if hits == 0 {
+                return Err(format!("Quest \"{}\" doesn't use {from}. Its tasks: {:?}; rewards: {:?}", q.title, q.tasks, q.rewards));
+            }
+            backups.extend(backup_quest_file(&game_dir, path));
+            write_atomic(path, &format!("{}\n", lines.join("\n")))?;
+        } else {
+            let on_disk = scan_heracles_disk(&game_dir.join("config/heracles/quests"));
+            let path = on_disk.get(&q.id).ok_or_else(|| format!("Quest {} not found on disk.", q.id))?.clone();
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("Falha ao ler missão: {e}"))?;
+            if !text.contains(&from_q) {
+                return Err(format!("Quest \"{}\" doesn't use {from}.", q.title));
+            }
+            backups.extend(backup_quest_file(&game_dir, &path));
+            write_atomic(&path, &text.replace(&from_q, &to_q))?;
+        }
+        done.push(format!("{from} → {to}"));
+    }
+
+    // Texts: whatever isn't given stays as it is.
+    let new_title = args["title"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let new_sub = args["subtitle"].as_str().map(str::trim);
+    let new_desc: Option<String> = match &args["description"] {
+        Value::Array(a) => Some(a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("\n")),
+        Value::String(s) => Some(s.clone()),
+        _ => None,
+    };
+    if new_title.is_some() || new_sub.is_some() || new_desc.is_some() {
+        let title = new_title.map(String::from).unwrap_or_else(|| q.title.clone());
+        let sub = new_sub.map(String::from).unwrap_or_else(|| q.subtitle.clone());
+        let desc = new_desc.clone().unwrap_or_else(|| q.description.join("\n"));
+        if is_ftb {
+            backups.extend(backup_quest_file(&game_dir, Path::new(&ch.source_file)));
+        }
+        update_quest_text(&game_dir, &ch.system, &ch.source_file, &q.id, &title, &sub, &desc)?;
+        if is_ftb {
+            // FTB Quests 1.21 keeps texts in translation files (English, Portuguese, sometimes one file
+            // per chapter), and those win over the chapter file: change the text in every one that has it.
+            let root = game_dir.join("config").join("ftbquests").join("quests");
+            if ftb_uses_lang(&root) {
+                let mut changes: Vec<(String, Option<Snbt>)> = vec![];
+                if let Some(t) = new_title {
+                    changes.push((format!("quest.{}.title", q.id), Some(Snbt::Str(t.to_string()))));
+                }
+                if let Some(s) = new_sub {
+                    let k = format!("quest.{}.quest_subtitle", q.id);
+                    changes.push((k, if s.is_empty() { None } else { Some(Snbt::Str(s.to_string())) }));
+                }
+                if let Some(d) = new_desc.as_ref() {
+                    let k = format!("quest.{}.quest_desc", q.id);
+                    let lines: Vec<Snbt> = d.lines().map(|l| Snbt::Str(l.to_string())).collect();
+                    changes.push((k, if d.trim().is_empty() { None } else { Some(Snbt::List(lines)) }));
+                }
+                let stem = Path::new(&ch.source_file).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                ftb_lang_apply(&root, &changes, &ftb_lang_target(&root, &stem))?;
+            }
+        }
+        done.push("texts updated".into());
+    }
+    if done.is_empty() {
+        return Err("Nothing to change: pass title, subtitle, description, replace_item, remove or new_chapter_name.".into());
+    }
+    Ok(json!({"success": true, "chapter": ch.name, "quest": q.id, "title": new_title.unwrap_or(&q.title), "changed": done, "backups": backups, "next": "Restart the game to see the change."}))
+}
+
 fn hex16(seed: &str) -> String {
     let mut h = sha1_smol::Sha1::new();
     h.update(seed.as_bytes());
@@ -2972,8 +3567,9 @@ pub fn create_chapter_starter(game_dir: &Path, title: &str) -> Result<String, St
     let ftb_dir = game_dir.join("config/ftbquests/quests");
     if heracles_dir.is_dir() && !ftb_dir.is_dir() {
         write_quests(&json!({
-            "gameDir": game_dir.to_string_lossy(),
+            "game_dir": game_dir.to_string_lossy(),
             "chapter": clean,
+            "append": true,
             "quests": [{
                 "id": "inicio",
                 "title": clean,
@@ -2981,10 +3577,37 @@ pub fn create_chapter_starter(game_dir: &Path, title: &str) -> Result<String, St
                 "description": ["Complete esta etapa para abrir o restante da trilha."],
                 "icon": "minecraft:book",
                 "tasks": [{"kind": "manual", "text": "Ler e começar o capítulo"}],
-                "rewards": [{"kind": "xp", "xp": 25}]
+                "rewards": [{"kind": "xp", "points": 25}]
             }]
         }))?;
         return Ok(clean.to_string());
+    }
+    // The chapter goes through the same writer the AI uses, so the AI can grow it later (append).
+    let ftb_root = game_dir.join("config/ftbquests/quests");
+    let manifest = load_ftb_manifest(&ftb_root);
+    let taken_by_pack = load_quest_tree(game_dir).chapters.iter().any(|c| c.system == "FTB Quests" && strip_ftb_codes(&c.name).eq_ignore_ascii_case(clean));
+    if manifest.chapters.contains_key(clean) || taken_by_pack {
+        return Err(format!("Já existe um capítulo chamado \"{clean}\". Escolha outro nome."));
+    }
+    let (pack_mc, _) = crate::libfix::pack_versions(game_dir);
+    if let Some(mc) = pack_mc.filter(|_| clean.chars().count() <= 48 && !clean.contains('/') && !clean.contains('\\')) {
+        let written = write_ftb_quests(&json!({
+            "game_dir": game_dir.to_string_lossy(),
+            "mc_version": mc,
+            "chapter": clean,
+            "archetype": "ladder",
+            "start": {
+                "id": "inicio",
+                "title": clean,
+                "subtitle": "Primeiro passo",
+                "description": ["Complete esta missão para iniciar o capítulo."],
+                "tasks": [{"kind": "checkmark"}],
+                "rewards": [{"kind": "xp", "points": 25}]
+            }
+        }));
+        if written.is_ok() {
+            return Ok(clean.to_string());
+        }
     }
     // FTB Quests starter SNBT chapter
     std::fs::create_dir_all(ftb_dir.join("chapters")).map_err(|e| format!("Falha ao criar pasta: {e}"))?;
@@ -3117,6 +3740,137 @@ mod tests {
         assert_eq!(listed["chapters"][0]["modbot"], json!(true));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ai_reads_and_edits_a_chapter_that_came_with_the_pack() {
+        let root = tmp_dir("edit");
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        write_fake_jar(&root.join("mods/ftb-quests.jar"), "ftbquests", "ftbquests", json!({}), &[]);
+        write_fake_jar(&root.join("mods/mymod.jar"), "mymod", "mymod", json!({"item.mymod.ruby": "Ruby"}), &[]);
+        let ch_dir = root.join("config/ftbquests/quests/chapters");
+        std::fs::create_dir_all(&ch_dir).unwrap();
+        let chapter = "{\n\tid: \"1111111111111111\"\n\tgroup: \"\"\n\torder_index: 0\n\tfilename: \"start\"\n\ttitle: \"Start\"\n\tquests: [\n\t\t{\n\t\t\ttitle: \"Get Iron\"\n\t\t\tx: 0.0d\n\t\t\ty: 0.0d\n\t\t\tid: \"0AAAAAAAAAAAAAA1\"\n\t\t\ttasks: [{\n\t\t\t\tid: \"0BBBBBBBBBBBBBB1\"\n\t\t\t\ttype: \"item\"\n\t\t\t\titem: \"minecraft:iron_ingot\"\n\t\t\t\tcount: 4L\n\t\t\t}]\n\t\t}\n\t\t{\n\t\t\ttitle: \"Get Gem\"\n\t\t\tx: 2.0d\n\t\t\ty: 0.0d\n\t\t\tdependencies: [\"0AAAAAAAAAAAAAA1\"]\n\t\t\tid: \"0AAAAAAAAAAAAAA2\"\n\t\t\ttasks: [{\n\t\t\t\tid: \"0BBBBBBBBBBBBBB2\"\n\t\t\t\ttype: \"item\"\n\t\t\t\titem: \"minecraft:diamond\"\n\t\t\t}]\n\t\t}\n\t]\n}\n";
+        std::fs::write(ch_dir.join("start.snbt"), chapter).unwrap();
+        let gd = root.to_string_lossy().to_string();
+
+        let book = read_quest_book(&json!({"game_dir": gd})).unwrap();
+        assert_eq!(book["chapters"][0]["name"], json!("Start"));
+        assert_eq!(book["chapters"][0]["questCount"], json!(2));
+        let full = read_quest_book(&json!({"game_dir": gd, "chapter": "start"})).unwrap();
+        assert_eq!(full["chapters"][0]["quests"][1]["title"], json!("Get Gem"));
+
+        // A made-up item is refused with a hint; a real one is swapped in.
+        assert!(edit_quest(&json!({"game_dir": gd, "chapter": "Start", "quest": "Get Iron", "replace_item": {"from": "minecraft:iron_ingot", "to": "mymod:saphire"}})).is_err());
+        let r = edit_quest(&json!({"game_dir": gd, "chapter": "Start", "quest": "Get Iron", "replace_item": {"from": "minecraft:iron_ingot", "to": "mymod:ruby"}})).unwrap();
+        assert_eq!(r["success"], json!(true));
+        let text = std::fs::read_to_string(ch_dir.join("start.snbt")).unwrap();
+        assert!(text.contains("\"mymod:ruby\"") && !text.contains("iron_ingot"));
+
+        // Texts change, the rest stays.
+        edit_quest(&json!({"game_dir": gd, "chapter": "Start", "quest_id": "0AAAAAAAAAAAAAA2", "title": "Shiny Gem", "description": ["Find one.", "Deep down."]})).unwrap();
+        let text = std::fs::read_to_string(ch_dir.join("start.snbt")).unwrap();
+        assert!(text.contains("title: \"Shiny Gem\"") && text.contains("\"Deep down.\"") && text.contains("minecraft:diamond"));
+
+        // Removing a quest also removes the links to it.
+        edit_quest(&json!({"game_dir": gd, "chapter": "Start", "quest_id": "0AAAAAAAAAAAAAA1", "remove": true})).unwrap();
+        let text = std::fs::read_to_string(ch_dir.join("start.snbt")).unwrap();
+        assert!(!text.contains("0AAAAAAAAAAAAAA1"), "{text}");
+        let tree = load_quest_tree(&root);
+        assert_eq!(tree.chapters[0].quests.len(), 1);
+
+        edit_quest(&json!({"game_dir": gd, "chapter": "Start", "new_chapter_name": "Primeiros passos"})).unwrap();
+        assert_eq!(load_quest_tree(&root).chapters[0].name, "Primeiros passos");
+        assert!(root.join(".packpilot-backups/quests").read_dir().unwrap().count() >= 3);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A 1.21 pack keeps its texts in translation files: writing and editing quests must change only
+    /// the entries they own (never drop the pack's own texts), in every language that has them.
+    #[test]
+    fn ftb_lang_files_are_kept_and_chapters_grow_with_append() {
+        let root = tmp_dir("ftblang");
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        write_fake_jar(&root.join("mods/ftb-quests.jar"), "ftbquests", "ftbquests", json!({}), &[]);
+        let q = root.join("config/ftbquests/quests");
+        std::fs::create_dir_all(q.join("chapters")).unwrap();
+        std::fs::create_dir_all(q.join("lang")).unwrap();
+        let chapter = "{\n\tid: \"1111111111111111\"\n\tgroup: \"\"\n\torder_index: 0\n\tfilename: \"start\"\n\tquests: [\n\t\t{\n\t\t\tx: 0.0d\n\t\t\ty: 0.0d\n\t\t\tid: \"0AAAAAAAAAAAAAA1\"\n\t\t\ttasks: [{\n\t\t\t\tid: \"0BBBBBBBBBBBBBB1\"\n\t\t\t\ttype: \"checkmark\"\n\t\t\t}]\n\t\t}\n\t\t{\n\t\t\tx: 2.0d\n\t\t\ty: 0.0d\n\t\t\tdependencies: [\"0AAAAAAAAAAAAAA1\"]\n\t\t\tid: \"0AAAAAAAAAAAAAA2\"\n\t\t\ttasks: [{\n\t\t\t\tid: \"0BBBBBBBBBBBBBB2\"\n\t\t\t\ttype: \"checkmark\"\n\t\t\t}]\n\t\t}\n\t]\n}\n";
+        std::fs::write(q.join("chapters/start.snbt"), chapter).unwrap();
+        let en = "{\n\tchapter.1111111111111111.title: \"Start\"\n\tfile.0000000000000001.title: \"Pack Quests\"\n\tquest.0AAAAAAAAAAAAAA1.quest_desc: [\"Mine some iron.\"]\n\tquest.0AAAAAAAAAAAAAA1.title: \"Get Iron\"\n\tquest.0AAAAAAAAAAAAAA2.title: \"Get Gem\"\n}\n";
+        std::fs::write(q.join("lang/en_us.snbt"), en).unwrap();
+        std::fs::write(q.join("lang/pt_br.snbt"), "{\n\tquest.0AAAAAAAAAAAAAA2.title: \"Pegue a gema\"\n}\n").unwrap();
+        let gd = root.to_string_lossy().to_string();
+
+        // A new chapter continues the pack's progression and leaves the pack's texts alone.
+        let first = write_ftb_quests(&json!({
+            "game_dir": gd, "mc_version": "1.21.1", "chapter": "Extras",
+            "sections": [{"name": "Parte 1", "quests": [
+                {"id": "a", "title": "Alpha", "depends_on": ["0aaaaaaaaaaaaaa2"], "tasks": [{"kind": "checkmark"}]},
+                {"id": "b", "title": "Beta", "depends_on": ["a"], "tasks": [{"kind": "checkmark"}]}
+            ]}]
+        }))
+        .unwrap();
+        let en_after = std::fs::read_to_string(q.join("lang/en_us.snbt")).unwrap();
+        assert!(en_after.contains("quest.0AAAAAAAAAAAAAA1.quest_desc: [\"Mine some iron.\"]"), "{en_after}");
+        assert!(en_after.contains("file.0000000000000001.title: \"Pack Quests\""), "{en_after}");
+        assert!(en_after.contains("Alpha") && en_after.contains("Extras"), "{en_after}");
+        let extras = std::fs::read_to_string(q.join("chapters/mb_extras.snbt")).unwrap();
+        assert!(extras.contains("\"0AAAAAAAAAAAAAA2\""), "{extras}");
+
+        // append grows the chapter and keeps every quest id.
+        let second = write_ftb_quests(&json!({
+            "game_dir": gd, "mc_version": "1.21.1", "chapter": "Extras", "append": true,
+            "sections": [{"name": "Parte 2", "quests": [{"id": "c", "title": "Gamma", "depends_on": ["b"], "tasks": [{"kind": "checkmark"}]}]}]
+        }))
+        .unwrap();
+        assert_eq!(second["questsInChapter"], json!(3));
+        assert_eq!(second["questIds"]["a"], first["questIds"]["a"]);
+        assert_eq!(second["questIds"]["b"], first["questIds"]["b"]);
+        let tree = load_quest_tree(&root);
+        let ex = tree.chapters.iter().find(|c| c.name == "Extras").unwrap();
+        assert_eq!(ex.quests.len(), 3);
+
+        // Writing without append replaces the chapter, and its old texts go with it.
+        write_ftb_quests(&json!({
+            "game_dir": gd, "mc_version": "1.21.1", "chapter": "Extras",
+            "start": {"id": "a", "title": "Alpha 2", "tasks": [{"kind": "checkmark"}]}
+        }))
+        .unwrap();
+        let en_after = std::fs::read_to_string(q.join("lang/en_us.snbt")).unwrap();
+        assert!(en_after.contains("Alpha 2") && !en_after.contains("Gamma") && !en_after.contains("\"Beta\""), "{en_after}");
+        assert!(en_after.contains("Get Iron"));
+
+        // A chapter that came with the pack can't be overwritten.
+        assert!(write_ftb_quests(&json!({"game_dir": gd, "mc_version": "1.21.1", "chapter": "start", "start": {"id": "x", "title": "X", "tasks": [{"kind": "checkmark"}]}})).is_err());
+
+        // Editing a text changes it in English and in Portuguese, where the game reads it.
+        edit_quest(&json!({"game_dir": gd, "chapter": "Start", "quest_id": "0AAAAAAAAAAAAAA2", "title": "Gema brilhante"})).unwrap();
+        edit_quest(&json!({"game_dir": gd, "chapter": "Start", "quest_id": "0AAAAAAAAAAAAAA1", "description": ["Novo texto", "Linha 2"]})).unwrap();
+        let en_after = std::fs::read_to_string(q.join("lang/en_us.snbt")).unwrap();
+        let pt_after = std::fs::read_to_string(q.join("lang/pt_br.snbt")).unwrap();
+        assert!(en_after.contains("quest.0AAAAAAAAAAAAAA2.title: \"Gema brilhante\""), "{en_after}");
+        assert!(pt_after.contains("quest.0AAAAAAAAAAAAAA2.title: \"Gema brilhante\""), "{pt_after}");
+        assert!(en_after.contains("\"Linha 2\"") && !en_after.contains("Mine some iron"), "{en_after}");
+        let tree = load_quest_tree(&root);
+        let st = tree.chapters.iter().find(|c| c.name == "Start").unwrap();
+        assert!(st.quests.iter().any(|q| q.title == "Gema brilhante"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lang_parser_reads_every_layout() {
+        let lines: Vec<String> = "{\n\t\"quest.A.title\": \"Hi: there\"\n\tquest.A.quest_desc: [\n\t\t\"one\"\n\t\t\"two: x\"\n\t]\n\tquest.B.quest_desc: [\"a\", \"b \\\"q\\\"\"]\n}"
+            .lines()
+            .map(String::from)
+            .collect();
+        let e = parse_ftb_lang(&lines);
+        assert_eq!(e.len(), 3);
+        assert_eq!(e[0].key, "quest.A.title");
+        assert!(matches!(&e[0].val, Snbt::Str(s) if s == "Hi: there"));
+        assert!(matches!(&e[1].val, Snbt::List(v) if v.len() == 2));
+        assert_eq!((e[1].start, e[1].end), (2, 5));
+        assert!(matches!(&e[2].val, Snbt::List(v) if matches!(&v[1], Snbt::Str(s) if s == "b \"q\"")));
     }
 
     #[test]

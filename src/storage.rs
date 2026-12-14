@@ -86,9 +86,6 @@ pub struct Settings {
     pub dark: bool,
     pub mc_version: String,
     pub loader: String,
-    /// The person's own free CurseForge API key (console.curseforge.com); empty = CurseForge off.
-    #[serde(default)]
-    pub curseforge_api_key: String,
     /// The newest Packpilot release the person chose to ignore in the "nova versão" notice.
     #[serde(default)]
     pub dismissed_release: String,
@@ -110,7 +107,6 @@ impl Default for Settings {
             dark: true,
             mc_version: String::new(),
             loader: String::new(),
-            curseforge_api_key: String::new(),
             dismissed_release: String::new(),
             play_launcher: "auto".into(),
         }
@@ -118,14 +114,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The CurseForge key from Settings, or the CURSEFORGE_API_KEY environment variable.
-    pub fn curseforge_key(&self) -> String {
-        let k = self.curseforge_api_key.trim();
-        if !k.is_empty() {
-            return k.to_string();
-        }
-        std::env::var("CURSEFORGE_API_KEY").unwrap_or_default().trim().to_string()
-    }
     pub fn current(&self) -> ProviderConfig {
         let p = preset(&self.provider);
         let mut c = self.providers.get(&self.provider).cloned().unwrap_or_default();
@@ -344,13 +332,16 @@ pub struct Chat {
     pub created: u64,
     pub items: Vec<Item>,
     pub history: Vec<Msg>,
+    /// The modpack's game folder when this conversation was started from the Instalados tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_dir: Option<String>,
 }
 
 impl Chat {
     pub fn new() -> Self {
         let now = now_secs();
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-        Chat { id: format!("{}-{}", now, nanos), title: "Nova conversa".into(), created: now, items: vec![], history: vec![] }
+        Chat { id: format!("{}-{}", now, nanos), title: "Nova conversa".into(), created: now, items: vec![], history: vec![], pack_dir: None }
     }
 }
 

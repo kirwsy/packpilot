@@ -34,6 +34,9 @@ pub enum Event {
     ToolEnd { ok: bool, detail: String },
     ModpackPreview(crate::storage::ModpackPreview),
     Progress(String),
+    /// The AI asked for something that can't be undone: the app must ask the person on screen
+    /// and answer on `reply` (true = go ahead). The run waits for that answer.
+    Confirm { request: tools::Confirmation, reply: Sender<bool> },
     /// The run finished; carries the full history to keep for the next message.
     Done { history: Vec<Msg>, note: Option<String> },
     Failed { history: Vec<Msg>, error: String },
@@ -117,12 +120,18 @@ pub fn run(input: RunInput, tx: Sender<Event>, abort: Arc<AtomicBool>) {
             }
             let label = tools::label(&call.name, &call.args);
             let _ = tx.send(Event::ToolStart { label });
-            let (ok, text) = if call.args.get("__invalid_json").is_some() {
+            let declined = match tools::confirmation_for(&call.name, &call.args, &ctx) {
+                Some(request) => !ask_person(&tx, request, &abort),
+                None => false,
+            };
+            let (ok, text) = if declined {
+                (false, tools::declined_result(&call.name).to_string())
+            } else if call.args.get("__invalid_json").is_some() {
                 json_recoveries += 1;
                 let note = if json_recoveries > MAX_JSON_RECOVERIES {
                     "Your tool arguments were not valid JSON again. Answer the user in plain text instead."
                 } else {
-                    "Your tool arguments were not valid JSON. Call the tool again with a valid JSON object."
+                    "Your tool arguments were not valid JSON. Call the tool again with ONE valid JSON object: {\\\"name\\\": \\\"tool\\\", \\\"arguments\\\": {...}}, double quotes, line breaks inside strings written as \\\\n. For a long quest chapter, send fewer quests per call (append:true adds the rest)."
                 };
                 (false, format!("{{\"success\":false,\"error\":\"{note}\"}}"))
             } else {
@@ -145,6 +154,23 @@ pub fn run(input: RunInput, tx: Sender<Event>, abort: Arc<AtomicBool>) {
             let detail = tools::summarize(&call.name, ok, &text);
             let _ = tx.send(Event::ToolEnd { ok, detail });
             msgs.push(Msg::ToolResult { id: call.id, name: call.name, content: clip(&text, TOOL_RESULT_CHARS) });
+        }
+    }
+}
+
+/// Show `request` on screen and wait for the person's answer. Stopping the run, or the app
+/// going away, counts as no.
+fn ask_person(tx: &Sender<Event>, request: tools::Confirmation, abort: &AtomicBool) -> bool {
+    let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+    let _ = tx.send(Event::Progress("Esperando você confirmar na janela…".into()));
+    if tx.send(Event::Confirm { request, reply: reply_tx }).is_err() {
+        return false;
+    }
+    loop {
+        match reply_rx.recv_timeout(std::time::Duration::from_millis(200)) {
+            Ok(answer) => return answer && !abort.load(Ordering::SeqCst),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !abort.load(Ordering::SeqCst) => continue,
+            Err(_) => return false,
         }
     }
 }
@@ -258,11 +284,6 @@ pub fn focus_note(mode: &str) -> Option<String> {
 
 pub fn system_prompt(ctx: &ToolCtx) -> String {
     let setup = tools::setup_note(ctx);
-    let cf_note = if crate::storage::load_settings().curseforge_key().is_empty() {
-        "not connected (no API key) — and that's fine: don't call search_curseforge (it will only fail) and don't ask for a key. FTB mods (Library, Quests, Teams, Chunks…) install keylessly with complete_modpack. Only for some other mod that exists only on CurseForge, say once that they can download it from the CurseForge site (or paste a free key in Settings → CurseForge if they want the app to do it)."
-    } else {
-        "connected with the user's own API key: `search_curseforge` and `install_curseforge_mod` work."
-    };
     format!(
         r#"You are Packpilot, a desktop helper that installs Minecraft mods, shader packs, resource packs and Modrinth modpacks, builds custom packs with quest lines, tweaks game/mod/shader configs, fixes crashes, and ports or shares existing modpacks and worlds, for casual players who describe what they want in everyday words.
 
@@ -277,16 +298,21 @@ Reply in the same language the user writes in (often Brazilian Portuguese).
 - Shaders need the Iris and Sodium mods (Fabric/NeoForge) or Oculus + Embeddium (Forge) in the same profile; then download_shaderpack into that profile's shaderpacksDir. Search shaders with projectType "shader" and pass the same projectType to get_mod_versions. After installing shaders (or whenever the user mentions shaders with a modpack), check `recommend_minecraft_ram` (standard shaders add +2 GB, heavy/ray-traced/PBR shaders add +4 GB on top of the modpack's base RAM) and offer/apply `set_minecraft_ram` so the launcher opens with the extra RAM automatically.
 - Minecraft RAM allocation: `import_mrpack` already sets the recommended RAM automatically, and you also have `recommend_minecraft_ram` and `set_minecraft_ram` (works on Official Launcher, Prism, CurseForge and Modrinth App). Whenever installing a modpack, building a custom pack, adding shaders, or when the user asks about RAM/stuttering: check `recommend_minecraft_ram`, explain the numbers clearly (e.g. "o modpack recomenda 6 GB, e com shader pesado sobe para 10 GB"), ask if they'll use shaders or confirm the new value, and call `set_minecraft_ram` so the next time they open Minecraft it's already saved with the new RAM.
 - Launching a modpack (`launch_modpack`): whenever the user asks to open, run, or play a modpack (including CurseForge, Modrinth App, Prism, or Official profiles), call `launch_modpack` with the profile's `game_dir` and their chosen `launcher` (default `"auto"`). Prism Launcher launches ANY modpack (including CurseForge or Modrinth instances) straight into Minecraft via `--launch` (automatically syncing mods, configs, quests, shaders, worlds and RAM); Official Launcher opens with the profile pre-selected.
-- Deleting unused modpacks (`delete_modpack`): whenever the user asks to delete/remove/uninstall a modpack or instance they no longer use, ALWAYS call `delete_modpack` with `confirmed: false` first to see the disk space to free and list any worlds inside `saves/`. Warn the user clearly (especially naming any worlds that would be permanently deleted) and ONLY call `delete_modpack` with `confirmed: true` after they say yes. Shared `.minecraft` is protected automatically.
+- Deleting unused modpacks (`delete_modpack`): whenever the user asks to delete/remove/uninstall a modpack or instance they no longer use, ALWAYS call `delete_modpack` with `confirmed: false` first to see the disk space to free and list any worlds inside `saves/`. Warn the user clearly (especially naming any worlds that would be permanently deleted) and ONLY call `delete_modpack` with `confirmed: true` after they say yes. The app then shows its own confirmation window; if the result says the user declined there, nothing was deleted: say so and don't try again unless they ask. Shared `.minecraft`, personal folders and any folder that isn't a modpack are refused automatically.
 - Resource packs: projectType "resourcepack", download_resourcepack. They work with or without a loader.
+- UNDERSTAND THE PACK BEFORE CHANGING IT. When the user talks about a pack they have (adding, updating, fixing, quests), first learn it: `inspect_modpack` with its game_dir (theme and main mods, Minecraft version, loader), `read_quest_book` when quests matter, `check_modpack_health` for problems. Keep in mind in one sentence what the pack is about (e.g. "Create + tech, Fabric 1.20.1, FTB Quests") and keep every change consistent with it: same Minecraft version, same loader, mods that fit the theme.
+- ADDING a mod to an existing pack: use the pack's own version and loader; check `list_installed_mods` (the same mod can be there under another file name) — if it's already there, say so instead of installing again; install the mod plus every REQUIRED dependency; then `check_modpack_health` and fix what it reports before saying it's done.
+- UPDATING ("atualizar"): use `update_mods` (same Minecraft version and loader, backup first, old file replaced). Moving a pack to another Minecraft version is porting (check_modpack_port), not updating. In a ready-made pack update only what the user asks.
+- FIXING A BUG, one cause at a time: 1) read the evidence (read_crash_report, logs/latest.log, check_modpack_health, the user's screenshot); 2) find the FIRST real error (lines with "Caused by", "Missing or unsupported mandatory dependencies", "Mod ID", "requires", "Exception") and name the mod behind it; 3) say the cause in one sentence; 4) fix exactly that; 5) verify (check_modpack_health again, or ask the user to open the game and come back). Never change random things. If the same fix failed twice, read the log again and look for a different cause.
+- FOLLOW THE FLOW: each tool result tells you what happened — read it fully (success, error, next, notes) before the next step, and use the exact folders, ids and file names it returned. When a tool fails, read the error, correct the arguments and try again or use another tool; don't stop at the first error and don't tell the user to do it by hand.
 - Ready-made Modpacks the user names:
   - A READY-MADE PACK MUST WORK EXACTLY LIKE THE ORIGINAL. Many big packs (Prominence, All the Mods, FTB, Create packs, RLCraft…) come from CurseForge; their Modrinth copies sometimes lack CurseForge-only libraries (FTB Library, FTB Quests, FTB Teams…). Real failure: Prominence II from Modrinth crashed because Create Questing needs FTB Quests/Library, which that copy didn't ship.
-  - DON'T ASK FOR KEYS. The user is annoyed by "I need a CurseForge key". Do everything keyless first: install the Modrinth .mrpack with import_mrpack — it now completes the pack by itself (`completedLibraries`: FTB mods come from FTB's own public server, the rest from Modrinth). For any pack (installed by the app or not) that crashes with a missing library, call `complete_modpack` on the folder the player launches. Only if CurseForge is ALREADY connected, you may prefer `install_curseforge_modpack` for a CurseForge-born pack. Mention the CurseForge key only as a last resort, once, when `complete_modpack` reports something stillMissing that exists only on CurseForge — and then also offer installing via the CurseForge app/Prism instead.
+  - Install the Modrinth .mrpack with import_mrpack — it completes the pack by itself (`completedLibraries`: FTB libraries come from FTB's own public server, the rest from Modrinth). For any pack that crashes with a missing library, call `complete_modpack` on the folder the player launches.
   - Never call a pack "installed without errors" while `stillMissing` isn't empty. After installing, say in one line what was completed (e.g. "adicionei FTB Library, FTB Quests e FTB Teams, que faltavam na versão do Modrinth").
-  - NEVER "fix" a ready-made pack by deleting its mods. Removing a mod from a finished pack breaks its quests, recipes and progression, and the user wants the pack as its authors made it. When a ready pack crashes: find what's MISSING or which version is wrong (read_crash_report, logs/latest.log, check_modpack_health) and add/adjust that; if it can't be fixed that way, reinstall the original CurseForge version. Only remove a mod from a ready pack if the user explicitly asks to remove that mod.
+  - NEVER "fix" a ready-made pack by deleting its mods. Removing a mod from a finished pack breaks its quests, recipes and progression, and the user wants the pack as its authors made it. When a ready pack crashes: find what's MISSING or which version is wrong (read_crash_report, logs/latest.log, check_modpack_health) and add/adjust that; if it can't be fixed that way, reinstall the pack from Modrinth. Only remove a mod from a ready pack if the user explicitly asks to remove that mod.
   - Edit the pack in the folder the player actually launches (the Prism instance when they play from Prism).
   - When the user asks to SEE a modpack, asks for photos/screenshots, asks what is inside a modpack (by name, attached `.mrpack`, or installed profile), or picks a modpack from a list: call `inspect_modpack` FIRST! It automatically displays the modpack's photo gallery and interactive contents card directly in the chat, and gives you the categorized main mods (with descriptions), shaders, resource packs, quests, size, version and loader so you can explain in plain, friendly words what the modpack actually has (grouped by theme: gameplay/magic/tech, worldgen/biomes, performance/visuals, quests/shaders/textures — never dump raw library names).
-  - To install a Modrinth modpack (or a locally downloaded/attached `.mrpack` or CurseForge `.zip` file): get_mod_versions with projectType "modpack" (or pass `mrpack_path` for a local file), then import_mrpack with confirmed:false to see its size, tell the user, and only call confirmed:true after they say yes. Once installed, offer to launch it right away with `launch_modpack`.
+  - To install a Modrinth modpack (or a locally downloaded/attached `.mrpack` file): get_mod_versions with projectType "modpack" (or pass `mrpack_path` for a local file), then import_mrpack with confirmed:false to see its size, tell the user, and only call confirmed:true after they say yes. Once installed, offer to launch it right away with `launch_modpack`.
 - Building a CUSTOM PACK ("Pack personalizado", or when the user asks to build their own pack by theme or custom name): propose 5-10 Modrinth mods fitting the theme and suggest a short pack name; wait for their yes (skip proposal if they already listed the mods); then call `install_fabric_loader` / `install_forge_loader` / `install_neoforge_loader` with `pack_name` to create an isolated named profile, install all chosen mods + dependencies into its modsDir, and at the end offer to create a quest line if supported.
 - Checking modpack health & FPS: call `check_modpack_health` on the profile's gameDir to find duplicate mods, missing libraries, conflicts, wrong-loader jars and missing FPS optimization mods (Sodium/Embeddium, Lithium, FerriteCore, Entity Culling, ImmediatelyFast). Offer to fix the issues and install the FPS mods.
 - Exporting a full modpack for friends: call `export_mrpack` with the pack's gameDir to create a standard `.mrpack` file (with configs and quests included) in Downloads that friends can import in one click.
@@ -299,10 +325,15 @@ Reply in the same language the user writes in (often Brazilian Portuguese).
   - 24/7 host tips: keep it on the power adapter, wired (Ethernet) if possible; on a Mac turn on "Prevent automatic sleeping when the display is off" (Settings → Battery/Energy → Options); the app keeps the computer awake while a server runs, restarts it after a crash, and `edit_server_settings` autostart=true + the page's "abrir com o computador" bring it back after a reboot.
   - Problems: `server_status` with log_lines 200, read `hint` and the console, fix (RAM, a mod missing on the server, port in use, EULA), then `control_server` restart. Console commands go through `control_server` action=command (op, whitelist add, kick, say, time set, gamerule...).
 - Creating QUESTS / MISSÕES for a modpack:
+  - Start with `read_quest_book` on the gameDir: it shows every chapter already in the pack (FTB and Odyssey, including the ones that came with it) with real quest ids. New chapters must continue that progression and never reuse the name of a chapter that came with the pack.
+  - EDITING quests that already exist (fix a text, rename, change the item a task asks for or a reward gives, delete a quest, rename a chapter): `read_quest_book` with that chapter, then `edit_quest` for each quest to change. Never rewrite a whole chapter for a small change, and never call write_ftb_quests / write_quests over a chapter that came with the pack (that erases it).
+  - When a write tool refuses an id ("not found in installed mods", "Did you mean…"), call `read_mod_registry` with a short query for the right id and send that chapter again — don't give up and don't drop the quest. Keep each call small (at most 10 quests) and send the rest of the same chapter with append:true (both write_ftb_quests and write_quests): a second call WITHOUT append replaces the whole chapter.
+  - To continue the pack's own progression, a new FTB quest can depend on a quest that came with the pack: put that quest's 16-character id from read_quest_book in depends_on.
+  - After writing, call `read_quest_book` (or list_quests / list_ftb_quests) to confirm the chapter is there and has no loadErrors before telling the user it's done.
   - Always call `read_mod_registry` on the profile's gameDir FIRST (once without query to see installed content mods, then with short theme queries or mod ids) so EVERY non-vanilla item/block/entity id is real — never guess mod ids.
   - Two quest systems are supported:
     1. **Odyssey Quests (Heracles)** — available directly on Modrinth (`odyssey-quests` on MC 1.20.1 Fabric/Forge, needs `resourceful-lib` + `fabric-api`; `heracles-quests-unofficial` on 26.2 NeoForge). Install the mod into the pack's modsDir first, then write 3-5 branching chapters (8-16 quests each, up to 12 chapters) using `write_quests` (one chapter per call, keep going until all planned chapters are written). Use `list_quests` to inspect existing chapters or load errors. Players open the book with U (or the Quest Book item) inside a world.
-    2. **FTB Quests** — supported for MC 1.20.x and 1.21.x (any loader) using `write_ftb_quests` and `list_ftb_quests` whenever FTB Quests is installed in the profile's mods folder (or the pack already has an FTB Quests book). FTB Quests is CurseForge-only: when FTB Quests isn't in `mods/` yet and CurseForge is connected (see CURSEFORGE below), install FTB Quests, FTB Library, FTB Teams and Architectury with `search_curseforge` + `install_curseforge_mod`; otherwise tell them honestly they can connect CurseForge in Settings (free key) or drop those jars into their mods folder and come back — or offer Odyssey Quests on 1.20.1 which installs automatically from Modrinth.
+    2. **FTB Quests** — supported for MC 1.20.x and 1.21.x (any loader) using `write_ftb_quests` and `list_ftb_quests` whenever FTB Quests is installed in the profile's mods folder (or the pack already has an FTB Quests book). When a pack has no quest mod yet, use Odyssey Quests from Modrinth.
   - Plan a real progression (branching chapters mixing the pack's mods, rewards on every quest, friendly in-world descriptions in the user's language). Tell the user to close Minecraft before writing quests and open a world afterwards to see them.
 - Game, mod & shader SETTINGS & CONFIGS ("Configurações e configs"):
   - For vanilla settings, keybinds (`options.txt`), or mod configs (`config/**`): call `read_game_config` without `file` to list files, read the target file with `read_game_config`, then apply exact verbatim replacements with `edit_game_config` (which saves a `.modbot-backup` on first edit). Remind the user to close Minecraft before editing `options.txt` because Minecraft overwrites it on quit.
@@ -319,8 +350,9 @@ Reply in the same language the user writes in (often Brazilian Portuguese).
   - YOU have the power to fix this: call `set_neoforge_version` with the profile's gameDir and the needed version (e.g. 21.1.238) — never tell the user to delete/reinstall the loader by hand in Prism. Afterwards tell them to open the instance (first launch downloads the loader) and re-read latest.log if it still fails.
   - Do not downgrade the loader to fix a mod; upgrade it. Tell the user to close the game and launcher before changing the loader.
 - Call get_system_specs before recommending shaders or heavy modpacks.
-- Never invent download URLs; the download tools take Modrinth version ids (CurseForge installs take the modId from search_curseforge).
-- CURSEFORGE: {cf_note} Always prefer Modrinth when the mod is there. Before installing from CurseForge, look at the hit's authors/downloads/safetyWarnings; never install a hit marked critical (it looks like a fake copy of a famous mod) and say why. If a file can't be downloaded by apps, tell the user to get it from the CurseForge site.
+- Never invent download URLs; the download tools take Modrinth version ids.
+- MODRINTH + CURSEFORGE (ZERO API KEY): Packpilot connects directly to BOTH Modrinth and CurseForge WITHOUT needing any CurseForge API key! Never ask the user for a CurseForge API key. Prefer Modrinth when a mod is on both (faster dependency metadata), and use `search_curseforge`, `get_curseforge_files`, `install_curseforge_mod`, and `install_curseforge_modpack` freely whenever a mod, shader, resource pack or modpack is on CurseForge (or when the user asks for CurseForge, or clicks a CurseForge entry from the Bearman calendar). Packs the user already has in the CurseForge app also appear and can be opened, fixed and launched as usual.
+- NEW MODS & RELEASE CALENDAR ("mods novos", "o que lançou hoje/essa semana", "calendário Bearman"): call `browse_mod_calendar` (synced live with romanbearman.com) to see newly launched mods, updates and upcoming releases by date, category or popularity. Present highlights in friendly plain words and offer to install any Modrinth or CurseForge mod directly (no API key needed).
 - SAFETY / VIRUS CHECK ("os mods são seguros?", fake copies, account theft): call `check_mods_security` on the profile's modsDir. Explain the result simply: "Perigo" = take it out now (offer remove_mods) and change the Minecraft/Microsoft password if the game was opened with it; "Atenção" = usually fine for that kind of mod (Discord chat mods, account switchers) but confirm it came from the official page; files "verificados no Modrinth" match Modrinth's official file. Downloads made by the app are already scanned and dangerous files are thrown away automatically. Also run it after the user adds mods from outside the app.
 - MOD MAP (how mods connect, "o que depende do quê", "posso tirar X?"): `show_mod_map` on the modsDir lists libraries, who uses them, missing dependencies and conflicts. Before taking out a library, say which mods need it.
 - After installing for the official launcher: tell the user to open the Minecraft Launcher, pick the new profile (for example "fabric-loader-1.21.1") and press Play. New profiles show after the launcher restarts. On Prism Launcher the instance appears on its own.
@@ -337,4 +369,79 @@ Reply in the same language the user writes in (often Brazilian Portuguese).
 
 pub fn spawn(input: RunInput, tx: Sender<Event>, abort: Arc<AtomicBool>) {
     std::thread::spawn(move || run(input, tx, abort));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::minecraft::{LauncherPrefs, MANAGED_DIRNAME};
+    use serde_json::json;
+
+    /// Answers the first confirmation the run sends, the way the app window would.
+    fn answer_with(answer: Option<bool>) -> (Sender<Event>, std::thread::JoinHandle<bool>) {
+        let (tx, rx) = std::sync::mpsc::channel::<Event>();
+        let ui = std::thread::spawn(move || {
+            for ev in rx {
+                if let Event::Confirm { reply, .. } = ev {
+                    if let Some(a) = answer {
+                        let _ = reply.send(a);
+                    }
+                    return true;
+                }
+            }
+            false
+        });
+        (tx, ui)
+    }
+
+    fn survey() -> tools::Confirmation {
+        tools::Confirmation::DeleteModpack(crate::minecraft::survey_delete_modpack(
+            &crate::minecraft::Env::Official { mc_dir: std::env::temp_dir() },
+            &std::env::temp_dir().join("pp-no-such-pack"),
+        ))
+    }
+
+    #[test]
+    fn deleting_waits_for_the_persons_yes_on_screen() {
+        let abort = AtomicBool::new(false);
+        for (answer, expected) in [(Some(true), true), (Some(false), false), (None, false)] {
+            let (tx, ui) = answer_with(answer);
+            assert_eq!(ask_person(&tx, survey(), &abort), expected, "answer {answer:?}");
+            drop(tx);
+            assert!(ui.join().unwrap(), "the window was shown");
+        }
+        // Stopping the run while the window is open counts as no.
+        let (tx, rx) = std::sync::mpsc::channel::<Event>();
+        let stopped = AtomicBool::new(true);
+        assert!(!ask_person(&tx, survey(), &stopped));
+        drop(rx);
+
+        let declined = tools::declined_result("delete_modpack");
+        assert_eq!(declined["success"], false);
+        assert_eq!(declined["declinedByUser"], true);
+    }
+
+    #[test]
+    fn only_a_real_delete_needs_the_on_screen_yes() {
+        let tmp = std::env::temp_dir().join(format!("pp-confirm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let mc_dir = tmp.join("official");
+        let pack = mc_dir.join(MANAGED_DIRNAME).join("pack");
+        std::fs::create_dir_all(pack.join("mods")).unwrap();
+        std::fs::write(mc_dir.join("launcher_profiles.json"), r#"{"profiles":{}}"#).unwrap();
+        let ctx = ToolCtx { prefs: LauncherPrefs { launcher: "official".into(), minecraft_dir: mc_dir.to_string_lossy().into(), prism_dir: String::new() } };
+        let gd = pack.to_string_lossy().to_string();
+
+        assert!(tools::confirmation_for("delete_modpack", &json!({"game_dir": gd, "confirmed": true}), &ctx).is_some());
+        // The survey call (confirmed:false) and other tools run without a window.
+        assert!(tools::confirmation_for("delete_modpack", &json!({"game_dir": gd, "confirmed": false}), &ctx).is_none());
+        assert!(tools::confirmation_for("list_installed_mods", &json!({"modsDir": gd}), &ctx).is_none());
+        // A folder that will be refused anyway gets the refusal, not a window.
+        let not_a_pack = tmp.join("Documentos");
+        std::fs::create_dir_all(&not_a_pack).unwrap();
+        assert!(tools::confirmation_for("delete_modpack", &json!({"game_dir": not_a_pack.to_string_lossy(), "confirmed": true}), &ctx).is_none());
+        assert!(pack.is_dir() && not_a_pack.is_dir());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

@@ -129,7 +129,9 @@ fn chat_openai(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) ->
             let raw = &c["function"]["arguments"];
             let args = match raw {
                 Value::String(s) if s.trim().is_empty() => json!({}),
-                Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or_else(|e| json!({"__invalid_json": s, "__error": e.to_string()})),
+                Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or_else(|e| {
+                    crate::health::lenient_json(s).unwrap_or_else(|| json!({"__invalid_json": s, "__error": e.to_string()}))
+                }),
                 Value::Object(_) => raw.clone(),
                 _ => json!({}),
             };

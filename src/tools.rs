@@ -54,12 +54,14 @@ pub fn definitions() -> Vec<ToolDef> {
         d("install_forge_loader", "Automatically install Forge for a Minecraft version (MC 1.13+) into its own isolated profile (official launcher via Java installer, or Prism instance). Takes 30-60s on official launcher. Returns the profile's gameDir, modsDir, shaderpacksDir and resourcepacksDir.", obj(json!({
             "minecraft_path": {"type": "string"},
             "mc_version": {"type": "string", "description": "Minecraft version, e.g. '1.20.1'."},
-            "pack_name": {"type": "string", "description": "Optional: a name for a separate custom pack profile."}
+            "pack_name": {"type": "string", "description": "Optional: a name for a separate custom pack profile."},
+            "loader_version": {"type": "string", "description": "Optional exact Forge version (e.g. '47.3.0') when a mod needs a minimum; default the recommended/latest one."}
         }), &["minecraft_path", "mc_version"])),
         d("install_neoforge_loader", "Automatically install NeoForge for a Minecraft version (MC 1.20.2+) into its own isolated profile (official launcher via Java installer, or Prism instance). Takes 30-60s on official launcher. Returns the profile's gameDir, modsDir, shaderpacksDir and resourcepacksDir.", obj(json!({
             "minecraft_path": {"type": "string"},
             "mc_version": {"type": "string", "description": "Minecraft version, e.g. '1.21.1'."},
-            "pack_name": {"type": "string", "description": "Optional: a name for a separate custom pack profile."}
+            "pack_name": {"type": "string", "description": "Optional: a name for a separate custom pack profile."},
+            "loader_version": {"type": "string", "description": "Optional exact NeoForge version (e.g. '21.1.238') when a mod needs a minimum; default the latest one."}
         }), &["minecraft_path", "mc_version"])),
         d("list_installed_mods", "List the .jar files in a mods folder (a profile's modsDir). Use before installing to avoid duplicates.", obj(json!({"modsDir": {"type": "string"}}), &["modsDir"])),
         d("remove_mods", "Permanently delete .jar files from a mods folder. Pass every file name in one call.", obj(json!({
@@ -80,17 +82,18 @@ pub fn definitions() -> Vec<ToolDef> {
             "projectType": {"type": "string", "enum": TYPE_ENUM}
         }), &["slug", "mcVersion"])),
         d("get_mod_details", "A Modrinth project's full page: description text, icon, gallery photos, supported loaders and recent game versions, client/server side. Use when you need more than the search summary.", obj(json!({"slug": {"type": "string"}}), &["slug"])),
-        d("inspect_modpack", "Show a modpack's real photos/screenshots and inspect everything inside it (main mods vs libraries with descriptions, shaders, resource packs, quests, worlds, configs, size, MC version and loader), displaying a visual card with photos directly in chat. Works for: (1) a Modrinth modpack by `slug` or name, (2) a local attached `.mrpack` via `mrpack_path`, (3) an installed profile via `game_dir`, or (4) a CurseForge modpack via `curseforge_id`. Use whenever the user wants to see a modpack, its photos, or know what's inside it.", obj(json!({
-            "slug": {"type": "string", "description": "Modrinth modpack slug, project id, or display name (e.g. 'aeroscapes' or \"Isabel's Aeroscapes\")."},
-            "mcVersion": {"type": "string", "description": "Optional Minecraft version to pick the matching .mrpack version."},
+        d("inspect_modpack", "Show a modpack's real photos/screenshots and inspect everything inside it (main mods vs libraries with descriptions, shaders, resource packs, quests, worlds, configs, size, MC version and loader), displaying a visual card with photos directly in chat. Works for: (1) a Modrinth or CurseForge modpack by `slug` or `curseforge_id` (no API key needed), (2) a local attached `.mrpack` via `mrpack_path`, or (3) an installed profile via `game_dir`. Use whenever the user wants to see a modpack, its photos, or know what's inside it.", obj(json!({
+            "slug": {"type": "string", "description": "Modpack slug, project id, or display name (e.g. 'aeroscapes' or 'Prominence II')."},
+            "curseforge_id": {"type": "string", "description": "Optional CurseForge numeric modpack ID or 'cf:<id>' (works without an API key)."},
+            "mcVersion": {"type": "string", "description": "Optional Minecraft version to pick the matching version."},
             "mrpack_path": {"type": "string", "description": "Absolute path to a local or attached .mrpack file."},
-            "game_dir": {"type": "string", "description": "Absolute game folder path of an already-installed modpack."},
-            "curseforge_id": {"type": "integer", "description": "CurseForge modId for a CurseForge modpack."}
+            "game_dir": {"type": "string", "description": "Absolute game folder path of an already-installed modpack."}
         }), &[])),
-        d("download_mod", "Download a mod's .jar into a mods folder. Pass the version `id` from get_mod_versions (never a URL) and the profile's modsDir.", obj(json!({
+        d("download_mod", "Download a mod's .jar into a mods folder. Pass the version `id` from get_mod_versions (never a URL) and the profile's modsDir. It refuses a build for another loader or Minecraft version than the pack's, and won't add a second copy of a mod that's already installed (alreadyInstalled:true). The result lists requiredDependencies (project ids) to install next.", obj(json!({
             "name": {"type": "string", "description": "The mod's display name."},
             "version_id": {"type": "string"},
-            "destinationDir": {"type": "string", "description": "The profile's modsDir."}
+            "destinationDir": {"type": "string", "description": "The profile's modsDir."},
+            "replace_existing": {"type": "boolean", "description": "Only when the user wants this version instead of the copy already installed: the old jar is moved to a backup."}
         }), &["version_id", "destinationDir"])),
         d("list_shaderpacks", "List shader pack .zip files in a shaderpacks folder.", obj(json!({"shaderpacks_dir": {"type": "string"}}), &["shaderpacks_dir"])),
         d("download_shaderpack", "Download a shader pack .zip into one profile's shaderpacksDir. The profile also needs the Iris and Sodium mods.", obj(json!({
@@ -112,9 +115,9 @@ pub fn definitions() -> Vec<ToolDef> {
             "resourcepacks_dir": {"type": "string"},
             "filenames": {"type": "array", "items": {"type": "string"}}
         }), &["resourcepacks_dir", "filenames"])),
-        d("import_mrpack", "Install a complete Modrinth modpack (by `version_id` or a local downloaded `mrpack_path` / CurseForge `.zip`) into its own profile and automatically configure recommended Minecraft RAM. First call with confirmed:false (shows name, version, loader, file count and size, installs nothing); tell the user and ask if they will use shaders so you can pass shader_tier or ram_gb; only call confirmed:true after they agree.", obj(json!({
+        d("import_mrpack", "Install a complete Modrinth modpack (by `version_id` or a local downloaded `.mrpack` via `mrpack_path`) into its own profile and automatically configure recommended Minecraft RAM. First call with confirmed:false (shows name, version, loader, file count and size, installs nothing); tell the user and ask if they will use shaders so you can pass shader_tier or ram_gb; only call confirmed:true after they agree.", obj(json!({
             "version_id": {"type": "string", "description": "Version id of the MODPACK from get_mod_versions with projectType 'modpack' (omit if using mrpack_path)."},
-            "mrpack_path": {"type": "string", "description": "Optional absolute path to a local downloaded .mrpack or CurseForge .zip file."},
+            "mrpack_path": {"type": "string", "description": "Optional absolute path to a local downloaded .mrpack file."},
             "minecraft_path": {"type": "string"},
             "launcher": {"type": "string", "enum": ["auto", "official", "prism"], "description": "Optional target launcher ('prism' installs directly into Prism Launcher)."},
             "confirmed": {"type": "boolean"},
@@ -293,64 +296,122 @@ pub fn definitions() -> Vec<ToolDef> {
             }
         }), &["game_dir", "chapter", "quests"])),
         d("list_quests", "List a profile's Odyssey Quests (Heracles) chapters, quests, dependencies and any load errors from logs/latest.log.", obj(json!({"game_dir": {"type": "string"}}), &["game_dir"])),
-        d("write_ftb_quests", "Write ONE chapter of an FTB Quests quest book into config/ftbquests/quests/ (MC 1.20.x or 1.21.x, SNBT format), or remove:true to delete a Modbot chapter. Requires FTB Quests installed in mods/ (or an existing config/ftbquests/quests folder). Validates every id against installed jars (no #tags), generates unique 16-char hex ids and lays out quests automatically. Archetypes: welcome, ladder, tiers, hub, catalog, bosses, finale.", obj(json!({
+        d("write_ftb_quests", "Write ONE NEW chapter of an FTB Quests book (MC 1.20.x / 1.21.x; the file format and the translation files are handled for you), grow it with append:true, or remove:true to delete a chapter Packpilot wrote. Never use it on a chapter that came with the pack (it refuses: use edit_quest there). Requires FTB Quests in mods/ (or an existing config/ftbquests/quests folder). Every item/entity id is checked against the installed mods (no #tags): get real ids from read_mod_registry first. Quest ids, 16-char hex ids and the layout are made for you. At most 24 quests per call: for a bigger chapter send the first part, then call again with the same chapter and append:true for the rest (quests already written stay; sending an id again replaces that quest).\nQUEST object: {id: 'snake_case', title, subtitle?, description?: [lines], icon?: item id, depends_on?: [ids of quests in this chapter, or the 16-char id of any quest already in the book from read_quest_book], tasks: [1-5 tasks], rewards?: [0-4 rewards], optional?: bool, hidden?: bool, boss?: bool}.\nTASK kinds: {kind:'collect', item, count?, consume?} | {kind:'kill', entity, count?} | {kind:'advancement', id} | {kind:'structure', id} | {kind:'biome', id} | {kind:'dimension', id} | {kind:'xp', levels} | {kind:'checkmark'} (player ticks it).\nREWARD kinds: {kind:'item', item, count?} | {kind:'xp', levels} or {kind:'xp', points} | {kind:'choice', options:[{item, count?}, ...2-6]}. A quest without rewards gets a small XP reward.", obj(json!({
             "game_dir": {"type": "string"},
-            "mc_version": {"type": "string"},
-            "chapter": {"type": "string"},
-            "group": {"type": "string"},
-            "archetype": {"type": "string", "enum": ["welcome", "ladder", "tiers", "hub", "catalog", "bosses", "finale"]},
-            "icon": {"type": "string"},
-            "order": {"type": "integer"},
-            "start": {"type": "object"},
+            "mc_version": {"type": "string", "description": "The pack's Minecraft version (the pack's own version is used when Packpilot can read it)."},
+            "chapter": {"type": "string", "description": "Chapter title (1-48 characters). Must not be the name of a chapter that came with the pack."},
+            "group": {"type": "string", "description": "Chapter group shown in the book's sidebar (default 'Main Questline')."},
+            "archetype": {"type": "string", "enum": ["welcome", "ladder", "tiers", "hub", "catalog", "bosses", "finale"], "description": "Look of the chapter (default ladder)."},
+            "icon": {"type": "string", "description": "Item id for the chapter icon."},
+            "order": {"type": "integer", "description": "Position of the chapter in the book (1 = first)."},
+            "append": {"type": "boolean", "description": "Keep the quests this chapter already has and add (or replace by id) the ones sent now."},
+            "start": {"type": "object", "description": "Optional first quest (a QUEST object), drawn bigger."},
             "sections": {
                 "type": "array",
+                "description": "Groups of quests (each a list of QUEST objects); the section name becomes the subtitle of its first quest.",
                 "items": {
                     "type": "object",
                     "properties": {
                         "name": {"type": "string"},
-                        "quests": {"type": "array", "items": {"type": "object"}}
+                        "quests": {"type": "array", "items": {"type": "object", "properties": {
+                            "id": {"type": "string"},
+                            "title": {"type": "string"},
+                            "subtitle": {"type": "string"},
+                            "description": {"type": "array", "items": {"type": "string"}},
+                            "icon": {"type": "string"},
+                            "depends_on": {"type": "array", "items": {"type": "string"}},
+                            "tasks": {"type": "array", "items": {"type": "object"}},
+                            "rewards": {"type": "array", "items": {"type": "object"}},
+                            "optional": {"type": "boolean"},
+                            "hidden": {"type": "boolean"},
+                            "boss": {"type": "boolean"}
+                        }, "required": ["id", "title", "tasks"]}}
                     },
                     "required": ["name", "quests"]
                 }
             },
-            "finale": {"type": "object"},
+            "finale": {"type": "object", "description": "Optional last quest (a QUEST object), drawn bigger."},
             "remove": {"type": "boolean"}
-        }), &["game_dir", "mc_version", "chapter", "archetype"])),
+        }), &["game_dir", "chapter"])),
         d("list_ftb_quests", "List a profile's FTB Quests groups, chapters, quest counts and any load errors from logs/latest.log.", obj(json!({
             "game_dir": {"type": "string"},
             "mc_version": {"type": "string"}
         }), &["game_dir"])),
+        d("read_quest_book", "Read the pack's WHOLE quest book (FTB Quests and Odyssey Quests, including chapters that came with the pack): every chapter with its quests' real ids and titles. With chapter: that chapter's quests in full (texts, tasks, rewards, dependencies, icon). ALWAYS call this before editing, fixing or adding to quests, and to understand what a pack's progression is about.", obj(json!({
+            "game_dir": {"type": "string"},
+            "chapter": {"type": "string", "description": "Optional chapter name (or part of it) for full details."}
+        }), &["game_dir"])),
+        d("edit_quest", "Change an EXISTING quest in any chapter (also chapters that came with a ready-made pack), keeping everything else as it is: new title/subtitle/description, replace_item {from, to} to swap an item a task asks for or a reward gives (the new id is checked against installed mods), remove:true to delete the quest and every link to it, or new_chapter_name to rename an FTB chapter. Identify the quest by quest_id (from read_quest_book) or its title. A copy of the file is kept before each change. Use this instead of rewriting a whole chapter when the user asks to fix or change some quests.", obj(json!({
+            "game_dir": {"type": "string"},
+            "chapter": {"type": "string"},
+            "quest_id": {"type": "string"},
+            "quest": {"type": "string", "description": "The quest's title, when you don't have its id."},
+            "title": {"type": "string"},
+            "subtitle": {"type": "string"},
+            "description": {"type": "array", "items": {"type": "string"}, "description": "One string per line."},
+            "replace_item": {"type": "object", "properties": {"from": {"type": "string"}, "to": {"type": "string"}}},
+            "remove": {"type": "boolean"},
+            "new_chapter_name": {"type": "string"},
+            "mc_version": {"type": "string"}
+        }), &["game_dir", "chapter"])),
         d("check_mods_security", "Safety check of every .jar in a mods folder (use whenever the user worries about viruses, fake copies or account theft, after installing mods from outside Modrinth, or before sharing a pack). Looks inside each jar (and the jars inside it) for known malware (Fractureiser and copies), account/token stealers (launcher account files read by code that also sends data out), browser passwords, crypto wallets, Windows start-up persistence, hidden Windows scripts and download-and-run code, and checks each file's hash against Modrinth's official files. Changes nothing. Returns counts, a summary and the flagged files with reasons and a VirusTotal link.", obj(json!({
             "modsDir": {"type": "string", "description": "The profile's modsDir."}
         }), &["modsDir"])),
         d("show_mod_map", "How the mods in a folder connect: which libraries each mod needs, which libraries many mods share, required dependencies that are missing (with who needs them), and declared conflicts. Changes nothing. The same map is drawn on the Installed page (Mapa dos mods).", obj(json!({
             "modsDir": {"type": "string"}
         }), &["modsDir"])),
-        d("search_curseforge", "Search CurseForge (needs the user's own free CurseForge API key in Settings). Only works when the user already saved a key; without one it fails, so don't call it then. FTB mods (Quests, Library, Teams…) don't need it: complete_modpack installs them keylessly. Use for other mods that are not on Modrinth or when the user asks for CurseForge; prefer Modrinth when the mod exists there. Each hit has modId, authors, downloads and safetyRisk/safetyWarnings: never install a hit marked critical (likely a fake copy of a famous mod) and tell the user why.", obj(json!({
-            "query": {"type": "string"},
-            "mcVersion": {"type": "string"},
-            "loader": {"type": "string", "enum": LOADER_ENUM},
-            "projectType": {"type": "string", "enum": TYPE_ENUM},
-            "limit": {"type": "integer", "description": "default 10, max 25"}
-        }), &["query"])),
-        d("install_curseforge_mod", "Install a CurseForge mod (modId from search_curseforge) for a Minecraft version and loader into a profile's modsDir, with its required dependencies. Each file is checked against CurseForge's hash and scanned for malware; a dangerous file is deleted and reported. Some authors block downloads by apps: then tell the user to download that file from the CurseForge site.", obj(json!({
-            "modId": {"type": "integer"},
-            "mcVersion": {"type": "string"},
-            "loader": {"type": "string", "enum": LOADER_ENUM},
-            "destinationDir": {"type": "string", "description": "The profile's modsDir."}
-        }), &["modId", "mcVersion", "loader", "destinationDir"])),
-        d("complete_modpack", "Fix a modpack that crashes or won't start because a required library is missing (e.g. 'NoClassDefFoundError dev/ftb/...', 'requires ftbquests', 'Missing mandatory dependencies'). Finds every missing required library and installs it automatically WITHOUT any key: FTB mods (FTB Library, Quests, Teams, Chunks, XMod Compat…) from FTB's own public server, everything else from Modrinth; repeats until nothing is missing. Removes nothing. Use this FIRST for any missing-library crash, before mentioning CurseForge keys.", obj(json!({
+        d("complete_modpack", "Fix a modpack that crashes or won't start because a required library is missing (e.g. 'NoClassDefFoundError dev/ftb/...', 'requires ftbquests', 'Missing mandatory dependencies'). Finds every missing required library and installs it automatically WITHOUT any key: FTB mods (FTB Library, Quests, Teams, Chunks, XMod Compat…) from FTB's own public server, everything else from Modrinth; repeats until nothing is missing. Removes nothing. Use this FIRST for any missing-library crash.", obj(json!({
             "game_dir": {"type": "string", "description": "Absolute gameDir of the pack (the folder the player launches, e.g. the Prism instance's .minecraft)."},
             "mcVersion": {"type": "string", "description": "Optional; read from the pack when omitted."},
             "loader": {"type": "string", "enum": LOADER_ENUM, "description": "Optional; read from the pack when omitted."}
         }), &["game_dir"])),
-        d("install_curseforge_modpack", "Install a ready-made modpack in its ORIGINAL CurseForge version (modId from search_curseforge with projectType 'modpack'). This is the complete pack exactly as its authors tested it, including CurseForge-only mods (FTB Library/Quests/Teams and others) that Modrinth re-uploads often lack. Prism Launcher imports it and downloads every file itself. Prefer this over import_mrpack whenever the pack is on CurseForge. First call confirmed:false (name, version, size), then confirmed:true after the user agrees.", obj(json!({
-            "modId": {"type": "integer"},
-            "fileId": {"type": "integer", "description": "Optional: a specific version's file id; default newest release for mcVersion."},
-            "mcVersion": {"type": "string", "description": "Optional Minecraft version to pick the file."},
+        d("update_mods", "Update mods of a pack to their newest build for the SAME Minecraft version and loader (Modrinth), safely: a backup of mods and configs is taken first, every download is checked, the old file is replaced (never two copies), then the pack's health is checked. First call confirmed:false to see which mods have updates; then confirmed:true (optionally only:[names] to update just some). Use this for any 'atualizar mod(s)' request instead of downloading by hand.", obj(json!({
+            "game_dir": {"type": "string", "description": "The pack's gameDir (folder with mods/)."},
+            "mcVersion": {"type": "string", "description": "Optional; read from the pack when omitted."},
+            "loader": {"type": "string", "enum": LOADER_ENUM, "description": "Optional; read from the pack when omitted."},
+            "only": {"type": "array", "items": {"type": "string"}, "description": "Optional: update only mods whose file name contains one of these words."},
             "confirmed": {"type": "boolean"}
-        }), &["modId", "confirmed"])),
+        }), &["game_dir", "confirmed"])),
         d("get_system_specs", "The computer's OS, CPU, RAM and graphics card(s). Use before recommending shaders or big modpacks.", obj(json!({}), &[])),
+        d("browse_mod_calendar", "Browse new Minecraft mods, daily releases, updates and upcoming launches synced live from https://romanbearman.com/ (Bearman release calendar). Use when the user asks what new mods came out recently, this week, or on a specific date.", obj(json!({
+            "from_date": {"type": "string", "description": "Optional start date YYYY-MM-DD of the 7-day window (default: 6 days ago through today)."},
+            "event_type": {"type": "string", "enum": ["release", "update", "upcoming", "all"], "description": "Filter events: 'release' for newly launched mods (default), 'update', 'upcoming', or 'all'."},
+            "project_type": {"type": "string", "enum": ["Mod", "Modpack", "Shader", "Resource pack", "Data pack", "World", "Plugin", "all"], "description": "Project type (default: 'Mod')."},
+            "category": {"type": "string", "description": "Optional Bearman category slug (e.g. adventure-rpg, technology, magic, performance, world-gen, horror, food, cosmetic)."},
+            "query": {"type": "string", "description": "Optional search filter."},
+            "sort": {"type": "string", "enum": ["downloads-desc", "default", "downloads-asc", "title-asc", "title-desc"]},
+            "limit": {"type": "integer", "description": "Max entries to return (1-50, default 20)."}
+        }), &[])),
+        d("search_curseforge", "Search CurseForge for Minecraft mods, modpacks, shaders or resource packs WITHOUT any API key. Returns numeric modId, slug, downloads, loaders, gameVersions, Modrinth mirror if available, and clone/impostor safety warnings.", obj(json!({
+            "query": {"type": "string", "description": "Short project name, slug, or CurseForge numeric ID."},
+            "mcVersion": {"type": "string", "description": "Optional Minecraft version filter, e.g. '1.20.1'."},
+            "loader": {"type": "string", "enum": LOADER_ENUM},
+            "projectType": {"type": "string", "enum": TYPE_ENUM, "description": "default 'mod'"},
+            "limit": {"type": "integer", "description": "default 10, max 20"}
+        }), &["query"])),
+        d("get_curseforge_files", "List compatible downloadable files for a CurseForge project (by numeric mod_id) WITHOUT any API key. Returns fileId, filename, loaders, gameVersions and releaseType.", obj(json!({
+            "mod_id": {"type": "integer", "description": "Numeric CurseForge project ID from search_curseforge or browse_mod_calendar."},
+            "mcVersion": {"type": "string", "description": "Optional Minecraft version filter."},
+            "loader": {"type": "string", "enum": LOADER_ENUM},
+            "limit": {"type": "integer", "description": "default 10, max 20"}
+        }), &["mod_id"])),
+        d("install_curseforge_mod", "Download and install a CurseForge mod, shader or resource pack directly into the target profile folder WITHOUT any API key (with automatic malware scan on every .jar).", obj(json!({
+            "mod_id": {"type": "integer", "description": "Numeric CurseForge project ID."},
+            "file_id": {"type": "integer", "description": "Optional exact CurseForge fileId from get_curseforge_files (if omitted, picks newest matching mcVersion + loader)."},
+            "mcVersion": {"type": "string", "description": "Target Minecraft version, e.g. '1.20.1'."},
+            "loader": {"type": "string", "enum": LOADER_ENUM},
+            "projectType": {"type": "string", "enum": ["mod", "shader", "resourcepack"], "description": "default 'mod'"},
+            "destinationDir": {"type": "string", "description": "Target folder (profile's modsDir, shaderpacksDir or resourcepacksDir)."}
+        }), &["mod_id", "destinationDir"])),
+        d("install_curseforge_modpack", "Install a complete CurseForge modpack (by numeric mod_id) into its own isolated profile WITHOUT any API key, automatically downloading its mods, overrides, icon and setting recommended RAM. ALWAYS call with confirmed:false first to check size/version and ask the user; call confirmed:true after they say yes.", obj(json!({
+            "mod_id": {"type": "integer", "description": "Numeric CurseForge modpack project ID from search_curseforge."},
+            "file_id": {"type": "integer", "description": "Optional specific fileId."},
+            "mcVersion": {"type": "string", "description": "Optional Minecraft version."},
+            "launcher": {"type": "string", "enum": ["auto", "official", "prism"]},
+            "confirmed": {"type": "boolean"},
+            "shader_tier": {"type": "string", "enum": ["auto", "none", "standard", "heavy"]},
+            "ram_gb": {"type": "integer"}
+        }), &["mod_id", "confirmed"])),
     ]
 }
 
@@ -379,6 +440,47 @@ fn need_dir(args: &Value, key: &str) -> Result<String, String> {
         return Err(format!("{key} must be an absolute folder path from detect_mod_loaders."));
     }
     Ok(d)
+}
+
+/// Something the AI asked for that can't be undone: the app shows it on screen and runs the
+/// tool only after the person says yes there (the AI's word alone is not enough).
+#[derive(Clone, Debug)]
+pub enum Confirmation {
+    DeleteModpack(minecraft::DeleteModpackSurvey),
+}
+
+impl Confirmation {
+    /// One line for the developer `--ask` check.
+    pub fn summary(&self) -> String {
+        match self {
+            Confirmation::DeleteModpack(s) => {
+                format!("excluir \"{}\" em {} ({:.0} MB, {} mundo(s))", s.name, s.delete_root, s.size_mb(), s.worlds.len())
+            }
+        }
+    }
+}
+
+/// The on-screen confirmation this call needs before it runs, if any. A call that would be
+/// refused anyway (e.g. a folder that isn't a modpack) needs none: the tool reports the refusal.
+pub fn confirmation_for(name: &str, args: &Value, ctx: &ToolCtx) -> Option<Confirmation> {
+    match name {
+        "delete_modpack" if args["confirmed"].as_bool() == Some(true) => {
+            let gd = need_dir(args, "game_dir").ok()?;
+            let survey = minecraft::survey_delete_modpack(&ctx.env(), Path::new(&gd));
+            survey.can_delete.then_some(Confirmation::DeleteModpack(survey))
+        }
+        _ => None,
+    }
+}
+
+/// The tool result when the person says no on the confirmation screen.
+pub fn declined_result(name: &str) -> Value {
+    json!({
+        "success": false,
+        "declinedByUser": true,
+        "error": "Cancelado por você na janela de confirmação: nada foi alterado.",
+        "next": format!("The user said NO in the app's confirmation window, so nothing was done. Tell them nothing was deleted and do not call {name} with confirmed:true again unless they ask for it again.")
+    })
 }
 
 pub fn call(name: &str, args: &Value, ctx: &ToolCtx, progress: &dyn Fn(String)) -> Result<Value, String> {
@@ -424,24 +526,38 @@ pub fn call_with_preview(
         "inspect_modpack" => {
             let mrpack = arg(args, "mrpack_path").trim();
             let game_dir = arg(args, "game_dir").trim();
-            let cf_id = args["curseforge_id"].as_u64().or_else(|| arg(args, "curseforge_id").trim().parse().ok());
+            let cf_id = arg(args, "curseforge_id")
+                .trim()
+                .to_string();
+            let cf_id = if cf_id.is_empty() {
+                args["curseforge_id"].as_u64().map(|n| n.to_string()).unwrap_or_default()
+            } else {
+                cf_id
+            };
+            let mc = args["mcVersion"].as_str().filter(|s| !s.trim().is_empty());
             let (v, preview) = if !mrpack.is_empty() {
                 modrinth::inspect_mrpack_file(Path::new(mrpack), progress)?
             } else if !game_dir.is_empty() {
                 modrinth::inspect_local_modpack(Path::new(game_dir), progress)?
-            } else if let Some(id) = cf_id {
-                let key = crate::storage::load_settings().curseforge_key();
-                crate::curseforge::inspect_modpack(&key, id, progress)?
+            } else if !cf_id.is_empty() {
+                crate::curseforge::inspect_modpack(&cf_id, mc, progress)?
             } else {
                 let slug = arg(args, "slug");
                 let slug = if slug.trim().is_empty() { arg(args, "name") } else { slug };
-                let mc = args["mcVersion"].as_str().filter(|s| !s.trim().is_empty());
-                modrinth::inspect_modpack(slug, mc, progress)?
+                match modrinth::inspect_modpack(slug, mc, progress) {
+                    Ok(ok) => ok,
+                    Err(_) => crate::curseforge::inspect_modpack(slug, mc, progress)?,
+                }
             };
             on_preview(preview);
             Ok(v)
         }
-        "download_mod" => modrinth::download(arg(args, "version_id"), &need_dir(args, "destinationDir")?, ".jar"),
+        "download_mod" => modrinth::download_with(
+            arg(args, "version_id"),
+            &need_dir(args, "destinationDir")?,
+            ".jar",
+            args["replace_existing"].as_bool().unwrap_or(false),
+        ),
         "list_shaderpacks" => Ok(minecraft::list_json(&need_dir(args, "shaderpacks_dir")?, ".zip")),
         "download_shaderpack" => modrinth::download(arg(args, "version_id"), &need_dir(args, "destination_dir")?, ".zip"),
         "remove_shaderpack" => Ok(minecraft::remove_files(&need_dir(args, "shaderpacks_dir")?, &list_arg(args, "filenames"), ".zip")),
@@ -556,67 +672,144 @@ pub fn call_with_preview(
         "list_quests" => crate::quests::list_quests(args),
         "write_ftb_quests" => crate::quests::write_ftb_quests(args),
         "list_ftb_quests" => crate::quests::list_ftb_quests(args),
+        "read_quest_book" => crate::quests::read_quest_book(args),
+        "edit_quest" => crate::quests::edit_quest(args),
         "check_mods_security" => {
             let dir = need_dir(args, "modsDir")?;
             progress("Verificando a segurança dos mods…".into());
             Ok(crate::security::scan_mods_folder(Path::new(&dir)).to_json())
         }
         "show_mod_map" => Ok(crate::modmap::build(Path::new(&need_dir(args, "modsDir")?)).to_json()),
-        "search_curseforge" => {
-            let key = crate::storage::load_settings().curseforge_key();
-            let limit = args["limit"].as_u64().unwrap_or(10) as u32;
-            let pt = if arg(args, "projectType").is_empty() { "mod" } else { arg(args, "projectType") };
-            crate::curseforge::search(&key, arg(args, "query"), args["mcVersion"].as_str(), args["loader"].as_str(), pt, limit)
-        }
-        "install_curseforge_mod" => {
-            let key = crate::storage::load_settings().curseforge_key();
-            let dir = need_dir(args, "destinationDir")?;
-            let id = args["modId"]
-                .as_u64()
-                .or_else(|| arg(args, "modId").trim().parse().ok())
-                .ok_or("modId is required (a number from search_curseforge).")?;
-            crate::curseforge::install_with_deps(&key, id, arg(args, "mcVersion"), arg(args, "loader"), Path::new(&dir), false, progress)
-        }
         "complete_modpack" => {
             let gd = need_dir(args, "game_dir")?;
             crate::libfix::complete_pack(Path::new(&gd), args["mcVersion"].as_str(), args["loader"].as_str(), progress)
         }
-        "install_curseforge_modpack" => {
-            let key = crate::storage::load_settings().curseforge_key();
-            if key.trim().is_empty() {
-                return Err("CurseForge não está conectado. Peça ao usuário para colar a chave grátis do CurseForge em Configurações → CurseForge, ou instalar o pack pelo app do CurseForge / pelo Prism (Adicionar instância → CurseForge).".into());
-            }
-            let id = args["modId"]
-                .as_u64()
-                .or_else(|| arg(args, "modId").trim().parse().ok())
-                .ok_or("modId is required (a number from search_curseforge).")?;
-            let fid = args["fileId"].as_u64().or_else(|| arg(args, "fileId").trim().parse().ok());
-            let confirmed = args["confirmed"].as_bool().unwrap_or(false);
-            let has_prism = minecraft::detect_installed_launchers().iter().any(|l| l.id == "prism" && l.installed);
-            let (mut facts, zip) = crate::curseforge::modpack_zip(&key, id, fid, args["mcVersion"].as_str(), confirmed && has_prism, progress)?;
-            if !confirmed {
-                facts["survey"] = json!(true);
-                facts["canImportViaPrism"] = json!(has_prism);
-                facts["next"] = json!(if has_prism {
-                    "Tell the user the name, version and size; after they agree call again with confirmed:true. Prism Launcher will open and import the complete pack."
-                } else {
-                    "Prism Launcher is not installed: tell the user to install this pack with the CurseForge app (pageUrl) — it is the complete original version."
-                });
-                return Ok(facts);
-            }
-            if !has_prism {
-                facts["success"] = json!(false);
-                facts["error"] = json!("Prism Launcher não está instalado. Instale o pack pelo app do CurseForge (pageUrl) para ter a versão completa e original.");
-                return Ok(facts);
-            }
-            let zip = zip.ok_or("Não consegui baixar o modpack.")?;
-            let mut res = minecraft::prism_import_archive(&zip)?;
-            res["modpack"] = facts;
-            res["next"] = json!("Tell the user Prism Launcher opened to import the complete original pack: confirm in Prism's window (OK), wait for it to download every mod, then press Play there. Do not add or remove mods afterwards unless the user asks.");
-            Ok(res)
-        }
         "get_system_specs" => Ok(minecraft::system_specs()),
-        other => Err(format!("Unknown tool '{other}'. Use only the tools you were given.")),
+        "update_mods" => {
+            let gd = need_dir(args, "game_dir")?;
+            let game_dir = Path::new(&gd);
+            let (pmc, pld) = crate::libfix::pack_versions(game_dir);
+            let mc = Some(arg(args, "mcVersion").trim().to_string()).filter(|s| !s.is_empty()).or(pmc).ok_or(
+                "I couldn't read this pack's Minecraft version: pass mcVersion (from the setup note or inspect_modpack).",
+            )?;
+            let loader = Some(arg(args, "loader").trim().to_lowercase()).filter(|s| !s.is_empty()).or(pld).ok_or(
+                "I couldn't read this pack's loader: pass loader (fabric, forge, neoforge or quilt).",
+            )?;
+            let mods_dir = game_dir.join("mods");
+            progress("Procurando atualizações dos mods…".into());
+            let plan = crate::updater::check_updates(&mods_dir, &mc, &loader)?;
+            let only: Vec<String> = list_arg(args, "only").into_iter().map(|s| s.to_lowercase()).filter(|s| !s.is_empty()).collect();
+            let chosen: Vec<crate::updater::ModUpdate> = plan
+                .available
+                .iter()
+                .filter(|u| only.is_empty() || only.iter().any(|o| u.old_filename.to_lowercase().contains(o.as_str()) || u.new_filename.to_lowercase().contains(o.as_str())))
+                .cloned()
+                .collect();
+            let list: Vec<Value> = chosen
+                .iter()
+                .map(|u| json!({"file": u.old_filename, "from": u.old_version, "to": u.new_version, "newFile": u.new_filename}))
+                .collect();
+            if args["confirmed"].as_bool() != Some(true) {
+                return Ok(json!({
+                    "mcVersion": mc, "loader": loader,
+                    "checked": plan.checked_count, "upToDate": plan.up_to_date_count, "notOnModrinth": plan.unrecognized_count,
+                    "updates": list,
+                    "next": if list.is_empty() { "Everything that is on Modrinth is already up to date for this version." } else { "Tell the user in plain words which mods can be updated and ask; then call again with confirmed:true (only:[...] to pick some). In a ready-made pack update only what the user asks for." },
+                }));
+            }
+            if chosen.is_empty() {
+                return Ok(json!({"success": true, "updated": 0, "note": "Nothing to update."}));
+            }
+            progress(format!("Atualizando {} mod(s)…", chosen.len()));
+            let res = crate::updater::apply_updates(game_dir, &mods_dir, &chosen)?;
+            let health = crate::health::check_modpack_health(game_dir, Some(&loader));
+            Ok(json!({
+                "success": res.failed.is_empty(),
+                "updated": res.updated_count,
+                "updatedMods": list,
+                "failed": res.failed.iter().map(|(f, e)| json!({"file": f, "error": e})).collect::<Vec<_>>(),
+                "backup": res.backup_label,
+                "healthIssues": health.issues,
+                "next": if health.issues.is_empty() { "Updated and the pack looks healthy. Tell the user to open the game." } else { "Some health issues appeared: fix them (complete_modpack for missing libraries) before telling the user it's done; the backup can undo everything." },
+            }))
+        }
+        "browse_mod_calendar" => {
+            progress("Sincronizando calendário de mods (romanbearman.com)…".into());
+            crate::calendar::agent_tool_browse_calendar(args)
+        }
+        "search_curseforge" => {
+            let q = arg(args, "query");
+            let mc = args["mcVersion"].as_str().or_else(|| args["mc_version"].as_str());
+            let loader = args["loader"].as_str();
+            let pt = args["projectType"].as_str().or_else(|| args["project_type"].as_str()).unwrap_or("mod");
+            let lim = args["limit"].as_u64().unwrap_or(10) as u32;
+            crate::curseforge::search(q, mc, loader, pt, lim)
+        }
+        "get_curseforge_files" => {
+            let mod_id = args["mod_id"]
+                .as_u64()
+                .or_else(|| args["mod_id"].as_str().and_then(crate::curseforge::parse_cf_id))
+                .ok_or("mod_id (numérico do CurseForge) é obrigatório.")?;
+            let mc = args["mcVersion"].as_str().or_else(|| args["mc_version"].as_str());
+            let loader = args["loader"].as_str();
+            let lim = args["limit"].as_u64().unwrap_or(10) as u32;
+            crate::curseforge::get_files(mod_id, mc, loader, lim)
+        }
+        "install_curseforge_mod" => {
+            let mod_id = args["mod_id"]
+                .as_u64()
+                .or_else(|| args["mod_id"].as_str().and_then(crate::curseforge::parse_cf_id))
+                .ok_or("mod_id (numérico do CurseForge) é obrigatório.")?;
+            let file_id = args["file_id"].as_u64().or_else(|| args["file_id"].as_str().and_then(|s| s.parse().ok()));
+            let mc = args["mcVersion"].as_str().or_else(|| args["mc_version"].as_str()).unwrap_or("");
+            let loader = args["loader"].as_str().unwrap_or("");
+            let pt = args["projectType"].as_str().or_else(|| args["project_type"].as_str()).unwrap_or("mod");
+            let dir = need_dir(args, "destinationDir").or_else(|_| need_dir(args, "modsDir"))?;
+            crate::curseforge::install_mod(mod_id, mc, loader, Path::new(&dir), pt, file_id, progress)
+        }
+        "install_curseforge_modpack" => {
+            let mod_id = args["mod_id"]
+                .as_u64()
+                .or_else(|| args["mod_id"].as_str().and_then(crate::curseforge::parse_cf_id))
+                .ok_or("mod_id (numérico do modpack no CurseForge) é obrigatório.")?;
+            let file_id = args["file_id"].as_u64().or_else(|| args["file_id"].as_str().and_then(|s| s.parse().ok()));
+            let mc = args["mcVersion"].as_str().or_else(|| args["mc_version"].as_str());
+            let confirmed = args["confirmed"].as_bool().unwrap_or(false);
+            let explicit_l = arg(args, "launcher").trim().to_ascii_lowercase();
+            let play_l = crate::storage::load_settings().play_launcher;
+            let use_prism = explicit_l == "prism"
+                || (explicit_l.is_empty() && ctx.prefs.launcher == "auto" && play_l == "prism");
+            let env = if use_prism {
+                minecraft::prism_env_for_prefs(&ctx.prefs).unwrap_or_else(|| ctx.env())
+            } else {
+                ctx.env()
+            };
+            let tier = args["shader_tier"].as_str();
+            let ram = args["ram_gb"].as_u64();
+            crate::curseforge::install_modpack(&env, mod_id, file_id, mc, confirmed, tier, ram, progress)
+        }
+        other => Err(unknown_tool_message(other)),
+    }
+}
+
+/// A wrong tool name gets the closest real ones, so the AI corrects itself instead of telling
+/// the user the tool "isn't available".
+fn unknown_tool_message(other: &str) -> String {
+    let words: Vec<String> = other.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.len() > 2).map(String::from).collect();
+    let mut close: Vec<(usize, String)> = definitions()
+        .into_iter()
+        .map(|t| {
+            let score = words.iter().filter(|w| t.name.contains(w.as_str())).count();
+            (score, t.name.to_string())
+        })
+        .filter(|(s, _)| *s > 0)
+        .collect();
+    close.sort_by(|a, b| b.0.cmp(&a.0));
+    let names: Vec<String> = close.into_iter().take(6).map(|(_, n)| n).collect();
+    if names.is_empty() {
+        format!("Unknown tool '{other}'. Only the tools listed under 'Available tools' exist; pick one of them and call it again.")
+    } else {
+        format!("Unknown tool '{other}'. Did you mean one of: {}? Call the right one now (they all work).", names.join(", "))
     }
 }
 
@@ -696,19 +889,22 @@ pub fn label(name: &str, args: &Value) -> String {
         "list_quests" => "Lendo missões do pack (Odyssey Quests)".into(),
         "write_ftb_quests" => format!("Escrevendo capítulo FTB Quests: \"{}\"", arg(args, "chapter")),
         "list_ftb_quests" => "Lendo livro de missões (FTB Quests)".into(),
+        "read_quest_book" => match args["chapter"].as_str().filter(|s| !s.trim().is_empty()) {
+            Some(c) => format!("Lendo as missões do capítulo \"{c}\""),
+            None => "Lendo o livro de missões do pack".into(),
+        },
+        "edit_quest" => format!("Editando missão em \"{}\"", arg(args, "chapter")),
+        "update_mods" => if args["confirmed"].as_bool() == Some(true) { "Atualizando os mods".into() } else { "Procurando atualizações dos mods".into() },
         "check_mods_security" => "Verificando a segurança dos mods".into(),
         "show_mod_map" => "Montando o mapa dos mods".into(),
         "complete_modpack" => "Completando as bibliotecas que faltam no modpack".into(),
-        "install_curseforge_modpack" => {
-            if args["confirmed"].as_bool() == Some(true) {
-                "Instalando o modpack original do CurseForge".into()
-            } else {
-                "Conferindo o modpack no CurseForge".into()
-            }
-        }
-        "search_curseforge" => format!("Buscando no CurseForge: \"{}\"", arg(args, "query")),
-        "install_curseforge_mod" => "Instalando do CurseForge".into(),
         "get_system_specs" => "Vendo o seu computador".into(),
+        "browse_mod_calendar" => "Consultando calendário de mods novos (Bearman)".into(),
+        "search_curseforge" => format!("Buscando no CurseForge: \"{}\"", arg(args, "query")),
+        "get_curseforge_files" => "Vendo versões no CurseForge".into(),
+        "install_curseforge_mod" => "Instalando do CurseForge (sem chave)".into(),
+        "install_curseforge_modpack" if args["confirmed"].as_bool() == Some(true) => "Instalando modpack do CurseForge (sem chave)".into(),
+        "install_curseforge_modpack" => "Conferindo modpack no CurseForge".into(),
         "check_modpack_port" => format!("Conferindo o porte para o Minecraft {}", arg(args, "mc_version")),
         "port_modpack" if args["confirmed"].as_bool() == Some(true) => format!("Portando o modpack para o Minecraft {}", arg(args, "mc_version")),
         "port_modpack" => format!("Conferindo o porte para o Minecraft {}", arg(args, "mc_version")),
@@ -745,7 +941,21 @@ pub fn summarize(name: &str, ok: bool, result: &str) -> String {
     }
     match name {
         "search_modrinth" => format!("{} resultado(s)", v["hits"].as_array().map(|a| a.len()).unwrap_or(0)),
+        "browse_mod_calendar" => format!(
+            "{} projeto(s) ({} na semana)",
+            v["shown"].as_u64().unwrap_or(0),
+            v["totalMatchingInWeek"].as_u64().unwrap_or(0)
+        ),
+        "search_curseforge" => format!("{} resultado(s) no CurseForge", v["hits"].as_array().map(|a| a.len()).unwrap_or(0)),
+        "get_curseforge_files" => format!("{} arquivo(s) no CurseForge", v["files"].as_array().map(|a| a.len()).unwrap_or(0)),
+        "install_curseforge_mod" if v["alreadyInstalled"].as_bool() == Some(true) => "já estava instalado, nada adicionado".into(),
+        "install_curseforge_mod" => format!("{} ({} KB)", v["filename"].as_str().unwrap_or(""), v["bytesWritten"].as_u64().unwrap_or(0) / 1024),
+        "install_curseforge_modpack" if v["needsConfirmation"].as_bool() == Some(true) => {
+            format!("{} (~{} MB)", v["name"].as_str().unwrap_or("modpack"), v["sizeMb"])
+        }
+        "install_curseforge_modpack" => format!("{} de {} arquivo(s) instalados", v["filesInstalled"], v["filesTotal"]),
         "get_mod_versions" => format!("{} versão(ões) compatível(is)", v["versions"].as_array().map(|a| a.len()).unwrap_or(0)),
+        "download_mod" if v["alreadyInstalled"].as_bool() == Some(true) => "já estava instalado, nada adicionado".to_string(),
         "download_mod" | "download_shaderpack" | "download_resourcepack" => {
             format!("{} ({} KB)", v["filename"].as_str().unwrap_or(""), v["bytesWritten"].as_u64().unwrap_or(0) / 1024)
         }
@@ -776,9 +986,14 @@ pub fn summarize(name: &str, ok: bool, result: &str) -> String {
         }
         "set_minecraft_ram" => {
             let new_gb = v["newRamGb"].as_u64().unwrap_or(0);
+            let warn = if v["launcherRunning"].as_bool() == Some(true) {
+                " (feche o launcher aberto e aplique de novo)"
+            } else {
+                ""
+            };
             match v["previousRamGb"].as_u64() {
-                Some(prev) if prev != new_gb => format!("{prev} GB → {new_gb} GB salvo no launcher"),
-                _ => format!("{new_gb} GB salvo no launcher"),
+                Some(prev) if prev != new_gb => format!("{prev} GB → {new_gb} GB salvo no launcher{warn}"),
+                _ => format!("{new_gb} GB salvo no launcher{warn}"),
             }
         }
         "launch_modpack" => v["launcherLabel"].as_str().unwrap_or("aberto").to_string(),
@@ -859,16 +1074,6 @@ pub fn summarize(name: &str, ok: bool, result: &str) -> String {
             }
         }
         "show_mod_map" => v["summary"].as_str().unwrap_or("").to_string(),
-        "search_curseforge" => format!("{} resultado(s) no CurseForge", v["hits"].as_array().map(|a| a.len()).unwrap_or(0)),
-        "install_curseforge_mod" => {
-            let n = v["installed"].as_array().map(|a| a.len()).unwrap_or(0);
-            let f = v["failed"].as_array().map(|a| a.len()).unwrap_or(0);
-            if f > 0 {
-                format!("{n} arquivo(s) instalado(s), {f} não deu")
-            } else {
-                format!("{n} arquivo(s) instalado(s) e verificado(s)")
-            }
-        }
         "get_system_specs" => format!("{}, {} MB de RAM", v["cpu"].as_str().unwrap_or("CPU"), v["ramMb"].as_u64().unwrap_or(0)),
         "read_crash_report" => if v["found"].as_bool() == Some(true) { "relatório encontrado".into() } else { "nenhum relatório".into() },
         "read_game_config" => {
@@ -896,7 +1101,12 @@ pub fn summarize(name: &str, ok: bool, result: &str) -> String {
             }
         }
         "list_quests" => format!("{} missão(ões)", v["totalQuests"].as_u64().unwrap_or(0)),
-        "list_ftb_quests" => format!("{} capítulo(s)", v["chapters"].as_array().map(|a| a.len()).unwrap_or(0)),
+        "list_ftb_quests" | "read_quest_book" => format!("{} capítulo(s)", v["chapters"].as_array().map(|a| a.len()).unwrap_or(0)),
+        "update_mods" => match v["updated"].as_u64() {
+            Some(n) => format!("{n} mod(s) atualizado(s)"),
+            None => format!("{} atualização(ões) disponível(is)", v["updates"].as_array().map(|a| a.len()).unwrap_or(0)),
+        },
+        "edit_quest" => v["changed"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default(),
         _ => String::new(),
     }
 }

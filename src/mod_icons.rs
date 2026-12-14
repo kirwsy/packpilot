@@ -279,14 +279,14 @@ fn extract_jar_local(
     let mut icon_candidates: Vec<String> = Vec::new();
 
     if let Some(text) = read_zip_text(&mut archive, "fabric.mod.json") {
-        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+        if let Some(v) = crate::health::lenient_json(&text) {
             mod_id = clean_meta_str(v["id"].as_str());
             display_name = clean_meta_str(v["name"].as_str());
             version = clean_meta_str(v["version"].as_str());
             push_icon_field(&v["icon"], &mut icon_candidates);
         }
     } else if let Some(text) = read_zip_text(&mut archive, "quilt.mod.json") {
-        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+        if let Some(v) = crate::health::lenient_json(&text) {
             let ql = &v["quilt_loader"];
             mod_id = clean_meta_str(ql["id"].as_str());
             version = clean_meta_str(ql["version"].as_str());
@@ -779,4 +779,314 @@ pub fn spawn_quest_item_icons(
         }
     });
     rx
+}
+
+// ---------- Modpack / Instance Icons (Sidebar, Instalados & Pack Chat) ----------
+
+#[derive(Clone, Debug)]
+pub struct PackIconRequest {
+    pub key: String,
+    pub display_name: String,
+    pub game_dir: Option<PathBuf>,
+    pub prism_dir: Option<PathBuf>,
+}
+
+fn pack_cache_dir() -> PathBuf {
+    storage::data_dir().join("pack_icons_cache")
+}
+
+fn pack_cache_key(key: &str, name: &str) -> String {
+    let mut h = Sha1::new();
+    h.update(key.to_ascii_lowercase().as_bytes());
+    h.update(b"|");
+    h.update(name.trim().to_ascii_lowercase().as_bytes());
+    h.digest().to_string()[..20].to_string()
+}
+
+/// Center-crop and scale an image into a crisp square 96x96 RGBA icon (never stretched).
+fn decode_pack_icon_bytes(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let side = w.min(h);
+    let x0 = (w - side) / 2;
+    let y0 = (h - side) / 2;
+    let cropped = image::imageops::crop_imm(&rgba, x0, y0, side, side).to_image();
+    let resized = if side > 96 {
+        image::imageops::resize(&cropped, 96, 96, image::imageops::FilterType::Lanczos3)
+    } else {
+        cropped
+    };
+    Some((resized.width() as usize, resized.height() as usize, resized.into_raw()))
+}
+
+/// Returns true for generic bare loader profiles ("NeoForge", "Fabric 1.21.1", "fabric-loader-0.16.10-1.21.1")
+/// so we display their authentic loader emblem instead of searching modpacks for "NeoForge".
+pub fn is_generic_loader_name(name: &str) -> bool {
+    let tokens: Vec<String> = name
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '.')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    if tokens.is_empty() {
+        return true;
+    }
+    tokens.iter().all(|t| {
+        matches!(
+            t.as_str(),
+            "fabric" | "forge" | "neoforge" | "quilt" | "loader" | "minecraft" | "mc" | "vanilla" | "release" | "snapshot" | "latest" | "default" | "official" | "shared"
+        ) || t.chars().all(|c| c.is_ascii_digit() || c == '.')
+    })
+}
+
+fn find_local_pack_icon_file(game_dir: &Path, prism_dir: Option<&Path>) -> (Option<PathBuf>, Option<String>) {
+    let names = [
+        ".packpilot-icon.png",
+        "icon.png",
+        "icon.webp",
+        "icon.jpg",
+        "icon.jpeg",
+        "pack.png",
+        "logo.png",
+    ];
+    let mut search_dirs = vec![game_dir.to_path_buf()];
+    if let Some(parent) = game_dir.parent() {
+        // Prism instances put icon files/instance.cfg in the parent of `.minecraft`
+        if game_dir.file_name().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case(".minecraft") || s.eq_ignore_ascii_case("minecraft")).unwrap_or(false) {
+            search_dirs.push(parent.to_path_buf());
+        }
+    }
+
+    for dir in &search_dirs {
+        for n in &names {
+            let p = dir.join(n);
+            if p.is_file() {
+                return (Some(p), None);
+            }
+        }
+    }
+
+    let mut remote_url: Option<String> = None;
+
+    for dir in &search_dirs {
+        // 1. Packpilot metadata (.packpilot-pack.json)
+        if let Ok(txt) = std::fs::read_to_string(dir.join(".packpilot-pack.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                if let Some(u) = v["iconUrl"].as_str().map(str::trim).filter(|s| s.starts_with("http")) {
+                    remote_url = Some(u.to_string());
+                }
+            }
+        }
+        // 2. CurseForge App metadata (minecraftinstance.json)
+        if let Ok(txt) = std::fs::read_to_string(dir.join("minecraftinstance.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                for cand in [
+                    v["cachedImage"].as_str(),
+                    v["thumbnailUrl"].as_str(),
+                    v["installedModpack"]["cachedImage"].as_str(),
+                    v["installedModpack"]["thumbnailUrl"].as_str(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let c = cand.trim();
+                    if c.is_empty() {
+                        continue;
+                    }
+                    if c.starts_with("http://") || c.starts_with("https://") {
+                        if remote_url.is_none() {
+                            remote_url = Some(c.to_string());
+                        }
+                    } else {
+                        let p = PathBuf::from(c);
+                        if p.is_file() {
+                            return (Some(p), remote_url);
+                        }
+                    }
+                }
+            }
+        }
+        // 3. Modrinth App metadata (profile.json)
+        if let Ok(txt) = std::fs::read_to_string(dir.join("profile.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                if let Some(ip) = v["icon_path"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    let p = PathBuf::from(ip);
+                    if p.is_file() {
+                        return (Some(p), remote_url);
+                    }
+                    let rel = dir.join(ip);
+                    if rel.is_file() {
+                        return (Some(rel), remote_url);
+                    }
+                }
+            }
+        }
+        // 4. Prism Launcher metadata (instance.cfg iconKey=...)
+        if let Ok(cfg) = std::fs::read_to_string(dir.join("instance.cfg")) {
+            for line in cfg.lines() {
+                if let Some(key) = line.strip_prefix("iconKey=") {
+                    let k = key.trim();
+                    if !k.is_empty() && k != "default" {
+                        let base_prism = prism_dir
+                            .map(|p| p.to_path_buf())
+                            .or_else(|| dir.parent().and_then(|p| p.parent()).map(|p| p.to_path_buf()));
+                        if let Some(pd) = base_prism {
+                            let icons_dir = pd.join("icons");
+                            for ext in ["png", "webp", "jpg", "jpeg"] {
+                                let p = icons_dir.join(format!("{k}.{ext}"));
+                                if p.is_file() {
+                                    return (Some(p), remote_url);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (None, remote_url)
+}
+
+fn lookup_modrinth_pack_icon_url(name: &str) -> Option<String> {
+    let clean = crate::curseforge::clean_pack_search_name(name);
+    if clean.len() < 3 {
+        return None;
+    }
+    let url = format!(
+        "https://api.modrinth.com/v2/search?query={}&facets=%5B%5B%22project_type%3Amodpack%22%5D%5D&limit=5",
+        url_encode(&clean)
+    );
+    let v = http::get_json(&url).ok()?;
+    let hits = v["hits"].as_array()?;
+    let target_l = clean.to_ascii_lowercase();
+    let best = hits
+        .iter()
+        .filter(|h| h["icon_url"].as_str().map(|s| !s.trim().is_empty()).unwrap_or(false))
+        .max_by_key(|h| {
+            let t = crate::curseforge::clean_pack_search_name(h["title"].as_str().unwrap_or("")).to_ascii_lowercase();
+            let exact = if t == target_l { 1000 } else if t.contains(&target_l) || target_l.contains(&t) { 450 } else { 0 };
+            let dl = h["downloads"].as_u64().unwrap_or(0).min(500_000) / 1000;
+            exact + dl
+        })?;
+    let t = crate::curseforge::clean_pack_search_name(best["title"].as_str().unwrap_or("")).to_ascii_lowercase();
+    let target_words: Vec<&str> = target_l.split_whitespace().filter(|w| w.len() >= 3).collect();
+    let word_overlap = target_words.iter().filter(|w| t.contains(**w)).count();
+    if word_overlap == 0 && !t.contains(&target_l) && !target_l.contains(&t) {
+        return None;
+    }
+    best["icon_url"].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn fetch_pack_icon_url_bytes(url: &str) -> Option<(usize, usize, Vec<u8>)> {
+    let resp = http::agent(15).get(url).call().ok()?;
+    let mut buf = Vec::new();
+    resp.into_reader().take(MAX_ICON_FILE_BYTES).read_to_end(&mut buf).ok()?;
+    decode_pack_icon_bytes(&buf)
+}
+
+/// Resolve modpack/instance icons asynchronously (local launcher icons → disk cache → keyless Modrinth & CurseForge lookup).
+pub fn spawn_pack_icons_loader(
+    requests: Vec<PackIconRequest>,
+    ctx: egui::Context,
+) -> Receiver<(String, Option<(usize, usize, Vec<u8>)>)> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let cache_root = pack_cache_dir();
+        let _ = std::fs::create_dir_all(&cache_root);
+        let now = storage::now_secs();
+
+        for req in requests {
+            let ckey = pack_cache_key(&req.key, &req.display_name);
+            let png_cache = cache_root.join(format!("{ckey}.png"));
+            let miss_cache = cache_root.join(format!("{ckey}.miss"));
+
+            // 1. Local launcher/profile icon file
+            let mut remote_hint: Option<String> = None;
+            if let Some(ref gd) = req.game_dir {
+                let (local_file, hint) = find_local_pack_icon_file(gd, req.prism_dir.as_deref());
+                remote_hint = hint;
+                if let Some(path) = local_file {
+                    if let Ok(bytes) = std::fs::read(&path) {
+                        if let Some(rgba) = decode_pack_icon_bytes(&bytes) {
+                            let _ = tx.send((req.key.clone(), Some(rgba)));
+                            ctx.request_repaint();
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // 2. Disk cache hit
+            if png_cache.is_file() {
+                if let Ok(bytes) = std::fs::read(&png_cache) {
+                    if let Some(rgba) = decode_pack_icon_bytes(&bytes) {
+                        let _ = tx.send((req.key.clone(), Some(rgba)));
+                        ctx.request_repaint();
+                        continue;
+                    }
+                }
+            }
+
+            // 3. Bare loader profile (e.g. "NeoForge", "Fabric") -> let UI draw crisp vector loader emblem
+            if remote_hint.is_none() && is_generic_loader_name(&req.display_name) {
+                let _ = tx.send((req.key.clone(), None));
+                ctx.request_repaint();
+                continue;
+            }
+
+            // 4. Recent negative cache (avoid repeating remote misses within 24h)
+            if remote_hint.is_none() && miss_cache.is_file() {
+                if let Ok(ts) = std::fs::read_to_string(&miss_cache).and_then(|s| s.trim().parse::<u64>().map_err(|_| std::io::ErrorKind::InvalidData.into())) {
+                    if now.saturating_sub(ts) < 86_400 {
+                        let _ = tx.send((req.key.clone(), None));
+                        ctx.request_repaint();
+                        continue;
+                    }
+                }
+            }
+
+            // 5. Keyless remote icon lookup (explicit URL hint → CurseForge/Bearman → Modrinth)
+            let url = remote_hint
+                .or_else(|| crate::curseforge::lookup_pack_icon_url(&req.display_name))
+                .or_else(|| lookup_modrinth_pack_icon_url(&req.display_name));
+
+            let loaded = url.as_deref().and_then(fetch_pack_icon_url_bytes);
+            if let Some((w, h, ref px)) = loaded {
+                let _ = image::save_buffer(&png_cache, px, w as u32, h as u32, image::ColorType::Rgba8);
+                // Persist directly inside managed Packpilot modpack folders so future loads are instant & offline.
+                if let Some(ref gd) = req.game_dir {
+                    if gd.to_string_lossy().to_ascii_lowercase().contains("modbot-profiles") {
+                        let _ = image::save_buffer(gd.join(".packpilot-icon.png"), px, w as u32, h as u32, image::ColorType::Rgba8);
+                    }
+                }
+                let _ = std::fs::remove_file(&miss_cache);
+            } else {
+                let _ = std::fs::write(&miss_cache, now.to_string());
+            }
+            let _ = tx.send((req.key.clone(), loaded));
+            ctx.request_repaint();
+        }
+    });
+    rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_generic_loader_names_from_real_modpacks() {
+        assert!(is_generic_loader_name("NeoForge"));
+        assert!(is_generic_loader_name("fabric-loader-0.16.10-1.21.1"));
+        assert!(is_generic_loader_name("Forge 1.20.1"));
+        assert!(is_generic_loader_name("1.21.4 Vanilla"));
+        assert!(!is_generic_loader_name("Prominence™ II: Hasturian Era"));
+        assert!(!is_generic_loader_name("All the Mods 10"));
+        assert!(!is_generic_loader_name("Better MC [FABRIC]"));
+    }
 }

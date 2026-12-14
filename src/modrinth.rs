@@ -203,6 +203,10 @@ struct VersionFile {
     url: String,
     filename: String,
     project_id: String,
+    loaders: Vec<String>,
+    game_versions: Vec<String>,
+    /// Project ids this version needs (dependency_type "required").
+    required: Vec<String>,
 }
 
 fn resolve_version_file(version_id: &str) -> Result<VersionFile, String> {
@@ -222,7 +226,75 @@ fn resolve_version_file(version_id: &str) -> Result<VersionFile, String> {
     if !PACK_HOSTS.contains(&host.as_str()) {
         return Err(format!("Refusing a download from {host}: not a Modrinth file host."));
     }
-    Ok(VersionFile { url, filename: file["filename"].as_str().unwrap_or("").to_string(), project_id: v["project_id"].as_str().unwrap_or("").to_string() })
+    let strs = |k: &str| -> Vec<String> { v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_ascii_lowercase())).collect()).unwrap_or_default() };
+    let required = v["dependencies"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|d| d["dependency_type"].as_str() == Some("required"))
+                .filter_map(|d| d["project_id"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(VersionFile {
+        url,
+        filename: file["filename"].as_str().unwrap_or("").to_string(),
+        project_id: v["project_id"].as_str().unwrap_or("").to_string(),
+        loaders: strs("loaders"),
+        game_versions: strs("game_versions"),
+        required,
+    })
+}
+
+/// Why a mod build doesn't fit the pack it's going into (its loader or Minecraft version), if it doesn't.
+fn mismatch_with_pack(file: &VersionFile, mods_dir: &Path) -> Option<String> {
+    let game_dir = mods_dir.parent()?;
+    let (mc, loader) = crate::libfix::pack_versions(game_dir);
+    if let Some(ld) = loader.as_deref() {
+        let ok = file.loaders.is_empty()
+            || file.loaders.iter().any(|l| l == ld)
+            || (ld == "quilt" && file.loaders.iter().any(|l| l == "fabric"))
+            || (ld == "neoforge" && mc.as_deref() == Some("1.20.1") && file.loaders.iter().any(|l| l == "forge"));
+        if !ok {
+            return Some(format!(
+                "This build is for {} but the pack uses {ld}. Call get_mod_versions with loader \"{ld}\" and pick a version id from that list.",
+                file.loaders.join("/")
+            ));
+        }
+    }
+    if let Some(mc) = mc.as_deref() {
+        if !file.game_versions.is_empty() && !file.game_versions.iter().any(|g| g == mc) {
+            return Some(format!(
+                "This build is for Minecraft {} but the pack is on {mc}. Call get_mod_versions with mcVersion \"{mc}\" and pick a version id from that list.",
+                file.game_versions.iter().rev().take(4).cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    None
+}
+
+/// Other jars in `mods_dir` that are the same mod as `new_jar` (another version of it).
+fn same_mod_already_there(mods_dir: &Path, new_jar: &Path) -> Vec<(String, String)> {
+    let Some(meta) = crate::health::read_jar_meta(new_jar) else { return vec![] };
+    let ids: Vec<&String> = meta.mod_ids.iter().filter(|i| !crate::health::BUILTIN_IDS.contains(&i.as_str())).collect();
+    if ids.is_empty() {
+        return vec![];
+    }
+    let new_name = new_jar.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let mut out = vec![];
+    let Ok(rd) = std::fs::read_dir(mods_dir) else { return out };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !name.to_lowercase().ends_with(".jar") || name.to_lowercase() == new_name {
+            continue;
+        }
+        if let Some(other) = crate::health::read_jar_meta(&e.path()) {
+            if let Some(id) = other.mod_ids.iter().find(|i| ids.contains(i)) {
+                out.push((name, id.clone()));
+            }
+        }
+    }
+    out
 }
 
 fn clean_filename(raw: &str) -> Option<String> {
@@ -252,6 +324,13 @@ fn percent_decode(s: &str) -> String {
 
 /// Download one Modrinth version's primary file into a folder (mods, shaderpacks or resourcepacks).
 pub fn download(version_id: &str, dest_dir: &str, expect_ext: &str) -> Result<Value, String> {
+    download_with(version_id, dest_dir, expect_ext, false)
+}
+
+/// `download`, for mods also making sure the build fits the pack and isn't a second copy of a mod
+/// that's already there (two versions of one mod stop the game). `replace_existing` swaps the old
+/// copy out (kept in the pack's backup folder) instead of refusing.
+pub fn download_with(version_id: &str, dest_dir: &str, expect_ext: &str, replace_existing: bool) -> Result<Value, String> {
     if dest_dir.trim().is_empty() {
         return Err("destination folder is required (a profile's modsDir / shaderpacksDir / resourcepacksDir).".into());
     }
@@ -260,7 +339,14 @@ pub fn download(version_id: &str, dest_dir: &str, expect_ext: &str) -> Result<Va
     if !name.to_lowercase().ends_with(expect_ext) {
         return Err(format!("That version's file is {name}, not a {expect_ext} — it is probably the wrong kind of project for this tool."));
     }
-    let path = Path::new(dest_dir).join(&name);
+    let dest = Path::new(dest_dir);
+    if expect_ext == ".jar" {
+        if let Some(why) = mismatch_with_pack(&file, dest) {
+            return Err(format!("Not installed: {why}"));
+        }
+    }
+    let path = dest.join(&name);
+    let already = path.is_file();
     let bytes = http::download_to(&file.url, &path)?;
     // Safety check on every mod we add: a jar with malware signs is deleted right away.
     if expect_ext == ".jar" {
@@ -270,7 +356,40 @@ pub fn download(version_id: &str, dest_dir: &str, expect_ext: &str) -> Result<Va
             let reasons: Vec<String> = sec.findings.iter().map(|x| x.message.clone()).collect();
             return Err(format!("DOWNLOAD BLOQUEADO POR SEGURANÇA (arquivo removido): \"{name}\" tem sinais de malware: {}", reasons.join(" | ")));
         }
-        return Ok(json!({"success": true, "filename": name, "folder": dest_dir, "bytesWritten": bytes, "projectId": file.project_id, "safety": sec.level.label_pt()}));
+        let twins = same_mod_already_there(dest, &path);
+        let mut replaced: Vec<String> = vec![];
+        if !twins.is_empty() {
+            if !replace_existing {
+                if !already {
+                    let _ = std::fs::remove_file(&path);
+                }
+                let list: Vec<String> = twins.iter().map(|(f, id)| format!("{f} (mod id {id})")).collect();
+                return Ok(json!({
+                    "success": false,
+                    "alreadyInstalled": true,
+                    "existing": list,
+                    "error": format!("This mod is already in the pack as {}. Nothing was added (two copies of a mod stop the game).", list.join(", ")),
+                    "next": "Tell the user it's already installed. Only if they want this other version: call download_mod again with replace_existing:true (the old file goes to a backup), or use update_mods.",
+                }));
+            }
+            let backup = dest.parent().unwrap_or(dest).join(".packpilot-backups").join("replaced-mods");
+            let _ = std::fs::create_dir_all(&backup);
+            for (f, _) in &twins {
+                let target = backup.join(format!("{}-{f}", crate::storage::now_secs()));
+                if std::fs::rename(dest.join(f), &target).is_ok() {
+                    replaced.push(f.clone());
+                }
+            }
+        }
+        let mut out = json!({"success": true, "filename": name, "folder": dest_dir, "bytesWritten": bytes, "projectId": file.project_id, "safety": sec.level.label_pt()});
+        if !replaced.is_empty() {
+            out["replaced"] = json!(replaced);
+        }
+        if !file.required.is_empty() {
+            out["requiredDependencies"] = json!(file.required);
+            out["next"] = json!("This mod needs the projects in requiredDependencies: install each one that isn't in the pack yet (get_mod_versions with the project id as slug, same version and loader), then run check_modpack_health.");
+        }
+        return Ok(out);
     }
     Ok(json!({"success": true, "filename": name, "folder": dest_dir, "bytesWritten": bytes, "projectId": file.project_id}))
 }
@@ -518,31 +637,40 @@ pub fn import_mrpack_with_preview(env: &Env, args: &Value, progress: &dyn Fn(Str
             .unwrap_or(false);
         if is_cf_zip {
             if !confirmed {
-                let mut f = std::fs::File::open(&p).map_err(|e| e.to_string())?;
-                let mut z = zip::ZipArchive::new(&mut f).map_err(|e| e.to_string())?;
-                let mut raw = String::new();
-                if let Ok(mut mf) = z.by_name("manifest.json") {
-                    let _ = mf.read_to_string(&mut raw);
-                }
-                let mf_json: Value = serde_json::from_str(&raw).unwrap_or_default();
-                let name = mf_json["name"].as_str().unwrap_or("Modpack CurseForge");
-                let mc = mf_json["minecraft"]["version"].as_str().unwrap_or("?");
-                let files = mf_json["files"].as_array().map(|a| a.len()).unwrap_or(0);
+                let mv: Value = std::fs::File::open(&p)
+                    .ok()
+                    .and_then(|f| zip::ZipArchive::new(f).ok())
+                    .and_then(|mut z| {
+                        let mut s = String::new();
+                        z.by_name("manifest.json").ok()?.read_to_string(&mut s).ok()?;
+                        serde_json::from_str(&s).ok()
+                    })
+                    .unwrap_or_default();
+                let name = mv["name"].as_str().unwrap_or("Modpack CurseForge");
+                let mc = mv["minecraft"]["version"].as_str().unwrap_or("");
+                let loader = mv["minecraft"]["modLoaders"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .and_then(|x| x["id"].as_str())
+                    .unwrap_or("fabric");
+                let files_n = mv["files"].as_array().map(|a| a.len()).unwrap_or(0);
                 return Ok((
                     json!({
-                        "success": true,
                         "survey": true,
-                        "format": "curseforge_zip",
+                        "source": "curseforge",
+                        "keyless": true,
                         "name": name,
                         "mcVersion": mc,
-                        "fileCount": files,
-                        "canImportViaPrism": minecraft::detect_installed_launchers().iter().any(|l| l.id == "prism" && l.installed),
-                        "next": "Tell the user this is a CurseForge .zip modpack and confirm before calling with confirmed:true (it imports natively into Prism Launcher).",
+                        "loader": loader,
+                        "fileCount": files_n,
+                        "totalMb": std::fs::metadata(&p).map(|m| m.len() / 1_048_576).unwrap_or(0),
                     }),
                     None,
                 ));
             }
-            let res = minecraft::prism_import_archive(&p)?;
+            let tier = args["shader_tier"].as_str();
+            let ram = args["ram_gb"].as_u64();
+            let res = crate::curseforge::install_curseforge_zip(env, &p, None, None, tier, ram, progress)?;
             return Ok((res, None));
         }
         (p, String::new())
@@ -685,13 +813,23 @@ pub fn import_mrpack_with_preview(env: &Env, args: &Value, progress: &dyn Fn(Str
     }
     // Automatically allocate the recommended RAM for the installed modpack (including any bundled
     // shaders/resourcepacks and explicit RAM hint from the Modrinth page), safely clamped to this PC.
-    let pack_ram_hint = if !project_id.is_empty() {
-        http::get_json(&format!("{API}/project/{}", url_encode(&project_id)))
-            .ok()
-            .and_then(|p| p["body"].as_str().and_then(minecraft::parse_recommended_ram_hint))
+    let project_info = if !project_id.is_empty() {
+        http::get_json(&format!("{API}/project/{}", url_encode(&project_id))).ok()
     } else {
         None
     };
+    if let Some(ico) = project_info
+        .as_ref()
+        .and_then(|p| p["icon_url"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        minecraft::write_pack_meta_with_icon(&game_dir, &index.name, &index.mc, &index.loader, &index.loader_version, Some(ico));
+        let _ = crate::curseforge::download_pack_icon_to_dir(ico, &game_dir);
+    }
+    let pack_ram_hint = project_info
+        .as_ref()
+        .and_then(|p| p["body"].as_str().and_then(minecraft::parse_recommended_ram_hint));
     let shader_tier = minecraft::ShaderRamTier::from_str_opt(args["shader_tier"].as_str());
     let ram_plan = minecraft::recommend_profile_ram(env, &game_dir, pack_ram_hint, shader_tier, None);
     let ram_target = args["ram_gb"].as_u64().filter(|&g| (2..=64).contains(&g)).unwrap_or(ram_plan.recommended_gb);
@@ -711,7 +849,7 @@ pub fn import_mrpack_with_preview(env: &Env, args: &Value, progress: &dyn Fn(Str
     ))
 }
 
-/// 1-click import of a locally downloaded modpack archive (`.mrpack` from Modrinth or `.zip` from CurseForge).
+/// 1-click import of a locally downloaded Modrinth (`.mrpack`) or CurseForge (`.zip`) modpack — no API key needed.
 pub fn import_local_modpack_archive(
     prefs: &minecraft::LauncherPrefs,
     play_launcher: &str,
@@ -728,20 +866,17 @@ pub fn import_local_modpack_archive(
         let has_cf = z.by_name("manifest.json").is_ok();
         (has_mr, has_cf)
     };
-    if !has_mrpack && !has_cf_manifest {
-        return Err("Este arquivo não é um modpack válido (precisa ser um .mrpack do Modrinth ou .zip do CurseForge).".into());
-    }
-    if has_cf_manifest && !has_mrpack {
-        progress("Enviando o modpack do CurseForge (.zip) para o Prism Launcher…".into());
-        return minecraft::prism_import_archive(archive_path).map_err(|_| {
-            "Este arquivo é um modpack .zip do CurseForge. Instale o Prism Launcher para importar .zip do CurseForge em 1 clique por aqui, ou importe o .zip pelo CurseForge App.".into()
-        });
-    }
     let env = if play_launcher.eq_ignore_ascii_case("prism") {
         minecraft::prism_env_for_prefs(prefs).unwrap_or_else(|| minecraft::resolve_env(prefs))
     } else {
         minecraft::resolve_env(prefs)
     };
+    if has_cf_manifest && !has_mrpack {
+        return crate::curseforge::install_curseforge_zip(&env, archive_path, None, None, None, None, progress);
+    }
+    if !has_mrpack {
+        return Err("Este arquivo não é um modpack válido (precisa ser um .mrpack do Modrinth ou .zip do CurseForge).".into());
+    }
     let args = json!({
         "mrpack_path": archive_path.to_string_lossy(),
         "confirmed": true,
@@ -1018,7 +1153,7 @@ fn read_nested_jar_name_desc(bytes: &[u8]) -> Option<(String, Option<String>)> {
     if let Ok(mut entry) = za.by_name("fabric.mod.json") {
         let mut txt = String::new();
         if entry.read_to_string(&mut txt).is_ok() {
-            if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+            if let Some(v) = crate::health::lenient_json(&txt) {
                 let name = v["name"].as_str().or(v["id"].as_str()).unwrap_or("").trim().to_string();
                 let desc = v["description"].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                 if !name.is_empty() {
@@ -1620,6 +1755,44 @@ pub fn inspect_local_modpack(game_dir: &Path, progress: &dyn Fn(String)) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mods_for_another_pack_and_second_copies_are_caught() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("pp-mr-fit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mods = root.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(root.join(".packpilot-pack.json"), r#"{"mcVersion":"1.20.1","loader":"fabric"}"#).unwrap();
+        let vf = |loaders: &[&str], mcs: &[&str]| VersionFile {
+            url: String::new(),
+            filename: String::new(),
+            project_id: String::new(),
+            loaders: loaders.iter().map(|s| s.to_string()).collect(),
+            game_versions: mcs.iter().map(|s| s.to_string()).collect(),
+            required: vec![],
+        };
+        assert!(mismatch_with_pack(&vf(&["fabric", "quilt"], &["1.20", "1.20.1"]), &mods).is_none());
+        assert!(mismatch_with_pack(&vf(&["forge"], &["1.20.1"]), &mods).unwrap().contains("fabric"));
+        assert!(mismatch_with_pack(&vf(&["fabric"], &["1.21.1"]), &mods).unwrap().contains("1.20.1"));
+        // A folder Packpilot knows nothing about lets anything through.
+        assert!(mismatch_with_pack(&vf(&["forge"], &["1.12.2"]), &root.join("x").join("mods")).is_none());
+
+        let jar = |name: &str, id: &str| {
+            let f = std::fs::File::create(mods.join(name)).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            zw.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
+            zw.write_all(json!({"schemaVersion": 1, "id": id, "version": "1"}).to_string().as_bytes()).unwrap();
+            zw.finish().unwrap();
+        };
+        jar("sodium-old.jar", "sodium");
+        jar("lithium.jar", "lithium");
+        jar("sodium-new.jar", "sodium");
+        let twins = same_mod_already_there(&mods, &mods.join("sodium-new.jar"));
+        assert_eq!(twins, vec![("sodium-old.jar".to_string(), "sodium".to_string())]);
+        assert!(same_mod_already_there(&mods, &mods.join("lithium.jar")).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn extracts_gallery_and_markdown_images_skipping_badges() {

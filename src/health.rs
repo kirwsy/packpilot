@@ -79,8 +79,128 @@ pub const BUILTIN_IDS: &[&str] = &[
     "fml", "fmlcore", "quilt_loader", "mixinextras", "lowcodelanguage", "javafml",
 ];
 
+/// Parse JSON the way Fabric Loader does: many real `fabric.mod.json` files have raw line
+/// breaks or tabs inside strings, `//` comments or trailing commas, which Fabric accepts but a
+/// strict parser refuses. Refusing them made installed mods look missing.
+pub fn lenient_json(text: &str) -> Option<Value> {
+    let text = text.trim_start_matches('\u{feff}');
+    if let Ok(v) = serde_json::from_str::<Value>(text) {
+        return Some(v);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 16);
+    let (mut i, mut in_str, mut esc) = (0usize, false, false);
+    while i < chars.len() {
+        let c = chars[i];
+        if in_str {
+            if esc {
+                esc = false;
+                out.push(c);
+            } else if c == '\\' {
+                esc = true;
+                out.push(c);
+            } else if c == '"' {
+                in_str = false;
+                out.push(c);
+            } else if (c as u32) < 0x20 {
+                match c {
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    _ => out.push_str(&format!("\\u{:04x}", c as u32)),
+                }
+            } else {
+                out.push(c);
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '"' => {
+                in_str = true;
+                out.push(c);
+            }
+            '/' if chars.get(i + 1) == Some(&'/') => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            '/' if chars.get(i + 1) == Some(&'*') => {
+                i += 2;
+                while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                    i += 1;
+                }
+                i += 2;
+                continue;
+            }
+            ',' => {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if !matches!(chars.get(j), Some('}') | Some(']')) {
+                    out.push(c);
+                }
+            }
+            _ => out.push(c),
+        }
+        i += 1;
+    }
+    serde_json::from_str::<Value>(&out).ok()
+}
+
+/// Fabric Loader's `config/fabric_loader_dependencies.json`: a pack can drop (`-depends`), add
+/// (`+depends`) or replace (`depends`) what a mod requires. Ready-made packs use it to silence
+/// requirements they don't need, so those must not be reported as missing.
+fn apply_fabric_dependency_overrides(game_dir: &Path, jars: &mut [JarMeta]) -> usize {
+    let Some(v) = std::fs::read_to_string(game_dir.join("config").join("fabric_loader_dependencies.json"))
+        .ok()
+        .and_then(|t| lenient_json(&t))
+    else {
+        return 0;
+    };
+    let Some(ov) = v["overrides"].as_object() else { return 0 };
+    let mut changed = 0;
+    for j in jars.iter_mut() {
+        for (modid, rules) in ov {
+            let modid = modid.to_lowercase();
+            if !j.mod_ids.contains(&modid) {
+                continue;
+            }
+            let keys = |k: &str| -> Vec<String> {
+                rules[k].as_object().map(|o| o.keys().map(|s| s.to_lowercase()).collect()).unwrap_or_default()
+            };
+            if rules.get("depends").is_some() {
+                let new = keys("depends");
+                j.fabric_depends = new.clone();
+                j.depends = new;
+                changed += 1;
+            }
+            for d in keys("-depends") {
+                j.fabric_depends.retain(|x| x != &d);
+                j.depends.retain(|x| x != &d);
+                changed += 1;
+            }
+            for d in keys("+depends") {
+                if !j.fabric_depends.contains(&d) {
+                    j.fabric_depends.push(d.clone());
+                }
+                if !j.depends.contains(&d) {
+                    j.depends.push(d);
+                }
+                changed += 1;
+            }
+            for d in keys("-breaks") {
+                j.breaks.retain(|x| x != &d);
+            }
+        }
+    }
+    changed
+}
+
 fn parse_fabric_json(text: &str, meta: &mut JarMeta) {
-    let Ok(v) = serde_json::from_str::<Value>(text) else { return };
+    let Some(v) = lenient_json(text) else { return };
     meta.has_fabric = true;
     if let Some(id) = v["id"].as_str().filter(|s| !s.is_empty()) {
         meta.mod_ids.push(id.to_lowercase());
@@ -295,6 +415,9 @@ pub fn check_modpack_health(game_dir: &Path, loader_hint: Option<&str>) -> Healt
                 String::new()
             }
         });
+    if loader == "fabric" || loader == "quilt" {
+        apply_fabric_dependency_overrides(game_dir, &mut jars);
+    }
 
     let mut all_present: HashSet<String> = HashSet::new();
     let mut id_to_files: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -517,6 +640,41 @@ mod tests {
         assert!(rep.issues.iter().any(|s| s.contains("Conflito")));
         assert!(rep.fps_suggestions.iter().any(|(m, _)| m == "Sodium"));
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reads_fabric_json_the_way_fabric_does() {
+        // Raw line break inside a string (Better End, Mob Health Bar), comments, trailing comma.
+        let raw = "{\n  \"id\": \"betterend\",\n  \"description\": \"line one\nline two\",\n  // a comment\n  \"depends\": {\"fabric\": \"*\",},\n}";
+        let v = lenient_json(raw).expect("lenient parse");
+        assert_eq!(v["id"], json!("betterend"));
+        assert_eq!(v["description"], json!("line one\nline two"));
+        assert!(v["depends"]["fabric"].is_string());
+        let mut meta = JarMeta::default();
+        parse_fabric_json(raw, &mut meta);
+        assert_eq!(meta.mod_ids, vec!["betterend".to_string()]);
+        // "//" inside a string is text, not a comment.
+        assert_eq!(lenient_json("{\"url\": \"https://x.y\",\n\"a\":\"b\tc\"}").unwrap()["url"], json!("https://x.y"));
+    }
+
+    #[test]
+    fn honours_fabric_loader_dependency_overrides() {
+        let root = std::env::temp_dir().join(format!("mbl-health-ovr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        make_fabric_jar(&root.join("mods/cq.jar"), json!({"id": "create_questing", "depends": {"ftbquests": "*"}}));
+        make_fabric_jar(&root.join("mods/cyn.jar"), json!({"id": "cynosure", "depends": {"other": "*"}}));
+        std::fs::write(
+            root.join("config/fabric_loader_dependencies.json"),
+            r#"{"version": 1, "overrides": {"create_questing": {"-depends": {"ftbquests": "IGNORED"}}, "cynosure": {"depends": {"fabric-language-kotlin": "*"}}}}"#,
+        )
+        .unwrap();
+        let rep = check_modpack_health(&root, Some("fabric"));
+        assert!(!rep.missing.iter().any(|(_, d)| d == "ftbquests"), "{:?}", rep.missing);
+        assert!(!rep.missing.iter().any(|(_, d)| d == "other"), "{:?}", rep.missing);
+        assert!(rep.missing.iter().any(|(_, d)| d == "fabric-language-kotlin"), "{:?}", rep.missing);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

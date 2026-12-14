@@ -1427,14 +1427,28 @@ pub fn detect_neoforge_ffapi_issue(
 }
 
 /// Save pinned pack metadata (`.packpilot-pack.json`) when installing a modpack so repairs/syncs
-/// always know the author's exact tested loader version.
+/// always know the author's exact tested loader version (and optional icon URL).
 pub fn write_pack_meta(game_dir: &Path, name: &str, mc_version: &str, loader: &str, loader_version: &str) {
-    let meta = json!({
+    write_pack_meta_with_icon(game_dir, name, mc_version, loader, loader_version, None);
+}
+
+pub fn write_pack_meta_with_icon(
+    game_dir: &Path,
+    name: &str,
+    mc_version: &str,
+    loader: &str,
+    loader_version: &str,
+    icon_url: Option<&str>,
+) {
+    let mut meta = json!({
         "name": name,
         "mcVersion": mc_version,
         "loader": loader,
         "loaderVersion": loader_version,
     });
+    if let Some(u) = icon_url.map(str::trim).filter(|s| !s.is_empty()) {
+        meta["iconUrl"] = json!(u);
+    }
     let _ = atomic_write(
         &game_dir.join(".packpilot-pack.json"),
         &(serde_json::to_string_pretty(&meta).unwrap_or_default() + "\n"),
@@ -1805,6 +1819,9 @@ pub struct RamPlan {
     pub recommended_gb: u64,
     pub capped_by_pc: bool,
     pub reasons: Vec<String>,
+    /// When another launcher holds a mirrored copy of this same modpack with a different RAM
+    /// value (e.g. Prism still at 14 GB while Official is at 12 GB), store `(launcher_label, gb)`.
+    pub mirrored_mismatch: Option<(String, u64)>,
 }
 
 impl RamPlan {
@@ -1831,28 +1848,60 @@ impl RamPlan {
             "recommendedMb": self.recommended_gb * 1024,
             "cappedByPc": self.capped_by_pc,
             "reasons": self.reasons,
+            "mirroredMismatch": self.mirrored_mismatch.as_ref().map(|(l, g)| json!({"launcher": l, "ramGb": g})),
         })
     }
 }
 
 /// Parse `-Xmx6G` / `-Xmx6144M` / `-Xmx6144m` from a JVM args string into megabytes.
+/// Scans every token and honors the last `-Xmx` flag (matching JVM precedence).
 pub fn parse_xmx_mb(args: &str) -> Option<u64> {
+    let mut last: Option<u64> = None;
     for tok in args.split_whitespace() {
-        let rest = tok.strip_prefix("-Xmx").or_else(|| tok.strip_prefix("-xmx"))?;
+        let Some(rest) = tok.strip_prefix("-Xmx").or_else(|| tok.strip_prefix("-xmx")) else {
+            continue;
+        };
         let low = rest.to_ascii_lowercase();
         if let Some(g) = low.strip_suffix('g') {
             if let Ok(n) = g.parse::<u64>() {
-                return Some(n * 1024);
+                last = Some(n * 1024);
             }
         } else if let Some(m) = low.strip_suffix('m') {
             if let Ok(n) = m.parse::<u64>() {
-                return Some(n);
+                last = Some(n);
+            }
+        } else if let Some(k) = low.strip_suffix('k') {
+            if let Ok(n) = k.parse::<u64>() {
+                last = Some((n / 1024).max(256));
             }
         } else if let Ok(bytes) = low.parse::<u64>() {
-            return Some((bytes / (1024 * 1024)).max(512));
+            last = Some((bytes / (1024 * 1024)).max(512));
         }
     }
-    None
+    last
+}
+
+/// Remove any `-Xmx...` from custom JVM args (so a launcher's `MaxMemAlloc` field always wins)
+/// and clamp any `-Xms...` that exceeds `max_mb`.
+fn strip_xmx_and_clamp_xms(raw: &str, max_mb: u64) -> String {
+    let mut out = Vec::new();
+    for tok in raw.split_whitespace() {
+        let low = tok.to_ascii_lowercase();
+        if low.starts_with("-xmx") {
+            continue;
+        }
+        if low.starts_with("-xms") {
+            let as_xmx = format!("-Xmx{}", &tok[4..]);
+            if let Some(xms_mb) = parse_xmx_mb(&as_xmx) {
+                if xms_mb > max_mb {
+                    out.push(format!("-Xms{}m", max_mb.min(2048)));
+                    continue;
+                }
+            }
+        }
+        out.push(tok.to_string());
+    }
+    out.join(" ")
 }
 
 /// Update `-Xmx` in a JVM args string (preserving existing `-XX:...` flags and clamping `-Xms` if larger).
@@ -1968,6 +2017,11 @@ fn find_official_mc_dir(env: &Env, game_dir: &Path) -> Option<PathBuf> {
     if game_dir.join("launcher_profiles.json").is_file() {
         return Some(game_dir.to_path_buf());
     }
+    for anc in game_dir.ancestors().skip(1).take(2) {
+        if anc.join("launcher_profiles.json").is_file() {
+            return Some(anc.to_path_buf());
+        }
+    }
     if let Env::Official { mc_dir } = env {
         if mc_dir.join("launcher_profiles.json").is_file() {
             return Some(mc_dir.clone());
@@ -2003,22 +2057,269 @@ fn find_modrinth_app_db(game_dir: &Path) -> Option<PathBuf> {
     None
 }
 
+fn is_general_ini_section(section: &str) -> bool {
+    section.is_empty() || section.eq_ignore_ascii_case("General")
+}
+
+fn parse_ini_section_header(line: &str) -> Option<&str> {
+    let t = line.trim();
+    if t.starts_with('[') && t.ends_with(']') && t.len() >= 2 {
+        Some(t[1..t.len() - 1].trim())
+    } else {
+        None
+    }
+}
+
+/// Read the effective memory allocation (in MB) of a Prism Launcher instance from `[General]`
+/// of `instance.cfg` (falling back to global `prismlauncher.cfg` when `OverrideMemory=false`,
+/// and honoring explicit `-Xmx` in `JvmArgs` when `OverrideJavaArgs=true`).
+fn read_prism_instance_ram_mb(inst: &Path) -> Option<u64> {
+    let mut override_mem = false;
+    let mut max_mb: Option<u64> = None;
+    let mut override_args = false;
+    let mut jvm_args: Option<String> = None;
+    if let Ok(cfg) = std::fs::read_to_string(inst.join("instance.cfg")) {
+        let mut section = String::new();
+        for line in cfg.lines() {
+            if let Some(sec) = parse_ini_section_header(line) {
+                section = sec.to_string();
+                continue;
+            }
+            if !is_general_ini_section(&section) {
+                continue;
+            }
+            if let Some(v) = line.strip_prefix("OverrideMemory=") {
+                override_mem = v.trim().eq_ignore_ascii_case("true");
+            } else if let Some(v) = line.strip_prefix("MaxMemAlloc=") {
+                max_mb = v.trim().parse::<u64>().ok().filter(|&m| m > 0);
+            } else if let Some(v) = line.strip_prefix("OverrideJavaArgs=") {
+                override_args = v.trim().eq_ignore_ascii_case("true");
+            } else if let Some(v) = line.strip_prefix("JvmArgs=") {
+                let s = v.trim();
+                if !s.is_empty() {
+                    jvm_args = Some(s.to_string());
+                }
+            }
+        }
+    }
+    if override_args {
+        if let Some(xmx) = jvm_args.as_deref().and_then(parse_xmx_mb) {
+            return Some(xmx);
+        }
+    }
+    if override_mem {
+        if let Some(m) = max_mb {
+            return Some(m);
+        }
+    }
+    // When instance-level override is off, Prism uses its global `prismlauncher.cfg` `MaxMemAlloc`.
+    if let Some(global_cfg) = inst.parent().and_then(|p| p.parent()).map(|p| p.join("prismlauncher.cfg")) {
+        if let Ok(raw) = std::fs::read_to_string(global_cfg) {
+            let mut section = String::new();
+            for line in raw.lines() {
+                if let Some(sec) = parse_ini_section_header(line) {
+                    section = sec.to_string();
+                    continue;
+                }
+                if !is_general_ini_section(&section) {
+                    continue;
+                }
+                if let Some(v) = line.strip_prefix("MaxMemAlloc=") {
+                    if let Ok(m) = v.trim().parse::<u64>() {
+                        if m > 0 {
+                            return Some(m);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Update `OverrideMemory`, `MaxMemAlloc`, `MinMemAlloc` (and optionally `name`) strictly inside
+/// the `[General]` section of a Prism `instance.cfg`, before any `[UI]` or other sections, while
+/// cleaning any conflicting `-Xmx` inside `[General]/JvmArgs` and removing stray memory keys that
+/// might have been written under other sections.
+fn update_prism_instance_cfg_memory(cfg_path: &Path, display_name: Option<&str>, ram_mb: u64) -> Result<(), String> {
+    let min_mb = ram_mb.min(2048);
+    if !cfg_path.is_file() {
+        let name = display_name.unwrap_or("Modpack");
+        let cfg = format!(
+            "[General]\nConfigVersion=1.2\nInstanceType=OneSix\nname={name}\niconKey=default\nOverrideMemory=true\nMaxMemAlloc={ram_mb}\nMinMemAlloc={min_mb}\n"
+        );
+        return atomic_write(cfg_path, &cfg);
+    }
+    let raw = std::fs::read_to_string(cfg_path).unwrap_or_else(|_| "[General]\n".into());
+    let mut lines: Vec<String> = Vec::new();
+    let mut saw_general_header = false;
+    let mut inserted_missing = false;
+    let mut section = String::new();
+    let (mut has_name, mut has_ov, mut has_max, mut has_min) = (false, false, false, false);
+
+    let flush_missing = |out: &mut Vec<String>, has_name: bool, has_ov: bool, has_max: bool, has_min: bool| {
+        if let Some(n) = display_name {
+            if !has_name {
+                out.push(format!("name={n}"));
+            }
+        }
+        if !has_ov {
+            out.push("OverrideMemory=true".into());
+        }
+        if !has_max {
+            out.push(format!("MaxMemAlloc={ram_mb}"));
+        }
+        if !has_min {
+            out.push(format!("MinMemAlloc={min_mb}"));
+        }
+    };
+
+    for line in raw.lines() {
+        if let Some(sec) = parse_ini_section_header(line) {
+            if is_general_ini_section(&section) && !is_general_ini_section(sec) && !inserted_missing {
+                flush_missing(&mut lines, has_name, has_ov, has_max, has_min);
+                inserted_missing = true;
+            }
+            if sec.eq_ignore_ascii_case("General") {
+                saw_general_header = true;
+            }
+            section = sec.to_string();
+            lines.push(line.to_string());
+            continue;
+        }
+        if is_general_ini_section(&section) {
+            if let Some(n) = display_name {
+                if line.starts_with("name=") {
+                    lines.push(format!("name={n}"));
+                    has_name = true;
+                    continue;
+                }
+            }
+            if line.starts_with("OverrideMemory=") {
+                if !has_ov {
+                    lines.push("OverrideMemory=true".into());
+                    has_ov = true;
+                }
+            } else if line.starts_with("MaxMemAlloc=") {
+                if !has_max {
+                    lines.push(format!("MaxMemAlloc={ram_mb}"));
+                    has_max = true;
+                }
+            } else if line.starts_with("MinMemAlloc=") {
+                if !has_min {
+                    lines.push(format!("MinMemAlloc={min_mb}"));
+                    has_min = true;
+                }
+            } else if let Some(val) = line.strip_prefix("JvmArgs=") {
+                let low = val.to_ascii_lowercase();
+                if low.contains("-xmx") || low.contains("-xms") {
+                    let cleaned = strip_xmx_and_clamp_xms(val, ram_mb);
+                    lines.push(format!("JvmArgs={cleaned}"));
+                } else {
+                    lines.push(line.to_string());
+                }
+            } else {
+                lines.push(line.to_string());
+            }
+        } else {
+            // Strip stray memory keys accidentally placed in `[UI]` or another non-`[General]` section.
+            if line.starts_with("OverrideMemory=") || line.starts_with("MaxMemAlloc=") || line.starts_with("MinMemAlloc=") {
+                continue;
+            }
+            lines.push(line.to_string());
+        }
+    }
+    if !inserted_missing {
+        flush_missing(&mut lines, has_name, has_ov, has_max, has_min);
+    }
+    if !saw_general_header {
+        lines.insert(0, "[General]".into());
+    }
+    atomic_write(cfg_path, &(lines.join("\n") + "\n"))
+}
+
+/// Inspect a Modrinth App SQLite database for a per-instance memory override column.
+fn modrinth_instance_mem_column(conn: &rusqlite::Connection) -> Option<(&'static str, &'static str)> {
+    for (table, candidates) in [
+        ("instances", &["override_java_memory_max", "override_memory_max", "memory_max", "mc_memory_max"][..]),
+        ("profiles", &["override_memory_max", "override_java_memory_max", "memory_max", "mc_memory_max"][..]),
+    ] {
+        let sql = format!("PRAGMA table_info({table})");
+        if let Ok(mut stmt) = conn.prepare(&sql) {
+            let cols: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(1))
+                .ok()
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default();
+            for cand in candidates {
+                if cols.iter().any(|c| c.eq_ignore_ascii_case(cand)) {
+                    return Some((table, *cand));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Check whether a given launcher process (`"prism"`, `"official"`, `"modrinth"`, `"curseforge"`)
+/// is currently running on this computer (fast, non-blocking, zero window flash).
+pub fn is_launcher_running(launcher_id: &str) -> bool {
+    let targets: &[&str] = match launcher_id {
+        "prism" => &["prismlauncher.exe", "prismlauncher"],
+        "official" => &["minecraft.exe", "minecraftlauncher.exe", "minecraft-launcher"],
+        "modrinth" => &["modrinth app.exe", "modrinth app", "theseus.exe"],
+        "curseforge" => &["curseforge.exe", "curseforge"],
+        _ => return false,
+    };
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+        };
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+                return false;
+            }
+            let mut pe: PROCESSENTRY32W = std::mem::zeroed();
+            pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut found = false;
+            if Process32FirstW(snap, &mut pe) != 0 {
+                loop {
+                    let len = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
+                    let name = String::from_utf16_lossy(&pe.szExeFile[..len]).to_ascii_lowercase();
+                    if targets.iter().any(|t| name == *t) {
+                        found = true;
+                        break;
+                    }
+                    if Process32NextW(snap, &mut pe) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+            found
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        for t in targets {
+            if let Ok(st) = std::process::Command::new("pgrep").args(["-ix", t]).status() {
+                if st.success() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 /// Detect which launcher owns `game_dir` and read its currently allocated RAM (in MB).
 pub fn read_profile_ram_mb(env: &Env, game_dir: &Path) -> (String, Option<u64>) {
     // 1. Prism Launcher (`instance.cfg`)
     if let Some(inst) = find_prism_instance_dir(game_dir) {
-        let mut override_on = false;
-        let mut max_mb: Option<u64> = None;
-        if let Ok(cfg) = std::fs::read_to_string(inst.join("instance.cfg")) {
-            for line in cfg.lines() {
-                if let Some(v) = line.strip_prefix("OverrideMemory=") {
-                    override_on = v.trim().eq_ignore_ascii_case("true");
-                } else if let Some(v) = line.strip_prefix("MaxMemAlloc=") {
-                    max_mb = v.trim().parse::<u64>().ok();
-                }
-            }
-        }
-        return ("prism".into(), if override_on { max_mb } else { max_mb });
+        return ("prism".into(), read_prism_instance_ram_mb(&inst));
     }
 
     // 2. CurseForge App (`minecraftinstance.json`)
@@ -2026,8 +2327,15 @@ pub fn read_profile_ram_mb(env: &Env, game_dir: &Path) -> (String, Option<u64>) 
         let mb = std::fs::read_to_string(game_dir.join("minecraftinstance.json"))
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|v| v["allocatedMemory"].as_u64())
-            .filter(|&m| m > 0);
+            .and_then(|v| {
+                if let Some(xmx) = v["javaArgsOverride"].as_str().and_then(parse_xmx_mb) {
+                    return Some(xmx);
+                }
+                if v["isMemoryOverride"].as_bool() == Some(false) {
+                    return None;
+                }
+                v["allocatedMemory"].as_u64().filter(|&m| m > 0)
+            });
         return ("curseforge".into(), mb);
     }
 
@@ -2041,10 +2349,21 @@ pub fn read_profile_ram_mb(env: &Env, game_dir: &Path) -> (String, Option<u64>) 
         return ("modrinth".into(), mb);
     }
     if let Some(db) = find_modrinth_app_db(game_dir) {
+        let folder = game_dir.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
         let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let mb = rusqlite::Connection::open_with_flags(&db, flags).ok().and_then(|conn| {
             let _ = conn.busy_timeout(std::time::Duration::from_millis(1500));
-            conn.query_row("SELECT mc_memory_max FROM settings LIMIT 1", [], |r| r.get::<_, u64>(0)).ok()
+            if !folder.is_empty() {
+                if let Some((table, col)) = modrinth_instance_mem_column(&conn) {
+                    let q = format!("SELECT {col} FROM {table} WHERE path = ?1 LIMIT 1");
+                    if let Ok(Some(m)) = conn.query_row(&q, [&folder], |r| r.get::<_, Option<u64>>(0)) {
+                        if m > 0 {
+                            return Some(m);
+                        }
+                    }
+                }
+            }
+            conn.query_row("SELECT mc_memory_max FROM settings LIMIT 1", [], |r| r.get::<_, u64>(0)).ok().filter(|&m| m > 0)
         });
         return ("modrinth".into(), mb);
     }
@@ -2056,6 +2375,8 @@ pub fn read_profile_ram_mb(env: &Env, game_dir: &Path) -> (String, Option<u64>) 
         if let Ok(text) = std::fs::read_to_string(mc_dir.join("launcher_profiles.json")) {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
                 if let Some(obj) = v["profiles"].as_object() {
+                    let mut matched_any = false;
+                    let mut best_mb: Option<u64> = None;
                     for (_k, e) in obj {
                         let gd = e["gameDir"].as_str().unwrap_or("").trim();
                         let matches = if !gd.is_empty() {
@@ -2064,9 +2385,15 @@ pub fn read_profile_ram_mb(env: &Env, game_dir: &Path) -> (String, Option<u64>) 
                             target_norm == mc_norm
                         };
                         if matches {
-                            let mb = e["javaArgs"].as_str().and_then(parse_xmx_mb).or(Some(2048));
-                            return ("official".into(), mb);
+                            matched_any = true;
+                            if let Some(mb) = e["javaArgs"].as_str().and_then(parse_xmx_mb) {
+                                best_mb = Some(mb);
+                                break;
+                            }
                         }
+                    }
+                    if matched_any {
+                        return ("official".into(), best_mb.or(Some(2048)));
                     }
                     if target_norm == mc_norm {
                         return ("official".into(), Some(2048));
@@ -2169,6 +2496,11 @@ pub fn recommend_profile_ram(
         reasons.push(format!("Ajustado para {recommended_gb} GB (limite seguro para seu PC com {system_ram_gb} GB de RAM)"));
     }
 
+    let cur_gb_for_mirror = current_ram_mb.map(|mb| ((mb as f64) / 1024.0).round().max(1.0) as u64);
+    let mirrored_mismatch = cur_gb_for_mirror
+        .and_then(|g| mirrored_ram_mismatch_gb(env, game_dir, g))
+        .map(|(lbl, g)| (lbl.to_string(), g));
+
     RamPlan {
         launcher,
         current_ram_mb,
@@ -2185,12 +2517,204 @@ pub fn recommend_profile_ram(
         recommended_gb,
         capped_by_pc,
         reasons,
+        mirrored_mismatch,
     }
 }
 
+/// Read the clean display name and MC version of a Prism instance directory.
+fn prism_instance_identity(inst: &Path) -> (Option<String>, Option<String>) {
+    let name = std::fs::read_to_string(inst.join("instance.cfg")).ok().and_then(|raw| {
+        let mut section = String::new();
+        for line in raw.lines() {
+            if let Some(sec) = parse_ini_section_header(line) {
+                section = sec.to_string();
+                continue;
+            }
+            if is_general_ini_section(&section) {
+                if let Some(v) = line.strip_prefix("name=") {
+                    let t = v.trim();
+                    if !t.is_empty() {
+                        return Some(t.to_string());
+                    }
+                }
+            }
+        }
+        None
+    });
+    let mc = std::fs::read_to_string(inst.join("mmc-pack.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| {
+            v["components"].as_array().and_then(|arr| {
+                arr.iter()
+                    .find(|c| c["uid"].as_str() == Some("net.minecraft"))
+                    .and_then(|c| c["version"].as_str())
+                    .map(|s| s.to_string())
+            })
+        });
+    (name, mc)
+}
+
+/// Find any mirrored Prism Launcher instance(s) that correspond to a non-Prism modpack folder
+/// (e.g. an Official `modbot-profiles/...` pack previously provisioned into Prism by clicking Jogar).
+fn find_mirrored_prism_instances(env: &Env, game_dir: &Path) -> Vec<PathBuf> {
+    let prism_root = match env {
+        Env::Prism { instances_dir, .. } => instances_dir.clone(),
+        _ => prism_instances_dir(&default_prism_dir()),
+    };
+    if !prism_root.is_dir() {
+        return Vec::new();
+    }
+    let target_norm = norm_path_str(game_dir);
+    let mut official_name: Option<String> = None;
+    let mut official_mc: Option<String> = None;
+    if let Some(mc_dir) = find_official_mc_dir(env, game_dir) {
+        if let Ok(raw) = std::fs::read_to_string(mc_dir.join("launcher_profiles.json")) {
+            if let Ok(lp) = serde_json::from_str::<Value>(&raw) {
+                if let Some(profiles) = lp["profiles"].as_object() {
+                    for (_k, entry) in profiles {
+                        let gd = entry["gameDir"].as_str().unwrap_or("").trim();
+                        if !gd.is_empty() && norm_path_str(Path::new(gd)) == target_norm {
+                            if let Some(n) = entry["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                                official_name = Some(n.to_string());
+                            }
+                            if let Some(lvid) = entry["lastVersionId"].as_str() {
+                                if let Some((_, Some(mc), _)) = classify(lvid) {
+                                    official_mc = Some(mc);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let (meta_name, meta_mc, _, _) = resolve_pack_metadata(env, game_dir, &LaunchHints::default());
+    let pack_name = official_name.unwrap_or(meta_name);
+    let mc_ver = official_mc.or(meta_mc).or_else(|| {
+        game_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|f| f.split('-').next())
+            .filter(|p| p.starts_with("1.") || p.starts_with("2."))
+            .map(|s| s.to_string())
+    });
+    let name_slug = slug(&clean_pack_display_name(&pack_name));
+    if name_slug.is_empty() {
+        return Vec::new();
+    }
+    let expected_folder = match mc_ver.as_deref() {
+        Some(mc) if !mc.is_empty() && !name_slug.contains(mc) => format!("{name_slug}-{mc}"),
+        _ => name_slug.clone(),
+    };
+    let mut matches = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&prism_root) {
+        for entry in rd.flatten() {
+            let inst = entry.path();
+            if !inst.is_dir() || !inst.join("instance.cfg").is_file() {
+                continue;
+            }
+            if norm_path_str(&prism_game_dir(&inst)) == target_norm || norm_path_str(&inst) == target_norm {
+                continue;
+            }
+            let folder = inst.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+            let (inst_name, inst_mc) = prism_instance_identity(&inst);
+            let inst_slug = inst_name.as_deref().map(|n| slug(&clean_pack_display_name(n))).unwrap_or_default();
+            let folder_hit = folder == expected_folder || folder == name_slug;
+            let name_hit = !inst_slug.is_empty()
+                && inst_slug == name_slug
+                && match (&mc_ver, &inst_mc) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                };
+            if folder_hit || name_hit {
+                matches.push(inst);
+            }
+        }
+    }
+    matches
+}
+
+/// If a non-Prism profile has a mirrored Prism instance (or vice versa) whose saved RAM differs
+/// from `expected_gb`, return `(launcher_label, mirrored_ram_gb)` so the UI lets the user re-apply
+/// and bring both launchers into sync immediately.
+pub fn mirrored_ram_mismatch_gb(env: &Env, game_dir: &Path, expected_gb: u64) -> Option<(&'static str, u64)> {
+    let expected_mb = expected_gb * 1024;
+    if find_prism_instance_dir(game_dir).is_none() {
+        for prism_inst in find_mirrored_prism_instances(env, game_dir) {
+            if let Some(m) = read_prism_instance_ram_mb(&prism_inst) {
+                let g = ((m as f64) / 1024.0).round().max(1.0) as u64;
+                if g != expected_gb && m != expected_mb {
+                    return Some((launcher_display_name("prism"), g));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// If a Prism instance mirrors an isolated Official Launcher profile (e.g. under `modbot-profiles/`
+/// with matching pack name and MC version, or pointing to the same `gameDir`), sync its `-Xmx` too.
+fn sync_mirrored_official_profiles(env: &Env, game_dir: &Path, ram_gb: u64) -> bool {
+    let Some(inst) = find_prism_instance_dir(game_dir) else { return false };
+    let Some(mc_dir) = find_official_mc_dir(env, game_dir) else { return false };
+    let lp_path = mc_dir.join("launcher_profiles.json");
+    let Ok(raw) = std::fs::read_to_string(&lp_path) else { return false };
+    let Ok(mut lp) = serde_json::from_str::<Value>(&raw) else { return false };
+    let Some(profiles) = lp["profiles"].as_object_mut() else { return false };
+    let (inst_name, inst_mc) = prism_instance_identity(&inst);
+    let inst_slug = inst_name
+        .as_deref()
+        .map(|n| slug(&clean_pack_display_name(n)))
+        .filter(|s| !s.is_empty())
+        .or_else(|| inst.file_name().and_then(|n| n.to_str()).map(slug))
+        .unwrap_or_default();
+    if inst_slug.is_empty() {
+        return false;
+    }
+    let target_norm = norm_path_str(game_dir);
+    let managed_norm = norm_path_str(&mc_dir.join(MANAGED_DIRNAME));
+    let mut touched = false;
+    for (_key, entry) in profiles.iter_mut() {
+        let gd = entry["gameDir"].as_str().unwrap_or("").trim();
+        if gd.is_empty() {
+            continue;
+        }
+        let gd_norm = norm_path_str(Path::new(gd));
+        let direct_hit = gd_norm == target_norm;
+        let mirror_hit = gd_norm.starts_with(&managed_norm) && {
+            let pname_slug = entry["name"].as_str().map(|n| slug(&clean_pack_display_name(n))).unwrap_or_default();
+            let folder_slug = Path::new(gd).file_name().and_then(|n| n.to_str()).map(slug).unwrap_or_default();
+            let mc_ok = match inst_mc.as_deref() {
+                Some(mc) if !mc.is_empty() => {
+                    let lvid = entry["lastVersionId"].as_str().unwrap_or("");
+                    lvid.contains(mc) || gd_norm.contains(mc)
+                }
+                _ => true,
+            };
+            mc_ok && (pname_slug == inst_slug || folder_slug.ends_with(&inst_slug))
+        };
+        if direct_hit || mirror_hit {
+            let next_args = update_jvm_xmx(entry["javaArgs"].as_str(), ram_gb);
+            if entry["javaArgs"].as_str() != Some(next_args.as_str()) {
+                entry["javaArgs"] = json!(next_args);
+                touched = true;
+            }
+        }
+    }
+    if touched {
+        let _ = std::fs::copy(&lp_path, mc_dir.join("launcher_profiles.json.bak"));
+        let text = serde_json::to_string_pretty(&lp).unwrap_or_default() + "\n";
+        let _ = atomic_write(&lp_path, &text);
+    }
+    touched
+}
+
 /// Persist the chosen RAM allocation (in GB) directly into the owning launcher's configuration
-/// (Official Launcher, Prism Launcher, CurseForge App, or Modrinth App) so the next game launch
-/// opens with that memory automatically.
+/// (Official Launcher, Prism Launcher, CurseForge App, or Modrinth App), sync any mirrored
+/// Prism/Official copy of the same modpack, verify the write back from disk, and report if any
+/// affected launcher is currently open (since an open launcher can keep old RAM in memory).
 pub fn set_profile_ram(env: &Env, game_dir: &Path, ram_gb: u64) -> Result<Value, String> {
     if !(2..=64).contains(&ram_gb) {
         return Err("A quantidade de RAM precisa ficar entre 2 GB e 64 GB.".into());
@@ -2201,50 +2725,18 @@ pub fn set_profile_ram(env: &Env, game_dir: &Path, ram_gb: u64) -> Result<Value,
     let (launcher, prev_mb) = read_profile_ram_mb(env, game_dir);
     let prev_gb = prev_mb.map(|m| ((m as f64) / 1024.0).round().max(1.0) as u64);
 
+    let mut synced_launchers: Vec<String> = Vec::new();
+    let mut updated_names: Vec<String> = Vec::new();
+
     match launcher.as_str() {
         "prism" => {
             let inst = find_prism_instance_dir(game_dir).ok_or("Não encontrei o instance.cfg do Prism Launcher.")?;
             let cfg_path = inst.join("instance.cfg");
-            let raw = std::fs::read_to_string(&cfg_path).unwrap_or_else(|_| "[General]\n".into());
-            let min_mb = ram_mb.min(2048);
-            let mut lines: Vec<String> = Vec::new();
-            let mut has_ov = false;
-            let mut has_max = false;
-            let mut has_min = false;
-            for line in raw.lines() {
-                if line.starts_with("OverrideMemory=") {
-                    lines.push("OverrideMemory=true".into());
-                    has_ov = true;
-                } else if line.starts_with("MaxMemAlloc=") {
-                    lines.push(format!("MaxMemAlloc={ram_mb}"));
-                    has_max = true;
-                } else if line.starts_with("MinMemAlloc=") {
-                    lines.push(format!("MinMemAlloc={min_mb}"));
-                    has_min = true;
-                } else {
-                    lines.push(line.to_string());
-                }
+            update_prism_instance_cfg_memory(&cfg_path, None, ram_mb)?;
+            synced_launchers.push("prism".into());
+            if sync_mirrored_official_profiles(env, game_dir, ram_gb) {
+                synced_launchers.push("official".into());
             }
-            if !has_ov {
-                lines.push("OverrideMemory=true".into());
-            }
-            if !has_max {
-                lines.push(format!("MaxMemAlloc={ram_mb}"));
-            }
-            if !has_min {
-                lines.push(format!("MinMemAlloc={min_mb}"));
-            }
-            atomic_write(&cfg_path, &(lines.join("\n") + "\n"))?;
-            Ok(json!({
-                "success": true,
-                "launcher": "prism",
-                "previousRamGb": prev_gb,
-                "newRamGb": ram_gb,
-                "newRamMb": ram_mb,
-                "systemRamGb": system_ram_gb,
-                "warning": (ram_gb > safe_max_gb).then(|| format!("Acima do limite seguro recomendado ({safe_max_gb} GB) para seu PC de {system_ram_gb} GB.")),
-                "note": "Salvo na instância do Prism Launcher. Se o Prism estiver aberto, reinicie-o para ver o novo valor.",
-            }))
         }
         "curseforge" => {
             let cf_path = game_dir.join("minecraftinstance.json");
@@ -2252,18 +2744,21 @@ pub fn set_profile_ram(env: &Env, game_dir: &Path, ram_gb: u64) -> Result<Value,
             let mut v: Value = serde_json::from_str(&raw).map_err(|e| format!("minecraftinstance.json inválido: {e}"))?;
             v["isMemoryOverride"] = json!(true);
             v["allocatedMemory"] = json!(ram_mb);
+            if let Some(ja) = v["javaArgsOverride"].as_str().map(|s| s.to_string()) {
+                if ja.to_ascii_lowercase().contains("-xmx") {
+                    v["javaArgsOverride"] = json!(update_jvm_xmx(Some(&ja), ram_gb));
+                }
+            }
             let text = serde_json::to_string_pretty(&v).unwrap_or_default() + "\n";
             atomic_write(&cf_path, &text)?;
-            Ok(json!({
-                "success": true,
-                "launcher": "curseforge",
-                "previousRamGb": prev_gb,
-                "newRamGb": ram_gb,
-                "newRamMb": ram_mb,
-                "systemRamGb": system_ram_gb,
-                "warning": (ram_gb > safe_max_gb).then(|| format!("Acima do limite seguro recomendado ({safe_max_gb} GB) para seu PC de {system_ram_gb} GB.")),
-                "note": "Salvo no perfil do CurseForge App. Reinicie o CurseForge App se ele estiver aberto.",
-            }))
+            synced_launchers.push("curseforge".into());
+            for prism_inst in find_mirrored_prism_instances(env, game_dir) {
+                if update_prism_instance_cfg_memory(&prism_inst.join("instance.cfg"), None, ram_mb).is_ok()
+                    && !synced_launchers.iter().any(|l| l == "prism")
+                {
+                    synced_launchers.push("prism".into());
+                }
+            }
         }
         "modrinth" => {
             let prof_path = game_dir.join("profile.json");
@@ -2279,32 +2774,35 @@ pub fn set_profile_ram(env: &Env, game_dir: &Path, ram_gb: u64) -> Result<Value,
                 v["java"]["memory"]["maximum"] = json!(ram_mb);
                 let text = serde_json::to_string_pretty(&v).unwrap_or_default() + "\n";
                 atomic_write(&prof_path, &text)?;
-                return Ok(json!({
-                    "success": true,
-                    "launcher": "modrinth",
-                    "previousRamGb": prev_gb,
-                    "newRamGb": ram_gb,
-                    "newRamMb": ram_mb,
-                    "systemRamGb": system_ram_gb,
-                    "warning": (ram_gb > safe_max_gb).then(|| format!("Acima do limite seguro recomendado ({safe_max_gb} GB) para seu PC de {system_ram_gb} GB.")),
-                    "note": "Salvo no perfil do Modrinth App. Reinicie o Modrinth App se ele estiver aberto.",
-                }));
+            } else {
+                let db = find_modrinth_app_db(game_dir).ok_or("Não encontrei a configuração do Modrinth App.")?;
+                let conn = rusqlite::Connection::open(&db).map_err(|e| format!("Não consegui abrir o banco do Modrinth App (feche o Modrinth App e tente de novo): {e}"))?;
+                let _ = conn.busy_timeout(std::time::Duration::from_millis(2500));
+                let folder = game_dir.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+                let mut updated_instance = false;
+                if !folder.is_empty() {
+                    if let Some((table, col)) = modrinth_instance_mem_column(&conn) {
+                        let sql = format!("UPDATE {table} SET {col} = ?1 WHERE path = ?2");
+                        if let Ok(n) = conn.execute(&sql, rusqlite::params![ram_mb as i64, &folder]) {
+                            if n > 0 {
+                                updated_instance = true;
+                            }
+                        }
+                    }
+                }
+                if !updated_instance {
+                    conn.execute("UPDATE settings SET mc_memory_max = ?1", [ram_mb as i64])
+                        .map_err(|e| format!("Não consegui atualizar a RAM no Modrinth App (feche o Modrinth App primeiro): {e}"))?;
+                }
             }
-            let db = find_modrinth_app_db(game_dir).ok_or("Não encontrei a configuração do Modrinth App.")?;
-            let conn = rusqlite::Connection::open(&db).map_err(|e| format!("Não consegui abrir o banco do Modrinth App (feche o Modrinth App e tente de novo): {e}"))?;
-            let _ = conn.busy_timeout(std::time::Duration::from_millis(2500));
-            conn.execute("UPDATE settings SET mc_memory_max = ?1", [ram_mb as i64])
-                .map_err(|e| format!("Não consegui atualizar a RAM no Modrinth App (feche o Modrinth App primeiro): {e}"))?;
-            Ok(json!({
-                "success": true,
-                "launcher": "modrinth",
-                "previousRamGb": prev_gb,
-                "newRamGb": ram_gb,
-                "newRamMb": ram_mb,
-                "systemRamGb": system_ram_gb,
-                "warning": (ram_gb > safe_max_gb).then(|| format!("Acima do limite seguro recomendado ({safe_max_gb} GB) para seu PC de {system_ram_gb} GB.")),
-                "note": "Salvo na configuração de memória do Modrinth App. Se o Modrinth App estiver aberto, feche e abra novamente.",
-            }))
+            synced_launchers.push("modrinth".into());
+            for prism_inst in find_mirrored_prism_instances(env, game_dir) {
+                if update_prism_instance_cfg_memory(&prism_inst.join("instance.cfg"), None, ram_mb).is_ok()
+                    && !synced_launchers.iter().any(|l| l == "prism")
+                {
+                    synced_launchers.push("prism".into());
+                }
+            }
         }
         "official" => {
             let mc_dir = find_official_mc_dir(env, game_dir).ok_or("launcher_profiles.json não encontrado.")?;
@@ -2316,7 +2814,6 @@ pub fn set_profile_ram(env: &Env, game_dir: &Path, ram_gb: u64) -> Result<Value,
             let Some(profiles) = lp["profiles"].as_object_mut() else {
                 return Err("launcher_profiles.json não tem a lista de perfis.".into());
             };
-            let mut updated_names: Vec<String> = Vec::new();
             for (_key, entry) in profiles.iter_mut() {
                 let gd = entry["gameDir"].as_str().unwrap_or("").trim();
                 let matches = if !gd.is_empty() {
@@ -2337,20 +2834,62 @@ pub fn set_profile_ram(env: &Env, game_dir: &Path, ram_gb: u64) -> Result<Value,
             let _ = std::fs::copy(&lp_path, mc_dir.join("launcher_profiles.json.bak"));
             let text = serde_json::to_string_pretty(&lp).unwrap_or_default() + "\n";
             atomic_write(&lp_path, &text)?;
-            Ok(json!({
-                "success": true,
-                "launcher": "official",
-                "profilesUpdated": updated_names,
-                "previousRamGb": prev_gb,
-                "newRamGb": ram_gb,
-                "newRamMb": ram_mb,
-                "systemRamGb": system_ram_gb,
-                "warning": (ram_gb > safe_max_gb).then(|| format!("Acima do limite seguro recomendado ({safe_max_gb} GB) para seu PC de {system_ram_gb} GB.")),
-                "note": "Salvo no perfil do Minecraft Launcher oficial. Reinicie o Minecraft Launcher se ele estiver aberto — na próxima vez já abre com essa RAM.",
-            }))
+            synced_launchers.push("official".into());
+            for prism_inst in find_mirrored_prism_instances(env, game_dir) {
+                if update_prism_instance_cfg_memory(&prism_inst.join("instance.cfg"), None, ram_mb).is_ok()
+                    && !synced_launchers.iter().any(|l| l == "prism")
+                {
+                    synced_launchers.push("prism".into());
+                }
+            }
         }
-        _ => Err("Não reconheci de qual launcher é esta pasta (suporte automático para Minecraft Launcher oficial, Prism, Modrinth App e CurseForge).".into()),
+        _ => return Err("Não reconheci de qual launcher é esta pasta (suporte automático para Minecraft Launcher oficial, Prism, Modrinth App e CurseForge).".into()),
     }
+
+    // Read back from disk to verify the change actually persisted.
+    let (_, verified_mb) = read_profile_ram_mb(env, game_dir);
+    let verified_gb = verified_mb.map(|m| ((m as f64) / 1024.0).round().max(1.0) as u64);
+    if verified_gb != Some(ram_gb) {
+        return Err(format!(
+            "Tentei salvar {ram_gb} GB no {}, mas o arquivo ainda leu {}. Feche o launcher e tente novamente.",
+            launcher_display_name(&launcher),
+            verified_gb.map(|g| format!("{g} GB")).unwrap_or_else(|| "padrão".into())
+        ));
+    }
+
+    let running_launchers: Vec<&'static str> = synced_launchers
+        .iter()
+        .filter(|id| is_launcher_running(id))
+        .map(|id| launcher_display_name(id))
+        .collect();
+    let launcher_running = !running_launchers.is_empty();
+    let synced_labels: Vec<&'static str> = synced_launchers.iter().map(|id| launcher_display_name(id)).collect();
+    let note = if launcher_running {
+        format!(
+            "Atenção: {} está aberto agora. Feche-o completamente e clique em Aplicar de novo — enquanto estiver aberto, ele mantém a RAM antiga na memória e pode sobrescrever o arquivo ao fechar.",
+            running_launchers.join(" e ")
+        )
+    } else if synced_labels.len() > 1 {
+        format!("Salvo em {} — na próxima vez que abrir o Minecraft já entra com {ram_gb} GB.", synced_labels.join(" e "))
+    } else {
+        format!("Salvo no {} — na próxima vez que abrir o Minecraft já entra com {ram_gb} GB.", launcher_display_name(&launcher))
+    };
+
+    Ok(json!({
+        "success": true,
+        "launcher": launcher,
+        "syncedLaunchers": synced_launchers,
+        "profilesUpdated": updated_names,
+        "previousRamGb": prev_gb,
+        "newRamGb": ram_gb,
+        "newRamMb": ram_mb,
+        "verifiedRamGb": verified_gb,
+        "launcherRunning": launcher_running,
+        "runningLaunchers": running_launchers,
+        "systemRamGb": system_ram_gb,
+        "warning": (ram_gb > safe_max_gb).then(|| format!("Acima do limite seguro recomendado ({safe_max_gb} GB) para seu PC de {system_ram_gb} GB.")),
+        "note": note,
+    }))
 }
 
 // ---------- Launching a modpack through the user's chosen launcher ----------
@@ -2880,48 +3419,7 @@ fn sync_mods_keeping_copy_changes(src: &Path, dst: &Path) -> usize {
 }
 
 fn write_prism_instance_cfg(inst_dir: &Path, display_name: &str, ram_mb: u64) -> Result<(), String> {
-    let cfg_path = inst_dir.join("instance.cfg");
-    let min_mb = ram_mb.min(2048);
-    if cfg_path.is_file() {
-        let raw = std::fs::read_to_string(&cfg_path).unwrap_or_else(|_| "[General]\n".into());
-        let mut lines = Vec::new();
-        let (mut has_name, mut has_ov, mut has_max, mut has_min) = (false, false, false, false);
-        for line in raw.lines() {
-            if line.starts_with("name=") {
-                lines.push(format!("name={display_name}"));
-                has_name = true;
-            } else if line.starts_with("OverrideMemory=") {
-                lines.push("OverrideMemory=true".into());
-                has_ov = true;
-            } else if line.starts_with("MaxMemAlloc=") {
-                lines.push(format!("MaxMemAlloc={ram_mb}"));
-                has_max = true;
-            } else if line.starts_with("MinMemAlloc=") {
-                lines.push(format!("MinMemAlloc={min_mb}"));
-                has_min = true;
-            } else {
-                lines.push(line.to_string());
-            }
-        }
-        if !has_name {
-            lines.push(format!("name={display_name}"));
-        }
-        if !has_ov {
-            lines.push("OverrideMemory=true".into());
-        }
-        if !has_max {
-            lines.push(format!("MaxMemAlloc={ram_mb}"));
-        }
-        if !has_min {
-            lines.push(format!("MinMemAlloc={min_mb}"));
-        }
-        atomic_write(&cfg_path, &(lines.join("\n") + "\n"))
-    } else {
-        let cfg = format!(
-            "[General]\nConfigVersion=1.2\nInstanceType=OneSix\nname={display_name}\niconKey=default\nOverrideMemory=true\nMaxMemAlloc={ram_mb}\nMinMemAlloc={min_mb}\n"
-        );
-        atomic_write(&cfg_path, &cfg)
-    }
+    update_prism_instance_cfg_memory(&inst_dir.join("instance.cfg"), Some(display_name), ram_mb)
 }
 
 /// Create or sync a full Prism Launcher instance from any modpack folder (`game_dir`), writing
@@ -3047,6 +3545,37 @@ fn ensure_official_profile_for_launch(
     progress: &dyn Fn(String),
 ) -> Result<(String, bool), String> {
     if let Some(existing_name) = select_official_profile_for_launch(mc_dir, game_dir) {
+        // Keep the Official Launcher profile's -Xmx aligned with the pack's configured RAM.
+        let lp_path = mc_dir.join("launcher_profiles.json");
+        if let Ok(raw) = std::fs::read_to_string(&lp_path) {
+            if let Ok(mut lp) = serde_json::from_str::<Value>(&raw) {
+                let target_norm = norm_path_str(game_dir);
+                let mc_norm = norm_path_str(mc_dir);
+                let mut touched = false;
+                if let Some(profiles) = lp["profiles"].as_object_mut() {
+                    for (_key, entry) in profiles.iter_mut() {
+                        let gd = entry["gameDir"].as_str().unwrap_or("").trim();
+                        let matches = if !gd.is_empty() {
+                            norm_path_str(Path::new(gd)) == target_norm
+                        } else {
+                            target_norm == mc_norm
+                        };
+                        if matches {
+                            let next = update_jvm_xmx(entry["javaArgs"].as_str(), ram_gb.clamp(2, 64));
+                            if entry["javaArgs"].as_str() != Some(next.as_str()) {
+                                entry["javaArgs"] = json!(next);
+                                touched = true;
+                            }
+                        }
+                    }
+                }
+                if touched {
+                    let _ = std::fs::copy(&lp_path, mc_dir.join("launcher_profiles.json.bak"));
+                    let text = serde_json::to_string_pretty(&lp).unwrap_or_default() + "\n";
+                    let _ = atomic_write(&lp_path, &text);
+                }
+            }
+        }
         return Ok((existing_name, false));
     }
     let Some(mc) = mc_version.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -3176,7 +3705,7 @@ pub fn launch_profile_with_hints(
     }
     let fix_suffix = compat_fix_note.as_deref().unwrap_or("");
     let ram_plan = recommend_profile_ram(env, game_dir, None, ShaderRamTier::Auto, None);
-    let target_ram_gb = ram_plan.current_ram_gb().unwrap_or(ram_plan.recommended_gb).max(ram_plan.recommended_gb);
+    let target_ram_gb = ram_plan.current_ram_gb().unwrap_or(ram_plan.recommended_gb);
     let target_ram_mb = target_ram_gb * 1024;
 
     match pick_id {
@@ -3312,20 +3841,6 @@ pub fn launch_profile_with_hints(
     }
 }
 
-/// Ask Prism Launcher to natively import a `.mrpack` or CurseForge `.zip` archive (`--import`).
-pub fn prism_import_archive(archive_path: &Path) -> Result<Value, String> {
-    let target = find_prism_launcher_target().ok_or("Prism Launcher não encontrado neste computador.")?;
-    let p_str = archive_path.to_string_lossy().to_string();
-    spawn_detached(&target, &["--import", &p_str])?;
-    let fname = archive_path.file_name().and_then(|n| n.to_str()).unwrap_or("modpack");
-    Ok(json!({
-        "success": true,
-        "launcher": "prism",
-        "importedViaPrism": true,
-        "message": format!("Enviado \"{fname}\" para o Prism Launcher importar! Confirme na janela do Prism e clique em ⟳ Atualizar aqui para jogar."),
-    }))
-}
-
 /// Resolve a Prism Launcher `Env` directly (ignoring whether Official is the default).
 pub fn prism_env_for_prefs(p: &LauncherPrefs) -> Option<Env> {
     let prism = if p.prism_dir.trim().is_empty() {
@@ -3439,8 +3954,140 @@ fn is_protected_root_dir(env: &Env, candidate: &Path) -> bool {
     forbidden.into_iter().any(|f| norm_path_str(&f) == norm)
 }
 
+/// The folder's real location for the delete checks: `.`/`..` resolved and links followed when it
+/// exists, without Windows' `\\?\` prefix.
+fn real_path(p: &Path) -> PathBuf {
+    let resolved = std::fs::canonicalize(p).unwrap_or_else(|_| {
+        let mut out = PathBuf::new();
+        for c in p.components() {
+            match c {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    });
+    let s = resolved.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    resolved
+}
+
+fn real_path_key(p: &Path) -> String {
+    norm_path_str(&real_path(p))
+}
+
+/// `inner` is `outer` itself or somewhere inside it (both from `real_path_key`).
+fn path_within(inner: &str, outer: &str) -> bool {
+    !outer.is_empty() && (inner == outer || inner.strip_prefix(outer).is_some_and(|rest| rest.starts_with('/')))
+}
+
+/// Where the launchers keep their modpacks: a folder directly inside one of these is a modpack.
+fn modpack_parent_dirs(env: &Env) -> Vec<PathBuf> {
+    let mut v = vec![
+        default_official_dir().join(MANAGED_DIRNAME),
+        prism_instances_dir(&default_prism_dir()),
+        default_modrinth_profiles_dir(),
+        default_curseforge_instances_dir(),
+    ];
+    match env {
+        Env::Official { mc_dir } => v.push(mc_dir.join(MANAGED_DIRNAME)),
+        Env::Prism { instances_dir, .. } => v.push(instances_dir.clone()),
+    }
+    v
+}
+
+/// Folders that are never deleted, and neither is any folder that holds one of them: the
+/// person's own folders, the system's, the launchers' and Packpilot's.
+fn never_delete_dirs(env: &Env) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = [
+        dirs::home_dir(),
+        dirs::desktop_dir(),
+        dirs::document_dir(),
+        dirs::download_dir(),
+        dirs::picture_dir(),
+        dirs::video_dir(),
+        dirs::audio_dir(),
+        dirs::public_dir(),
+        dirs::data_dir(),
+        dirs::data_local_dir(),
+        dirs::config_dir(),
+        dirs::cache_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for var in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "TEMP", "TMP"] {
+        if let Some(p) = std::env::var_os(var).filter(|p| !p.is_empty()) {
+            v.push(PathBuf::from(p));
+        }
+    }
+    v.extend([default_official_dir(), default_prism_dir(), crate::storage::data_dir()]);
+    for root in [default_modrinth_profiles_dir(), default_curseforge_instances_dir()] {
+        if let Some(parent) = root.parent() {
+            v.push(parent.to_path_buf());
+        }
+    }
+    v.extend(modpack_parent_dirs(env));
+    match env {
+        Env::Official { mc_dir } => v.push(mc_dir.clone()),
+        Env::Prism { data_dir, .. } => v.push(data_dir.clone()),
+    }
+    v
+}
+
+/// Clear signs of a Minecraft instance anywhere on disk: a Prism/MultiMC or CurseForge instance
+/// file, or a game folder with mods next to its options, configs or worlds.
+fn looks_like_instance(dir: &Path) -> bool {
+    dir.join("instance.cfg").is_file()
+        || dir.join("minecraftinstance.json").is_file()
+        || (dir.join("mods").is_dir() && (dir.join("options.txt").is_file() || dir.join("config").is_dir() || dir.join("saves").is_dir()))
+}
+
+/// Anything Minecraft keeps in a game folder: enough for a folder already inside a launcher's
+/// modpack folder.
+fn has_minecraft_content(dir: &Path) -> bool {
+    ["mods", "saves", "config", "resourcepacks", "shaderpacks", ".minecraft", "minecraft"].iter().any(|d| dir.join(d).is_dir())
+        || ["options.txt", "instance.cfg", "minecraftinstance.json", "mmc-pack.json", "profile.json"].iter().any(|f| dir.join(f).is_file())
+}
+
+fn is_empty_dir(dir: &Path) -> bool {
+    std::fs::read_dir(dir).map(|mut r| r.next().is_none()).unwrap_or(false)
+}
+
+/// Why `delete_root` must not be deleted as a modpack, or None when it really is one. The folder
+/// comes from the AI, so it is checked here and not trusted: only a modpack folder passes.
+fn delete_block_reason(env: &Env, delete_root: &Path) -> Option<String> {
+    if !delete_root.is_absolute()
+        || delete_root.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir))
+    {
+        return Some("O caminho precisa ser a pasta exata do modpack (completo e sem \"..\").".into());
+    }
+    let real = real_path(delete_root);
+    let target = norm_path_str(&real);
+    if target.len() <= 3 || never_delete_dirs(env).iter().any(|d| path_within(&real_path_key(d), &target)) {
+        return Some(
+            "Por segurança, o Packpilot não exclui esta pasta: ela é (ou guarda) uma pasta importante do computador, do Minecraft ou de um launcher. Só a pasta de um modpack pode ser excluída.".into(),
+        );
+    }
+    let parent = target.rsplit_once('/').map(|(a, _)| a).unwrap_or("");
+    let in_launcher_folder = modpack_parent_dirs(env).iter().any(|d| real_path_key(d) == parent) || find_modrinth_app_db(&real).is_some();
+    if (in_launcher_folder && (has_minecraft_content(&real) || is_empty_dir(&real))) || looks_like_instance(&real) {
+        return None;
+    }
+    Some("Esta pasta não parece ser um modpack (não achei mods, configurações nem mundos do Minecraft nela), então o Packpilot não vai excluí-la.".into())
+}
+
 /// Inspect a modpack before deleting it: calculates exact disk space, counts mods, lists worlds
-/// inside `saves/`, detects the owning launcher, and blocks deleting shared `.minecraft` or root dirs.
+/// inside `saves/`, detects the owning launcher, and blocks deleting shared `.minecraft`, root dirs
+/// and any folder that isn't a modpack (`delete_block_reason`).
 pub fn survey_delete_modpack(env: &Env, game_dir: &Path) -> DeleteModpackSurvey {
     let (pack_name, _, _, _) = resolve_pack_metadata(env, game_dir, &LaunchHints::default());
     let mut launcher = owner_launcher_of(env, game_dir);
@@ -3474,6 +4121,9 @@ pub fn survey_delete_modpack(env: &Env, game_dir: &Path) -> DeleteModpackSurvey 
         block_reason = Some(
             "Por segurança, não é possível excluir a pasta compartilhada principal do Minecraft (.minecraft). Apenas modpacks isolados podem ser excluídos.".into(),
         );
+    } else if let Some(reason) = delete_block_reason(env, &delete_root) {
+        can_delete = false;
+        block_reason = Some(reason);
     }
 
     let size_bytes = if can_delete { dir_size_bytes(&delete_root) } else { 0 };
@@ -3651,6 +4301,8 @@ mod tests {
     #[test]
     fn parses_ram_hints_and_updates_jvm_xmx() {
         assert_eq!(parse_xmx_mb("-Xmx6G -XX:+UseG1GC"), Some(6144));
+        assert_eq!(parse_xmx_mb("-XX:+UseG1GC -Xmx12G"), Some(12288));
+        assert_eq!(parse_xmx_mb("-Xmx4G -XX:+UseG1GC -Xmx10G"), Some(10240));
         assert_eq!(parse_xmx_mb("-Xmx8192M -Xms2G"), Some(8192));
         assert_eq!(
             update_jvm_xmx(Some("-Xmx6G -XX:+UseG1GC"), 10),
@@ -3701,13 +4353,60 @@ mod tests {
         assert_eq!(res["newRamGb"].as_u64(), Some(10));
         assert_eq!(read_profile_ram_mb(&env, &pack_dir), ("official".into(), Some(10240)));
 
-        // 2. Prism Launcher
-        let prism_inst = tmp.join("prism_inst");
+        // 2. Prism Launcher (including [UI] section, missing keys in [General], stale keys in [UI], and JvmArgs -Xmx)
+        let prism_root = tmp.join("prism_data");
+        let prism_instances = prism_root.join("instances");
+        std::fs::create_dir_all(&prism_instances).unwrap();
+        std::fs::write(prism_root.join("prismlauncher.cfg"), "[General]\nMaxMemAlloc=4096\n").unwrap();
+        let prism_inst = prism_instances.join("test-pack-1.20.1");
         let prism_gd = prism_inst.join(".minecraft");
         std::fs::create_dir_all(prism_gd.join("mods")).unwrap();
-        std::fs::write(prism_inst.join("instance.cfg"), "[General]\nname=Test\nOverrideMemory=true\nMaxMemAlloc=6144\n").unwrap();
+        // OverrideMemory=false must read global 4096 MB, not stray [UI] MaxMemAlloc=99999
+        std::fs::write(
+            prism_inst.join("instance.cfg"),
+            "[General]\nname=Test Pack\nOverrideMemory=false\nOverrideJavaArgs=true\nJvmArgs=-XX:+UseG1GC -Xmx4G -Xms12G\n\n[UI]\nMaxMemAlloc=99999\nmods_Page=1\n",
+        )
+        .unwrap();
+        assert_eq!(read_profile_ram_mb(&env, &prism_gd), ("prism".into(), Some(4096)));
+
         set_profile_ram(&env, &prism_gd, 10).unwrap();
         assert_eq!(read_profile_ram_mb(&env, &prism_gd), ("prism".into(), Some(10240)));
+        let prism_cfg_after = std::fs::read_to_string(prism_inst.join("instance.cfg")).unwrap();
+        let ui_pos = prism_cfg_after.find("[UI]").expect("[UI] preserved");
+        let max_pos = prism_cfg_after.find("MaxMemAlloc=10240").expect("MaxMemAlloc written");
+        let ov_pos = prism_cfg_after.find("OverrideMemory=true").expect("OverrideMemory written");
+        assert!(max_pos < ui_pos && ov_pos < ui_pos, "memory keys must live inside [General], before [UI]:\n{prism_cfg_after}");
+        assert!(!prism_cfg_after[ui_pos..].contains("MaxMemAlloc="), "stray [UI] MaxMemAlloc must be removed");
+        assert!(!prism_cfg_after.contains("-Xmx4G"), "conflicting JvmArgs -Xmx must be stripped:\n{prism_cfg_after}");
+
+        // Lowering RAM (10 GB -> 6 GB) must stick and never bounce back up
+        set_profile_ram(&env, &prism_gd, 6).unwrap();
+        assert_eq!(read_profile_ram_mb(&env, &prism_gd), ("prism".into(), Some(6144)));
+
+        // Cross-launcher sync: Official <-> mirrored Prism instance
+        let prism_sky = prism_instances.join("sky-pack-1.21.1");
+        std::fs::create_dir_all(prism_sky.join(".minecraft").join("mods")).unwrap();
+        std::fs::write(
+            prism_sky.join("instance.cfg"),
+            "[General]\nname=Sky Pack\nOverrideMemory=true\nMaxMemAlloc=14336\nMinMemAlloc=2048\n\n[UI]\nfoo=1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            prism_sky.join("mmc-pack.json"),
+            r#"{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.21.1"}]}"#,
+        )
+        .unwrap();
+        let prism_env = Env::Prism { data_dir: prism_root.clone(), instances_dir: prism_instances.clone() };
+        assert_eq!(mirrored_ram_mismatch_gb(&prism_env, &pack_dir, 10), Some(("Prism Launcher", 14)));
+        let sync_res = set_profile_ram(&prism_env, &pack_dir, 8).unwrap();
+        assert_eq!(sync_res["newRamGb"].as_u64(), Some(8));
+        assert_eq!(read_profile_ram_mb(&env, &pack_dir), ("official".into(), Some(8192)));
+        assert_eq!(read_profile_ram_mb(&prism_env, &prism_sky.join(".minecraft")), ("prism".into(), Some(8192)));
+        assert_eq!(mirrored_ram_mismatch_gb(&prism_env, &pack_dir, 8), None);
+        // Reverse sync: Prism -> Official
+        set_profile_ram(&env, &prism_sky.join(".minecraft"), 12).unwrap();
+        assert_eq!(read_profile_ram_mb(&env, &pack_dir), ("official".into(), Some(12288)));
+        assert_eq!(read_profile_ram_mb(&prism_env, &prism_sky.join(".minecraft")), ("prism".into(), Some(12288)));
 
         // 3. CurseForge App
         let cf_gd = tmp.join("cf_inst");
@@ -3893,6 +4592,56 @@ mod tests {
         let p_res = delete_modpack(&env, &prism_gd, true).unwrap();
         assert_eq!(p_res["success"], true);
         assert!(!prism_inst.exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn refuses_to_delete_folders_that_are_not_modpacks() {
+        let tmp = std::env::temp_dir().join(format!("pp-del-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let mc_dir = tmp.join("official");
+        let profiles = mc_dir.join(MANAGED_DIRNAME);
+        let pack = profiles.join("my-pack");
+        std::fs::create_dir_all(pack.join("mods")).unwrap();
+        std::fs::write(pack.join("mods").join("a.jar"), b"jar").unwrap();
+        std::fs::write(mc_dir.join("launcher_profiles.json"), r#"{"profiles":{}}"#).unwrap();
+        let env = Env::Official { mc_dir: mc_dir.clone() };
+
+        // A personal folder outside every launcher, with no Minecraft files in it.
+        let docs = tmp.join("Documentos");
+        std::fs::create_dir_all(docs.join("Trabalho")).unwrap();
+        std::fs::write(docs.join("Trabalho").join("tese.docx"), b"importante").unwrap();
+        assert!(!survey_delete_modpack(&env, &docs).can_delete);
+        assert!(delete_modpack(&env, &docs, true).is_err());
+        assert!(docs.join("Trabalho").join("tese.docx").is_file());
+
+        // `..` can't climb out of a modpack, and a folder holding the launcher's folders is refused.
+        assert!(delete_modpack(&env, &pack.join("..").join("..").join(".."), true).is_err());
+        assert!(delete_modpack(&env, &tmp, true).is_err());
+        // The launcher's modpack folder itself, and a folder inside a modpack, aren't modpacks.
+        assert!(delete_modpack(&env, &profiles, true).is_err());
+        assert!(delete_modpack(&env, &pack.join("mods"), true).is_err());
+        assert!(pack.join("mods").join("a.jar").is_file());
+        assert!(docs.is_dir());
+
+        // The person's real folders are refused (survey only: nothing outside the temp folder is deleted).
+        let real = [dirs::home_dir(), dirs::document_dir(), dirs::download_dir(), dirs::desktop_dir(), dirs::data_dir()];
+        for d in real.into_iter().flatten().filter(|d| d.is_dir()) {
+            let s = survey_delete_modpack(&env, &d);
+            assert!(!s.can_delete, "{d:?} must never be deletable");
+        }
+
+        // A game folder picked by hand outside the launchers (mods + options.txt) still works.
+        let manual = tmp.join("Jogos").join("PackManual");
+        std::fs::create_dir_all(manual.join("mods")).unwrap();
+        std::fs::write(manual.join("options.txt"), "fov:0.5\n").unwrap();
+        assert_eq!(delete_modpack(&env, &manual, true).unwrap()["success"], true);
+        assert!(!manual.exists());
+        // So does the real modpack inside the launcher's folder.
+        assert_eq!(delete_modpack(&env, &pack, true).unwrap()["success"], true);
+        assert!(!pack.exists());
+        assert!(docs.join("Trabalho").join("tese.docx").is_file());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

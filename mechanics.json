@@ -650,6 +650,36 @@
       "group": "launchers",
       "value": "Preserves exact .mrpack loader_version (e.g. NeoForge 21.1.234/21.1.230); avoids NeoForge 21.1.262+ default on 1.21.1 and auto-repairs existing instances hitting Forgified Fabric API < 0.116.15 custom_payload (fabric:accepted_attachments_v1) before launch; read_crash_report also extracts lastErrorExcerpt before shutdown logs",
       "source": "minecraft.rs install_forge_or_neoforge, prism_loader_instance, repair_neoforge_ffapi_compat, read_crash_report"
+    },
+    {
+      "name": "Bearman calendar sync API",
+      "group": "calendar",
+      "value": "https://romanbearman.com/api/calendar-feed (+ /api/search, /api/project, /api/versions), 7-day window, 20 events/day cursor pagination, Modrinth + CurseForge entries",
+      "source": "user request, romanbearman.com/js/simple-data.mjs, calendar.rs"
+    },
+    {
+      "name": "Calendar tab & new mods views",
+      "group": "calendar",
+      "value": "Sidebar Calendário tab (Todos, Novos mods, Lançamentos, Atualizações, Em breve, Salvos; Só Modrinth filter; Lista + Semana vertical day columns; display-ordered icons; detail modal + 1-click AI install) + Home Novos mods da semana strip + browse_mod_calendar AI tool",
+      "source": "user request, app/calendar_page.rs, calendar.rs, tools.rs, agent.rs"
+    },
+    {
+      "name": "keyless CurseForge integration",
+      "group": "curseforge",
+      "value": "Search, file versions, mod/shader/resourcepack downloads, modpack preview & complete CurseForge .zip modpack installer using public romanbearman.com + api.cfwidget.com + mediafilez/edge.forgecdn.net CDN with zero API key and automatic jar malware scan",
+      "source": "user request, curseforge.rs, tools.rs, security.rs"
+    },
+    {
+      "name": "modpack and loader icons",
+      "group": "ui",
+      "value": "Rounded-square modpack icons in Sidebar, Instalados and Pack Chat resolved from local launcher files, disk cache, and keyless CurseForge/Modrinth lookup, with vector loader emblems for bare NeoForge/Fabric/Forge/Quilt profiles",
+      "source": "user request, mod_icons.rs, app/shell.rs, app.rs, app/pack_chat.rs"
+    },
+    {
+      "name": "tabbed Instalados layout & virtualized lists",
+      "group": "ui",
+      "value": "Pinned Modbot-style pack header + segmented tabs with live counts (Mods, Shaders, Texturas, Missões, Mapa, Saúde & RAM) + virtualized ScrollArea::show_rows + responsive quest list/inspector split",
+      "source": "user request (picture-24.png), app/installed_page.rs, app.rs"
     }
   ]
 }

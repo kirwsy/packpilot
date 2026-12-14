@@ -349,7 +349,6 @@ pub fn evaluate_curseforge_listing_risk(name: &str, slug: &str, authors: &[Strin
     let slug_l = slug.to_ascii_lowercase();
     let authors_l: Vec<String> = authors.iter().map(|a| a.to_ascii_lowercase()).collect();
 
-    // Check if the listing impersonates a well-known mod with very low downloads and a different author
     if downloads < 5_000 {
         for (pop_name, expected_author) in POPULAR_CLONE_TARGETS {
             let matches_name = name_l == *pop_name || name_l.starts_with(&format!("{pop_name} ")) || slug_l == pop_name.replace(' ', "-");
@@ -368,10 +367,11 @@ pub fn evaluate_curseforge_listing_risk(name: &str, slug: &str, authors: &[Strin
     }
 
     if downloads < 250 {
+        let created_note = if date_created.is_empty() { String::new() } else { format!(" (criado em {date_created})") };
         out.push(SecurityFinding {
             level: RiskLevel::Warning,
             code: "very_low_downloads".into(),
-            message: format!("Projeto com pouquíssimos downloads ({downloads}) no CurseForge (criado em {date_created}) — confira o autor antes de instalar."),
+            message: format!("Projeto com pouquíssimos downloads ({downloads}) no CurseForge{created_note} — confira o autor antes de instalar."),
         });
     }
     out

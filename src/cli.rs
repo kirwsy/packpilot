@@ -1057,7 +1057,10 @@ fn build_cli_prompt(system: &str, msgs: &[Msg], tools: &[ToolDef], cli_id: &str)
         p.push_str("```modbot_tool\n{\"name\": \"tool_name\", \"arguments\": {\"key\": \"value\"}}\n```\n");
         p.push_str("You may emit multiple ```modbot_tool blocks in one reply to batch calls (e.g. downloading several mods at once).\n");
         p.push_str("Do NOT write any text outside the ```modbot_tool blocks when calling tools.\n");
-        p.push_str("When you are done calling tools and ready to talk to the user, answer in plain friendly text with NO ```modbot_tool blocks.\n\n");
+        p.push_str("When you are done calling tools and ready to talk to the user, answer in plain friendly text with NO ```modbot_tool blocks.\n");
+        p.push_str("Your own built-in tools (Bash, Read, Write, Edit, WebSearch, WebFetch, file viewers…) are switched off on purpose. That is normal: EVERY tool listed under 'Available tools' below works — call it with a ```modbot_tool block. Never tell the user a tool is unavailable, refused or blocked, and never ask them to do by hand what a listed tool can do.\n");
+        p.push_str("JSON rules: escape line breaks inside strings as \\n, use double quotes, no comments. Put long texts (quest descriptions) in normal JSON strings.\n");
+        p.push_str("If a [TOOL RESULT] says success:false, read its error, fix the arguments and call again (at most twice), or use another tool — don't give up after the first error.\n\n");
         p.push_str("# Available tools\n");
         for t in tools {
             p.push_str(&format!("- `{}`: {} | schema: {}\n", t.name, t.description, t.schema));
@@ -1125,6 +1128,35 @@ pub fn parse_cli_reply(raw: &str) -> Reply {
         rest = &body_rest[end + 3..];
     }
     plain.push_str(rest);
+    // Some models fence the call as ```json (or ```tool_call) instead of ```modbot_tool: accept a
+    // block that is clearly a call ({"name": ..., "arguments": {...}}).
+    if reply.tool_calls.is_empty() {
+        let mut kept = String::new();
+        let mut r = plain.as_str();
+        while let Some(start) = r.find("```") {
+            let after = &r[start + 3..];
+            let tag_end = after.find('\n').unwrap_or(after.len());
+            let tag = after[..tag_end].trim().to_lowercase();
+            let body = &after[(tag_end + 1).min(after.len())..];
+            let Some(end) = body.find("```") else { break };
+            let block = body[..end].trim();
+            let is_call = matches!(tag.as_str(), "json" | "tool_call" | "tool" | "")
+                && crate::health::lenient_json(block)
+                    .map(|v| v["name"].is_string() && (v["arguments"].is_object() || v["args"].is_object()))
+                    .unwrap_or(false);
+            if is_call {
+                kept.push_str(&r[..start]);
+                parse_tool_json(block, &mut reply.tool_calls, &mut idx);
+            } else {
+                kept.push_str(&r[..start + 3 + tag_end + 1 + end + 3]);
+            }
+            r = &body[end + 3..];
+        }
+        if !reply.tool_calls.is_empty() {
+            kept.push_str(r);
+            plain = kept;
+        }
+    }
     // If tools were called, keep any brief non-empty prose clean (or clear whitespace)
     reply.text = strip_think_tags(plain.trim());
     reply
@@ -1147,9 +1179,11 @@ fn parse_tool_json(block: &str, out: &mut Vec<ToolCall>, idx: &mut usize) {
             });
         }
     };
-    match serde_json::from_str::<Value>(block) {
-        Ok(v @ Value::Object(_)) => push_one(&v, out, idx),
-        Ok(Value::Array(arr)) => {
+    // Long quest texts often come with real line breaks inside strings or a trailing comma:
+    // read them the forgiving way instead of throwing the whole call away.
+    match crate::health::lenient_json(block) {
+        Some(v @ Value::Object(_)) => push_one(&v, out, idx),
+        Some(Value::Array(arr)) => {
             for item in arr {
                 push_one(&item, out, idx);
             }
@@ -1522,6 +1556,27 @@ mod tests {
         assert_eq!(rep.tool_calls[0].name, "search_modrinth");
         assert_eq!(rep.tool_calls[0].args["query"], json!("waystones"));
         assert_eq!(rep.tool_calls[1].name, "list_installed_mods");
+    }
+
+    #[test]
+    fn forgives_line_breaks_in_tool_json_and_json_fences() {
+        // A quest description with a real line break and a trailing comma used to be thrown away.
+        let raw = "```modbot_tool\n{\"name\": \"edit_quest\", \"arguments\": {\"game_dir\": \"C:/mc\", \"chapter\": \"Start\", \"description\": [\"Linha um\nLinha dois\"],}}\n```";
+        let rep = parse_cli_reply(raw);
+        assert_eq!(rep.tool_calls.len(), 1);
+        assert_eq!(rep.tool_calls[0].name, "edit_quest");
+        assert_eq!(rep.tool_calls[0].args["description"][0], json!("Linha um\nLinha dois"));
+        // Some models fence the call as ```json.
+        let raw = "Vou ler o livro.\n```json\n{\"name\": \"read_quest_book\", \"arguments\": {\"game_dir\": \"C:/mc\"}}\n```";
+        let rep = parse_cli_reply(raw);
+        assert_eq!(rep.tool_calls.len(), 1);
+        assert_eq!(rep.tool_calls[0].name, "read_quest_book");
+        assert_eq!(rep.text, "Vou ler o livro.");
+        // A JSON example that isn't a call stays as text.
+        let raw = "Exemplo:\n```json\n{\"id\": \"betterend\"}\n```";
+        let rep = parse_cli_reply(raw);
+        assert!(rep.tool_calls.is_empty());
+        assert!(rep.text.contains("betterend"));
     }
 
     #[test]

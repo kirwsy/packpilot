@@ -1,16 +1,13 @@
-//! Installed-page extras: the mod safety check, the "Mapa dos mods" graph and CurseForge
-//! search/install; the CurseForge card in Settings; and the "nova versão" notice.
+//! Installed-page extras: the mod safety check, the "Mapa dos mods" graph and the
+//! "nova versão" notice. Mods come only from Modrinth (CurseForge was taken out).
 
-use super::{card, hex, App, Palette, Pending, View};
+use super::{card, hex, App, Palette, Pending};
 use crate::app_update::{self, AppReleaseInfo};
 use crate::modmap::{ModGraph, NodeKind};
 use crate::security::{PackSecurityReport, RiskLevel};
 use egui::{Align, Color32, CornerRadius, FontId, Layout, RichText, Stroke, Vec2};
-use serde_json::Value;
-use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 
-const CF_KEY_PAGE: &str = "https://console.curseforge.com/";
 const WARN: u32 = 0xd99a2b;
 
 pub(super) struct Extras {
@@ -38,20 +35,6 @@ pub(super) struct Extras {
     pub map_share_notice: Option<String>,
     // Quests preview panel on the Installed page
     pub show_quests: bool,
-    // CurseForge on the Installed page
-    pub show_cf: bool,
-    cf_query: String,
-    cf_type: usize,
-    cf_search_rx: Option<Receiver<Result<Value, String>>>,
-    cf_hits: Vec<Value>,
-    cf_error: Option<String>,
-    cf_install_rx: Option<Receiver<Result<Value, String>>>,
-    cf_installing: Option<String>,
-    // CurseForge card in Settings
-    cf_show_key: bool,
-    pub(super) cf_popup: bool,
-    cf_test_rx: Option<Receiver<Result<String, String>>>,
-    cf_status: Option<(bool, String)>,
     // new Packpilot release
     upd_rx: Option<Receiver<Result<AppReleaseInfo, String>>>,
     pub upd_info: Option<AppReleaseInfo>,
@@ -96,18 +79,6 @@ impl Extras {
             map_share_pending: false,
             map_share_notice: None,
             show_quests: std::env::var("MBL_VIEW").ok().as_deref() == Some("installed-quests"),
-            show_cf: std::env::var("MBL_VIEW").ok().as_deref() == Some("curseforge"),
-            cf_query: String::new(),
-            cf_type: 0,
-            cf_search_rx: None,
-            cf_hits: vec![],
-            cf_error: None,
-            cf_install_rx: None,
-            cf_installing: None,
-            cf_show_key: false,
-            cf_popup: false,
-            cf_test_rx: None,
-            cf_status: None,
             upd_rx: if fake.is_some() { None } else { upd_rx },
             upd_info: fake,
         }
@@ -126,18 +97,6 @@ impl Extras {
         self.map_dragging = None;
         self.map_alpha = 0.0;
         self.map_fit = true;
-        self.cf_hits.clear();
-        self.cf_error = None;
-    }
-}
-
-fn fmt_downloads(n: u64) -> String {
-    if n >= 1_000_000 {
-        format!("{:.1} mi", n as f64 / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{:.0} mil", n as f64 / 1_000.0)
-    } else {
-        n.to_string()
     }
 }
 
@@ -175,58 +134,6 @@ impl App {
                 self.ex.map_sel = None;
             }
         }
-        if let Some(rx) = &self.ex.cf_search_rx {
-            busy = true;
-            if let Ok(res) = rx.try_recv() {
-                match res {
-                    Ok(v) => {
-                        self.ex.cf_hits = v["hits"].as_array().cloned().unwrap_or_default();
-                        self.ex.cf_error = self.ex.cf_hits.is_empty().then(|| "Nada encontrado no CurseForge para essa busca e versão.".to_string());
-                    }
-                    Err(e) => {
-                        self.ex.cf_hits.clear();
-                        self.ex.cf_error = Some(e);
-                    }
-                }
-                self.ex.cf_search_rx = None;
-            }
-        }
-        if let Some(rx) = &self.ex.cf_install_rx {
-            busy = true;
-            if let Ok(res) = rx.try_recv() {
-                let name = self.ex.cf_installing.take().unwrap_or_default();
-                self.installed_notice = Some(match res {
-                    Ok(v) => {
-                        let n = v["installed"].as_array().map(|a| a.len()).unwrap_or(0);
-                        let failed: Vec<String> = v["failed"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-                        let already = v["alreadyInstalled"].as_array().map(|a| a.len()).unwrap_or(0);
-                        let mut msg = format!("{name}: {n} arquivo(s) instalado(s) do CurseForge e verificados contra vírus");
-                        if already > 0 {
-                            msg.push_str(&format!(", {already} já estava(m) instalado(s)"));
-                        }
-                        if !failed.is_empty() {
-                            msg.push_str(&format!(". Não deu: {}", failed.join(" | ")));
-                        }
-                        (failed.is_empty(), msg + ".")
-                    }
-                    Err(e) => (false, e),
-                });
-                self.installed = None;
-                self.ex.map = None;
-                self.ex.sec_report = None;
-                self.ex.cf_install_rx = None;
-            }
-        }
-        if let Some(rx) = &self.ex.cf_test_rx {
-            busy = true;
-            if let Ok(res) = rx.try_recv() {
-                self.ex.cf_status = Some(match res {
-                    Ok(m) => (true, m),
-                    Err(e) => (false, e),
-                });
-                self.ex.cf_test_rx = None;
-            }
-        }
         if busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
@@ -245,7 +152,7 @@ impl App {
             .frame(egui::Frame::new().fill(p.accent_bg).inner_margin(egui::Margin::symmetric(22, 0)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new("⬆").color(p.accent).size(14.0));
+                    ui.label(RichText::new("↗").color(p.accent).size(14.0));
                     ui.label(
                         RichText::new(format!("Nova versão do Packpilot: {} (você está na {}).", info.latest, info.current))
                             .size(13.0)
@@ -274,36 +181,24 @@ impl App {
             });
     }
 
-    // ---------------- Installed page: toolbar buttons ----------------
+    // ---------------- Installed page helpers ----------------
 
-    pub(super) fn installed_extra_buttons(&mut self, ui: &mut egui::Ui, p: &Palette, mods_dir: &str) {
+    pub(super) fn trigger_auto_scan_if_pending(&mut self, mods_dir: &str) {
         if self.ex.auto_scan {
             self.ex.auto_scan = false;
             self.start_security_scan(mods_dir);
         }
-        let sec_busy = self.ex.sec_rx.is_some();
-        if ui
-            .add_enabled(!sec_busy, egui::Button::new("🛡 Segurança"))
-            .on_hover_text("Procura vírus, cópias falsas e roubo de conta dentro de cada mod, e confere cada arquivo com o oficial do Modrinth")
-            .clicked()
-        {
-            self.start_security_scan(mods_dir);
-        }
-        let map_btn = if self.ex.show_map { egui::Button::new(RichText::new("🕸 Mapa dos mods").color(p.accent)) } else { egui::Button::new("🕸 Mapa dos mods") };
-        if ui.add(map_btn).on_hover_text("Veja como os mods se ligam: bibliotecas, dependências faltando e conflitos").clicked() {
-            self.ex.show_map = !self.ex.show_map;
-        }
-        let quests_btn = if self.ex.show_quests { egui::Button::new(RichText::new("📜 Missões").color(p.accent)) } else { egui::Button::new("📜 Missões") };
-        if ui.add(quests_btn).on_hover_text("Veja os capítulos e missões que este modpack possui").clicked() {
-            self.ex.show_quests = !self.ex.show_quests;
-        }
-        let cf_btn = if self.ex.show_cf { egui::Button::new(RichText::new("+ CurseForge").color(p.accent)) } else { egui::Button::new("+ CurseForge") };
-        if ui.add(cf_btn).on_hover_text("Buscar e instalar mods que só existem no CurseForge").clicked() {
-            self.ex.show_cf = !self.ex.show_cf;
-        }
     }
 
-    fn start_security_scan(&mut self, mods_dir: &str) {
+    pub(super) fn has_security_report(&self, mods_dir: &str) -> bool {
+        self.ex.sec_report.as_ref().map(|(d, _)| d == mods_dir).unwrap_or(false)
+    }
+
+    pub(super) fn security_scan_busy(&self) -> bool {
+        self.ex.sec_rx.is_some()
+    }
+
+    pub(super) fn start_security_scan(&mut self, mods_dir: &str) {
         let dir = mods_dir.to_string();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
@@ -316,8 +211,6 @@ impl App {
     pub(super) fn installed_extra_busy(&self) -> Option<&'static str> {
         if self.ex.sec_rx.is_some() {
             Some("Verificando a segurança de cada mod (vírus conhecidos, roubo de conta e arquivos oficiais do Modrinth)…")
-        } else if self.ex.cf_install_rx.is_some() {
-            Some("Baixando do CurseForge e verificando cada arquivo contra vírus…")
         } else {
             None
         }
@@ -340,42 +233,7 @@ impl App {
 
     // ---------------- Installed page: panels ----------------
 
-    pub(super) fn installed_extra_panels(
-        &mut self,
-        ui: &mut egui::Ui,
-        p: &Palette,
-        mods_dir: &str,
-        sh_dir: &str,
-        rp_dir: &str,
-        mc: Option<String>,
-        loader: Option<String>,
-    ) {
-        self.security_card(ui, p, mods_dir);
-        if self.ex.show_cf {
-            ui.add_space(10.0);
-            self.curseforge_card(ui, p, [mods_dir, sh_dir, rp_dir], mc, loader);
-        }
-        if self.ex.show_map {
-            ui.add_space(10.0);
-            self.mod_map_card(ui, p, mods_dir);
-        }
-        if self.ex.show_quests {
-            ui.add_space(10.0);
-            let game_dir = std::path::Path::new(mods_dir)
-                .parent()
-                .map(|x| x.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if !game_dir.is_empty() {
-                self.modpack_quests_card(ui, p, &game_dir);
-            }
-        }
-    }
-
-    fn modpack_quests_card(&mut self, ui: &mut egui::Ui, _p: &Palette, game_dir: &str) {
-        self.draw_quests_embedded(ui, game_dir);
-    }
-
-    fn security_card(&mut self, ui: &mut egui::Ui, p: &Palette, mods_dir: &str) {
+    pub(super) fn security_card(&mut self, ui: &mut egui::Ui, p: &Palette, mods_dir: &str) {
         let Some((dir, rep)) = self.ex.sec_report.clone() else { return };
         if dir != mods_dir {
             return;
@@ -455,7 +313,7 @@ impl App {
             }
             let safe: Vec<_> = rep.items.iter().filter(|i| i.level == RiskLevel::Safe).collect();
             if !safe.is_empty() {
-                let lbl = if self.ex.sec_show_safe { format!("▾ Esconder os {} limpos", safe.len()) } else { format!("▸ Ver os {} limpos", safe.len()) };
+                let lbl = if self.ex.sec_show_safe { format!("− Esconder os {} limpos", safe.len()) } else { format!("+ Ver os {} limpos", safe.len()) };
                 if ui.add(egui::Button::new(RichText::new(lbl).size(12.5).color(p.muted)).frame(false)).clicked() {
                     self.ex.sec_show_safe = !self.ex.sec_show_safe;
                 }
@@ -480,133 +338,6 @@ impl App {
         }
         if let Some(file) = remove {
             self.pending_remove = Some(Pending { dir: mods_dir.to_string(), file, ext: ".jar" });
-        }
-    }
-
-    fn curseforge_card(&mut self, ui: &mut egui::Ui, p: &Palette, dirs: [&str; 3], mc: Option<String>, loader: Option<String>) {
-        let key = self.settings.curseforge_key();
-        let mut open_settings = false;
-        card(ui, p, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Instalar do CurseForge").strong().size(15.5));
-                ui.label(RichText::new("com verificação de vírus em cada arquivo").size(12.0).color(p.muted));
-            });
-            if key.is_empty() {
-                ui.label(
-                    RichText::new("Para instalar mods que só existem no CurseForge (como o FTB Quests), cole uma chave gratuita do CurseForge nas Configurações. Ela fica só neste computador.")
-                        .size(13.0)
-                        .color(p.muted),
-                );
-                ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new("Abrir Configurações").color(Color32::WHITE)).fill(p.accent)).clicked() {
-                        open_settings = true;
-                    }
-                    if ui.button("Criar chave grátis").clicked() {
-                        crate::hosting::open_url(CF_KEY_PAGE);
-                    }
-                });
-                return;
-            }
-            let target = match (&mc, &loader) {
-                (Some(m), Some(l)) => format!("para {} {m}", super::loader_label(l)),
-                (Some(m), None) => format!("para Minecraft {m}"),
-                _ => "versão do perfil não identificada".to_string(),
-            };
-            ui.label(RichText::new(format!("Busca filtrada {target}. Prefira o Modrinth quando o mod existir lá.")).size(12.5).color(p.muted));
-            let mut do_search = false;
-            ui.horizontal(|ui| {
-                const TYPES: [&str; 3] = ["Mods", "Shaders", "Pacotes de textura"];
-                egui::ComboBox::from_id_salt("cf_type").width(130.0).selected_text(TYPES[self.ex.cf_type]).show_ui(ui, |ui| {
-                    for (i, t) in TYPES.iter().enumerate() {
-                        ui.selectable_value(&mut self.ex.cf_type, i, *t);
-                    }
-                });
-                let r = ui.add(egui::TextEdit::singleline(&mut self.ex.cf_query).hint_text("ex.: FTB Quests").desired_width(300.0));
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    do_search = true;
-                }
-                let busy = self.ex.cf_search_rx.is_some();
-                if ui.add_enabled(!busy && !self.ex.cf_query.trim().is_empty(), egui::Button::new("Buscar")).clicked() {
-                    do_search = true;
-                }
-                if busy {
-                    ui.add(egui::Spinner::new().color(p.accent));
-                }
-            });
-            if do_search && !self.ex.cf_query.trim().is_empty() {
-                let (k, q, m) = (key.clone(), self.ex.cf_query.trim().to_string(), mc.clone());
-                let l = if self.ex.cf_type == 0 { loader.clone() } else { None };
-                let pt = ["mod", "shader", "resourcepack"][self.ex.cf_type];
-                let (tx, rx) = channel();
-                std::thread::spawn(move || {
-                    let _ = tx.send(crate::curseforge::search(&k, &q, m.as_deref(), l.as_deref(), pt, 12));
-                });
-                self.ex.cf_search_rx = Some(rx);
-                self.ex.cf_error = None;
-            }
-            if let Some(e) = &self.ex.cf_error {
-                ui.label(RichText::new(e).size(12.5).color(p.danger));
-            }
-            let mut install: Option<(u64, String)> = None;
-            for h in &self.ex.cf_hits {
-                let risk = match h["safetyRisk"].as_str() {
-                    Some("critical") => RiskLevel::Critical,
-                    Some("warning") => RiskLevel::Warning,
-                    _ => RiskLevel::Safe,
-                };
-                let name = h["name"].as_str().unwrap_or("").to_string();
-                egui::Frame::new().fill(p.bg).stroke(Stroke::new(1.0_f32, if risk == RiskLevel::Critical { p.danger } else { p.border })).corner_radius(10).inner_margin(10).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&name).strong().size(13.5));
-                        let authors: Vec<&str> = h["authors"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
-                        ui.label(RichText::new(format!("por {} · {} downloads", authors.join(", "), fmt_downloads(h["downloads"].as_u64().unwrap_or(0)))).size(12.0).color(p.muted));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let busy = self.ex.cf_install_rx.is_some();
-                            let can = risk != RiskLevel::Critical && mc.is_some() && !busy;
-                            let btn = egui::Button::new(RichText::new("Instalar").color(Color32::WHITE)).fill(if can { p.accent } else { p.subtle });
-                            let resp = ui.add_enabled(can, btn);
-                            let resp = if risk == RiskLevel::Critical {
-                                resp.on_disabled_hover_text("Bloqueado: parece uma cópia falsa de um mod famoso.")
-                            } else {
-                                resp.on_disabled_hover_text("Escolha um perfil com versão identificada.")
-                            };
-                            if resp.clicked() {
-                                install = Some((h["modId"].as_u64().unwrap_or(0), name.clone()));
-                            }
-                            if ui.add(egui::Button::new(RichText::new("Página").size(12.5)).frame(false)).clicked() {
-                                if let Some(u) = h["url"].as_str().filter(|u| u.starts_with("https://")) {
-                                    crate::hosting::open_url(u);
-                                }
-                            }
-                        });
-                    });
-                    let summary = h["summary"].as_str().unwrap_or("");
-                    if !summary.is_empty() {
-                        ui.label(RichText::new(summary).size(12.5).color(p.secondary));
-                    }
-                    for w in h["safetyWarnings"].as_array().cloned().unwrap_or_default() {
-                        ui.label(RichText::new(format!("⚠ {}", w.as_str().unwrap_or(""))).size(12.0).color(risk_color(p, risk)));
-                    }
-                });
-                ui.add_space(4.0);
-            }
-            if let Some((id, name)) = install {
-                let dir = PathBuf::from(dirs[self.ex.cf_type]);
-                let (k, m) = (key.clone(), mc.clone().unwrap_or_default());
-                let l = if self.ex.cf_type == 0 { loader.clone().unwrap_or_default() } else { String::new() };
-                let (tx, rx) = channel();
-                std::thread::spawn(move || {
-                    let _ = std::fs::create_dir_all(&dir);
-                    let _ = tx.send(crate::curseforge::install_with_deps(&k, id, &m, &l, &dir, false, &|_| {}));
-                });
-                self.ex.cf_install_rx = Some(rx);
-                self.ex.cf_installing = Some(name);
-                self.installed_notice = None;
-            }
-        });
-        if open_settings {
-            self.view = View::Settings;
         }
     }
 
@@ -720,7 +451,7 @@ impl App {
             });
     }
 
-    fn mod_map_card(&mut self, ui: &mut egui::Ui, p: &Palette, mods_dir: &str) {
+    pub(super) fn mod_map_card(&mut self, ui: &mut egui::Ui, p: &Palette, mods_dir: &str) {
         self.ensure_mod_map_loaded(mods_dir);
         card(ui, p, |ui| {
             ui.horizontal(|ui| {
@@ -797,55 +528,6 @@ impl App {
                 }
             }
             self.ex.map = Some((dir_key, g));
-        });
-    }
-
-    // ---------------- Settings: CurseForge ----------------
-
-    pub(super) fn settings_curseforge_card(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        card(ui, p, |ui| {
-            ui.label(RichText::new("CurseForge (opcional)").strong().size(17.0));
-            ui.label(
-                RichText::new("Com a sua chave grátis do CurseForge, o Packpilot (e a sua IA) também buscam e instalam mods que só existem lá, como o FTB Quests. Cada arquivo baixado é conferido com o hash oficial e verificado contra vírus.")
-                    .color(p.muted),
-            );
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label("Chave da API");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.curseforge_api_key)
-                        .password(!self.ex.cf_show_key)
-                        .hint_text("cole aqui a chave de console.curseforge.com")
-                        .desired_width(330.0),
-                );
-                if ui.small_button(if self.ex.cf_show_key { "Esconder" } else { "Mostrar" }).clicked() {
-                    self.ex.cf_show_key = !self.ex.cf_show_key;
-                }
-            });
-            ui.horizontal(|ui| {
-                let busy = self.ex.cf_test_rx.is_some();
-                let key = self.settings.curseforge_key();
-                if ui.add_enabled(!busy && !key.is_empty(), egui::Button::new("Testar chave")).clicked() {
-                    let (tx, rx) = channel();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(crate::curseforge::test_api_key(&key));
-                    });
-                    self.ex.cf_test_rx = Some(rx);
-                    self.ex.cf_status = None;
-                }
-                if ui.button("Criar chave grátis").on_hover_text("Entre com sua conta, crie uma API key e cole acima").clicked() {
-                    crate::hosting::open_url(CF_KEY_PAGE);
-                }
-                if busy {
-                    ui.add(egui::Spinner::new().color(p.accent));
-                }
-            });
-            if let Some((ok, msg)) = &self.ex.cf_status {
-                ui.label(RichText::new(msg).size(12.5).color(if *ok { p.accent } else { p.danger }));
-            } else if self.settings.curseforge_api_key.trim().is_empty() && !self.settings.curseforge_key().is_empty() {
-                ui.label(RichText::new("Usando a chave da variável CURSEFORGE_API_KEY deste computador.").size(12.5).color(p.muted));
-            }
-            ui.label(RichText::new("A chave fica salva só neste computador e só é enviada para api.curseforge.com.").size(11.5).color(p.muted));
         });
     }
 }

@@ -1,5 +1,5 @@
 //! Completes a mods folder by itself, with no keys: every required library that is missing is
-//! fetched from FTB's public file server (FTB mods aren't on Modrinth and need no CurseForge key
+//! fetched from FTB's public file server (FTB mods aren't on Modrinth and need no key
 //! there) or from Modrinth. Used right after a modpack is installed and by the AI when a pack
 //! crashes with a missing library, so a ready-made pack is completed instead of cut down.
 
@@ -64,6 +64,9 @@ fn install_ftb(id: &str, mods_dir: &Path, mc: &str, loader: &str) -> Result<Stri
     let artifact = ftb_artifact(id).ok_or("não é um mod da FTB")?;
     let (ver, url) = ftb_latest(artifact, loader, mc).ok_or_else(|| format!("a FTB não tem {artifact} para {loader} {mc}"))?;
     let file = format!("{artifact}-{loader}-{ver}.jar");
+    if mods_dir.join(&file).exists() {
+        return Err(format!("o arquivo {file} já está na pasta"));
+    }
     http::download_to(&url, &mods_dir.join(&file))?;
     Ok(file)
 }
@@ -104,19 +107,51 @@ fn modrinth_candidates(id: &str) -> Vec<String> {
     out
 }
 
+/// The mod ids of every jar in `mods_dir` except `skip`, with the file that holds each.
+fn ids_in_folder(mods_dir: &Path, skip: Option<&str>) -> Vec<(String, String)> {
+    let mut out = vec![];
+    let Ok(rd) = std::fs::read_dir(mods_dir) else { return out };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !name.to_lowercase().ends_with(".jar") || Some(name.as_str()) == skip {
+            continue;
+        }
+        if let Some(m) = health::read_jar_meta(&e.path()) {
+            for id in m.mod_ids.iter().chain(m.provides.iter()) {
+                out.push((id.clone(), name.clone()));
+            }
+        }
+    }
+    out
+}
+
 fn install_from_modrinth(id: &str, mods_dir: &Path, mc: &str, loader: &str) -> Result<String, String> {
     let dir = mods_dir.to_string_lossy().to_string();
     for slug in modrinth_candidates(id) {
         let Ok(v) = crate::modrinth::versions(&json!({"slug": slug, "loader": loader, "mcVersion": mc, "projectType": "mod"})) else { continue };
         let Some(vid) = v["versions"].get(0).and_then(|x| x["id"].as_str()).map(String::from) else { continue };
+        // Never touch a file the pack already has.
+        if let Some(fname) = v["versions"][0]["filename"].as_str() {
+            if mods_dir.join(fname).exists() {
+                return Err(format!("o arquivo {fname} já está na pasta"));
+            }
+        }
         let Ok(res) = crate::modrinth::download(&vid, &dir, ".jar") else { continue };
         let Some(file) = res["filename"].as_str().map(String::from) else { continue };
         // A project with that slug may be another mod: keep it only when it really is `id`.
         let path = mods_dir.join(&file);
-        let real = health::read_jar_meta(&path)
+        let meta = health::read_jar_meta(&path);
+        let real = meta
+            .as_ref()
             .map(|m| m.mod_ids.iter().chain(m.provides.iter()).chain(m.nested_ids.iter()).any(|x| x == id))
             .unwrap_or(false);
         if real {
+            // Don't add a second copy of a mod the pack already has under another file name.
+            let new_ids: Vec<String> = meta.map(|m| m.mod_ids).unwrap_or_default();
+            if let Some((dup, other)) = ids_in_folder(mods_dir, Some(&file)).into_iter().find(|(i, _)| new_ids.contains(i)) {
+                let _ = std::fs::remove_file(&path);
+                return Err(format!("\"{dup}\" já está instalado em {other}"));
+            }
             return Ok(file);
         }
         let _ = std::fs::remove_file(&path);
@@ -149,6 +184,15 @@ pub fn pack_versions(game_dir: &Path) -> (Option<String>, Option<String>) {
             None
         };
         return (ver("net.minecraft"), ld);
+    }
+    // A CurseForge app instance keeps its versions in minecraftinstance.json.
+    if let Some(v) = read(&game_dir.join("minecraftinstance.json")) {
+        let mc = v["gameVersion"].as_str().filter(|s| !s.is_empty()).map(String::from);
+        let name = v["baseModLoader"]["name"].as_str().unwrap_or("").to_ascii_lowercase();
+        let ld = ["neoforge", "forge", "fabric", "quilt"].iter().find(|l| name.starts_with(*l)).map(|l| l.to_string());
+        if mc.is_some() {
+            return (mc, ld);
+        }
     }
     (None, None)
 }
@@ -205,7 +249,7 @@ pub fn complete_pack(game_dir: &Path, mc: Option<&str>, loader: Option<&str>, pr
         "note": if left.is_empty() {
             "Every required library is installed now; nothing was removed."
         } else {
-            "Some libraries aren't on FTB's server or Modrinth. Only then try search_curseforge (needs the user's free key) — never remove the mods that need them from a ready-made pack."
+            "Some libraries aren't on FTB's server or Modrinth. Tell the user which ones in plain words and offer the closest Modrinth alternative — never remove the mods that need them from a ready-made pack."
         },
     }))
 }

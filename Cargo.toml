@@ -1,6 +1,6 @@
 [package]
 name = "packpilot"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Minecraft mod installer chat that uses your own AI (your key or a local model)."
 
@@ -31,7 +31,7 @@ tar = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 # Keep the PC awake while a server runs; read total memory for the RAM suggestion; detect Ctrl+V even when egui-winit swallows non-text paste.
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = "0.30"

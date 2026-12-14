@@ -5,6 +5,7 @@ mod ai;
 mod app;
 mod app_update;
 mod backup;
+mod calendar;
 mod cli;
 mod config;
 mod curseforge;
@@ -162,6 +163,14 @@ fn main() -> eframe::Result<()> {
                 agent::Event::ToolEnd { ok, detail } => println!("[tool {}] {detail}", if ok { "ok" } else { "FAIL" }),
                 agent::Event::ModpackPreview(p) => println!("[modpack] {} ({} fotos, {} mods)", p.title, p.photos.len(), p.mods_count),
                 agent::Event::Progress(p) => println!("… {p}"),
+                agent::Event::Confirm { request, reply } => {
+                    use std::io::Write;
+                    print!("[confirmar] {}? (s/N) ", request.summary());
+                    let _ = std::io::stdout().flush();
+                    let mut answer = String::new();
+                    let _ = std::io::stdin().read_line(&mut answer);
+                    let _ = reply.send(matches!(answer.trim().to_lowercase().as_str(), "s" | "sim" | "y" | "yes"));
+                }
                 agent::Event::Done { history, note } => {
                     println!("DONE ({} messages) {}", history.len(), note.unwrap_or_default());
                     break;

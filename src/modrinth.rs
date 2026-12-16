@@ -274,7 +274,7 @@ fn mismatch_with_pack(file: &VersionFile, mods_dir: &Path) -> Option<String> {
 }
 
 /// Other jars in `mods_dir` that are the same mod as `new_jar` (another version of it).
-fn same_mod_already_there(mods_dir: &Path, new_jar: &Path) -> Vec<(String, String)> {
+pub fn same_mod_already_there(mods_dir: &Path, new_jar: &Path) -> Vec<(String, String)> {
     let Some(meta) = crate::health::read_jar_meta(new_jar) else { return vec![] };
     let ids: Vec<&String> = meta.mod_ids.iter().filter(|i| !crate::health::BUILTIN_IDS.contains(&i.as_str())).collect();
     if ids.is_empty() {

@@ -49,7 +49,7 @@ Descreva o que você quer em português (ou inglês) e o Packpilot executa as et
 
 ### 2. Aba **Instalados** — gerenciamento com um clique
 Detecta automaticamente suas instalações do **Launcher oficial do Minecraft**, **Prism Launcher**, **Modrinth App** e **CurseForge App** (ou qualquer pasta escolhida manualmente):
-- **Ativar / desativar mods sem apagar** (alternando `.jar` ↔ `.jar.disabled`) e remover arquivos com confirmação.
+- **Ativar / desativar mods sem apagar** (alternando `.jar` ↔ `.jar.disabled`) e remover arquivos com confirmação. O que você ou a IA remove fica guardado por pelo menos 7 dias e volta com 1 clique.
 - **Atualização em lote com 1 clique** via Modrinth, verificando versões compatíveis com o seu loader e pulando downgrades.
 - **Saúde do modpack e FPS**: verifica duplicatas, dependências faltando, conflitos conhecidos e sugere melhorias de desempenho.
 - **Pontos de restauração (backups)**: salva snapshots de mods e configs (até 8 por perfil, com backup automático antes de atualizar) para voltar atrás quando quiser.

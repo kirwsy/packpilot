@@ -64,10 +64,15 @@ pub fn definitions() -> Vec<ToolDef> {
             "loader_version": {"type": "string", "description": "Optional exact NeoForge version (e.g. '21.1.238') when a mod needs a minimum; default the latest one."}
         }), &["minecraft_path", "mc_version"])),
         d("list_installed_mods", "List the .jar files in a mods folder (a profile's modsDir). Use before installing to avoid duplicates.", obj(json!({"modsDir": {"type": "string"}}), &["modsDir"])),
-        d("remove_mods", "Permanently delete .jar files from a mods folder. Pass every file name in one call.", obj(json!({
+        d("remove_mods", "Take .jar files out of a modpack's (or server's) mods folder. Pass every file name in one call. The files are kept and can be put back with restore_removed_files. To only test without a mod, prefer disabling it.", obj(json!({
             "modsDir": {"type": "string"},
             "filenames": {"type": "array", "items": {"type": "string"}, "description": "Exact .jar file names from list_installed_mods."}
         }), &["modsDir", "filenames"])),
+        d("restore_removed_files", "Undo a removal made with remove_mods, remove_shaderpack or remove_resourcepack (or with the app's remove button). Without removal_id: lists what can still be put back in that profile, newest first. With removal_id: puts those files back (all, or only `filenames`). Never overwrites files and skips a mod the pack already has in another version.", obj(json!({
+            "game_dir": {"type": "string", "description": "The profile's gameDir (the parent folder of its modsDir)."},
+            "removal_id": {"type": "string", "description": "removalId from the removal's result or from this tool's list."},
+            "filenames": {"type": "array", "items": {"type": "string"}, "description": "Optional: only these files of that removal."}
+        }), &["game_dir"])),
         d("search_modrinth", "Search Modrinth for mods, shaders, resource packs or modpacks compatible with a Minecraft version. Keep the query to 1-2 words and never put the version or loader in it. Loader is REQUIRED for mods, optional for modpacks, ignored for shaders/resource packs.", obj(json!({
             "query": {"type": "string"},
             "mcVersion": {"type": "string", "description": "e.g. '1.21.1'"},
@@ -101,7 +106,7 @@ pub fn definitions() -> Vec<ToolDef> {
             "version_id": {"type": "string"},
             "destination_dir": {"type": "string", "description": "The profile's shaderpacksDir."}
         }), &["version_id", "destination_dir"])),
-        d("remove_shaderpack", "Delete shader pack .zip files from a shaderpacks folder.", obj(json!({
+        d("remove_shaderpack", "Take shader pack .zip files out of a profile's shaderpacks folder. They are kept and can be put back with restore_removed_files.", obj(json!({
             "shaderpacks_dir": {"type": "string"},
             "filenames": {"type": "array", "items": {"type": "string"}}
         }), &["shaderpacks_dir", "filenames"])),
@@ -483,6 +488,38 @@ pub fn declined_result(name: &str) -> Value {
     })
 }
 
+/// Remove files for the AI: only from a real game folder, and always in a way that can be undone.
+fn remove_tool(args: &Value, ctx: &ToolCtx, dir_key: &str, folder: &str) -> Result<Value, String> {
+    let dir = need_dir(args, dir_key)?;
+    if let Some(why) = minecraft::removal_block_reason(&ctx.env(), Path::new(&dir), folder) {
+        return Err(why);
+    }
+    let mut v = minecraft::remove_files(&dir, &list_arg(args, "filenames"))?;
+    if v["removalId"].is_string() {
+        v["next"] = json!("The files were kept, not deleted. Tell the user they can undo this: in Instalados > Saúde & RAM > Arquivos removidos, or by asking you (restore_removed_files with this gameDir and removalId).");
+    }
+    Ok(v)
+}
+
+fn restore_tool(args: &Value, ctx: &ToolCtx) -> Result<Value, String> {
+    let gd = need_dir(args, "game_dir")?;
+    let game_dir = Path::new(&gd);
+    if !minecraft::is_game_folder(&ctx.env(), game_dir) {
+        return Err(format!("\"{gd}\" não é a pasta de um modpack, do Minecraft ou de um servidor."));
+    }
+    let id = arg(args, "removal_id").trim();
+    if id.is_empty() {
+        let list: Vec<Value> = crate::backup::list_removals(game_dir)
+            .into_iter()
+            .map(|r| json!({"removalId": r.id, "when": crate::backup::format_age(r.created_unix), "folder": r.folder, "files": r.files, "sizeMb": r.size_bytes / (1024 * 1024)}))
+            .collect();
+        return Ok(json!({"gameDir": gd, "removals": list}));
+    }
+    let res = crate::backup::restore_removal(game_dir, id, &list_arg(args, "filenames"))?;
+    let skipped: Vec<Value> = res.skipped.iter().map(|(f, why)| json!({"filename": f, "reason": why})).collect();
+    Ok(json!({"success": !res.restored.is_empty(), "restored": res.restored, "notRestored": skipped}))
+}
+
 pub fn call(name: &str, args: &Value, ctx: &ToolCtx, progress: &dyn Fn(String)) -> Result<Value, String> {
     call_with_preview(name, args, ctx, progress, &|_| {})
 }
@@ -513,7 +550,8 @@ pub fn call_with_preview(
             Ok(minecraft::install_forge_or_neoforge(&ctx.env_for(Some(arg(args, "minecraft_path"))), "neoforge", arg(args, "mc_version"), pack, lv, progress))
         }
         "list_installed_mods" => Ok(minecraft::list_json(&need_dir(args, "modsDir")?, ".jar")),
-        "remove_mods" => Ok(minecraft::remove_files(&need_dir(args, "modsDir")?, &list_arg(args, "filenames"), ".jar")),
+        "remove_mods" => remove_tool(args, ctx, "modsDir", "mods"),
+        "restore_removed_files" => restore_tool(args, ctx),
         "search_modrinth" => modrinth::search(args),
         "get_mod_versions" => modrinth::versions(args),
         "get_mod_details" => {
@@ -560,10 +598,10 @@ pub fn call_with_preview(
         ),
         "list_shaderpacks" => Ok(minecraft::list_json(&need_dir(args, "shaderpacks_dir")?, ".zip")),
         "download_shaderpack" => modrinth::download(arg(args, "version_id"), &need_dir(args, "destination_dir")?, ".zip"),
-        "remove_shaderpack" => Ok(minecraft::remove_files(&need_dir(args, "shaderpacks_dir")?, &list_arg(args, "filenames"), ".zip")),
+        "remove_shaderpack" => remove_tool(args, ctx, "shaderpacks_dir", "shaderpacks"),
         "list_resourcepacks" => Ok(minecraft::list_json(&need_dir(args, "resourcepacks_dir")?, ".zip")),
         "download_resourcepack" => modrinth::download(arg(args, "version_id"), &need_dir(args, "destination_dir")?, ".zip"),
-        "remove_resourcepack" => Ok(minecraft::remove_files(&need_dir(args, "resourcepacks_dir")?, &list_arg(args, "filenames"), ".zip")),
+        "remove_resourcepack" => remove_tool(args, ctx, "resourcepacks_dir", "resourcepacks"),
         "import_mrpack" => {
             let explicit_l = arg(args, "launcher").trim().to_ascii_lowercase();
             let play_l = crate::storage::load_settings().play_launcher;
@@ -825,6 +863,8 @@ pub fn label(name: &str, args: &Value) -> String {
         "install_neoforge_loader" => format!("Instalando o NeoForge {}", arg(args, "mc_version")),
         "list_installed_mods" => "Olhando sua pasta de mods".into(),
         "remove_mods" => format!("Removendo {} mod(s)", list_arg(args, "filenames").len()),
+        "restore_removed_files" if arg(args, "removal_id").trim().is_empty() => "Vendo o que dá para trazer de volta".into(),
+        "restore_removed_files" => "Trazendo de volta o que foi removido".into(),
         "search_modrinth" => {
             let kind = match arg(args, "projectType") {
                 "shader" => "shaders",
@@ -960,7 +1000,14 @@ pub fn summarize(name: &str, ok: bool, result: &str) -> String {
             format!("{} ({} KB)", v["filename"].as_str().unwrap_or(""), v["bytesWritten"].as_u64().unwrap_or(0) / 1024)
         }
         "list_installed_mods" | "list_shaderpacks" | "list_resourcepacks" => format!("{} arquivo(s)", v["count"].as_u64().unwrap_or(0)),
-        "remove_mods" | "remove_shaderpack" | "remove_resourcepack" => format!("{} removido(s)", v["removed"].as_array().map(|a| a.len()).unwrap_or(0)),
+        "remove_mods" | "remove_shaderpack" | "remove_resourcepack" => match v["removed"].as_array().map(|a| a.len()).unwrap_or(0) {
+            0 => "nada foi removido".into(),
+            n => format!("{n} removido(s), dá para desfazer"),
+        },
+        "restore_removed_files" => match (v["removals"].as_array(), v["restored"].as_array()) {
+            (Some(list), _) => format!("{} remoção(ões) para desfazer", list.len()),
+            (_, restored) => format!("{} arquivo(s) de volta", restored.map(|a| a.len()).unwrap_or(0)),
+        },
         "detect_mod_loaders" => format!("{} instalação(ões) com loader", v["profiles"].as_array().map(|a| a.len()).unwrap_or(0)),
         "install_fabric_loader" => format!("Fabric {} pronto", v["loaderVersion"].as_str().unwrap_or("")),
         "install_forge_loader" => format!("Forge {} pronto", v["loaderVersion"].as_str().unwrap_or("")),

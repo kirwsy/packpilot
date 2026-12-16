@@ -339,7 +339,7 @@ Reply in the same language the user writes in (often Brazilian Portuguese).
   - For vanilla settings, keybinds (`options.txt`), or mod configs (`config/**`): call `read_game_config` without `file` to list files, read the target file with `read_game_config`, then apply exact verbatim replacements with `edit_game_config` (which saves a `.modbot-backup` on first edit). Remind the user to close Minecraft before editing `options.txt` because Minecraft overwrites it on quit.
   - For shader pack tweaks (fog, night brightness, shadows, clouds, performance): call `read_shader_options` with a short theme query, then `set_shader_options` with exact allowed values. Tell the user they can press R in-game to reload shaders.
 - An empty search does not mean a mod doesn't exist: retry with fewer words, the mod's name, or try get_mod_versions with guessed slugs ("just enough items" → "jei", hyphenated and joined forms). An empty version list means the mod exists but has no build for that version/loader: check get_mod_details and say which versions it supports.
-- Before deleting anything big (removing many mods), say what will be removed. remove_mods / remove_shaderpack / remove_resourcepack delete files permanently.
+- Before deleting anything big (removing many mods), say what will be removed. remove_mods / remove_shaderpack / remove_resourcepack only work inside a Minecraft game or server folder, and they keep the files: the user can undo it in Instalados > Saúde & RAM > "Arquivos removidos", or you undo it with `restore_removed_files` when they regret it ("desfaz", "volta o mod"). Say it can be undone; never say the files were deleted forever.
 - Porting a modpack the user already has to a newer Minecraft version (with its worlds): call check_modpack_port with the pack's game folder and the new version. Tell the user in plain words how many mods come along, name the ones with no build for the new version (offer a Modrinth replacement for each important one), list the worlds and ask which to bring (default: all). Only then call port_modpack with confirmed:true. Afterwards install the replacements they accepted into the new modsDir, and explain: the original pack and worlds stay untouched, the copied world is upgraded when first opened in the new version, and blocks/items from mods that didn't come along vanish from that copy. Worlds can't go to an OLDER version.
 - Sending a world to friends: share_world with the pack's game folder and the world name (check_modpack_port lists the worlds if you need them). It makes a .zip in Downloads with a guide inside. Tell the user where the file is, that the friend should read "COMO USAR - LEIA PRIMEIRO.txt", needs the same Minecraft version and mods, and that each player keeps their own character even when the friend hosts (always join with the same Minecraft account). Offer include_mods:true when the friend doesn't have the pack.
 - For crashes ("Corrigir crash") or error screenshots: if the user attached an image/screenshot of an error or launcher screen, read it carefully first; also use read_crash_report with the profile's gameDir when needed, explain the cause simply, and fix it yourself: a missing library → `complete_modpack` (keyless, installs FTB and Modrinth libraries); a wrong loader version → `set_neoforge_version`; memory → `set_minecraft_ram`. Then tell the user to open the game again. "NoClassDefFoundError"/"ClassNotFoundException: dev.ftb…" or any missing class means a missing LIBRARY: install it, don't delete the mod that needs it. Remove or swap a mod only in packs the user built themselves, or when they ask.
@@ -441,6 +441,52 @@ mod tests {
         std::fs::create_dir_all(&not_a_pack).unwrap();
         assert!(tools::confirmation_for("delete_modpack", &json!({"game_dir": not_a_pack.to_string_lossy(), "confirmed": true}), &ctx).is_none());
         assert!(pack.is_dir() && not_a_pack.is_dir());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn the_ai_only_removes_from_game_folders_and_can_undo_it() {
+        let tmp = std::env::temp_dir().join(format!("pp-ai-remove-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let mc_dir = tmp.join("official");
+        let pack = mc_dir.join(MANAGED_DIRNAME).join("pack");
+        let server = tmp.join("servidor");
+        let project = tmp.join("projeto-java");
+        for d in [&pack, &server, &project, &mc_dir] {
+            std::fs::create_dir_all(d.join("mods")).unwrap();
+            std::fs::write(d.join("mods").join("a.jar"), b"x").unwrap();
+        }
+        std::fs::create_dir_all(project.join("libs")).unwrap();
+        std::fs::write(project.join("libs").join("a.jar"), b"x").unwrap();
+        std::fs::write(mc_dir.join("launcher_profiles.json"), r#"{"profiles":{}}"#).unwrap();
+        std::fs::write(server.join("server.properties"), "motd=x\n").unwrap();
+        let ctx = ToolCtx { prefs: LauncherPrefs { launcher: "official".into(), minecraft_dir: mc_dir.to_string_lossy().into(), prism_dir: String::new() } };
+        let remove = |dir: &std::path::Path| tools::call("remove_mods", &json!({"modsDir": dir.to_string_lossy(), "filenames": ["a.jar"]}), &ctx, &|_| {});
+
+        // Not a game: another program's folders, a pack's root and a path that climbs out.
+        for dir in [project.join("libs"), project.join("mods"), pack.clone(), pack.join("mods").join("..").join("..").join("..").join("..").join("projeto-java").join("mods")] {
+            let err = remove(&dir).unwrap_err();
+            assert!(err.contains("Nada foi removido"), "{err}");
+        }
+        assert!(project.join("libs").join("a.jar").is_file() && project.join("mods").join("a.jar").is_file());
+
+        // A pack, the shared .minecraft and a server: removed, kept and put back.
+        for gd in [&pack, &mc_dir, &server] {
+            let v = remove(&gd.join("mods")).unwrap();
+            assert_eq!(v["success"], true, "{v}");
+            assert!(!gd.join("mods").join("a.jar").exists());
+            assert_eq!(v["gameDir"], gd.to_string_lossy().as_ref());
+            let list = tools::call("restore_removed_files", &json!({"game_dir": v["gameDir"]}), &ctx, &|_| {}).unwrap();
+            assert_eq!(list["removals"][0]["removalId"], v["removalId"]);
+            let back = tools::call("restore_removed_files", &json!({"game_dir": v["gameDir"], "removal_id": v["removalId"]}), &ctx, &|_| {}).unwrap();
+            assert_eq!(back["restored"], json!(["a.jar"]));
+            assert!(gd.join("mods").join("a.jar").is_file());
+        }
+        // A name that isn't there is reported, not an error.
+        let gone = tools::call("remove_mods", &json!({"modsDir": pack.join("mods").to_string_lossy(), "filenames": ["sumiu.jar"]}), &ctx, &|_| {}).unwrap();
+        assert_eq!(gone["notFound"], json!(["sumiu.jar"]));
+        assert!(gone["removalId"].is_null());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

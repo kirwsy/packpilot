@@ -337,7 +337,7 @@ impl App {
             self.ex.sec_report = None;
         }
         if let Some(file) = remove {
-            self.pending_remove = Some(Pending { dir: mods_dir.to_string(), file, ext: ".jar" });
+            self.pending_remove = Some(Pending { dir: mods_dir.to_string(), file });
         }
     }
 

@@ -94,6 +94,13 @@
       "source": "user request, backup.rs MAX_SNAPSHOTS"
     },
     {
+      "name": "removed files retention",
+      "group": "backup",
+      "value": 20,
+      "unit": "removals (and never less than 7 days)",
+      "source": "user request, backup.rs MAX_REMOVALS, REMOVAL_MIN_AGE_SECS"
+    },
+    {
       "name": "CLI tool-calling protocol",
       "group": "ai",
       "value": "fenced modbot_tool JSON blocks parsed into ToolCall",

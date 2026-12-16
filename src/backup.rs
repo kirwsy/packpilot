@@ -3,6 +3,9 @@
 //! Saves `mods/`, `config/`, `defaultconfigs/`, `options.txt`, and `shaderpacks/*.txt`
 //! into `<game_dir>/.packpilot-backups/<id>.zip` so big changes (like updating mods or
 //! trying new packs) can be undone with 1 click — without ever touching `saves/` worlds.
+//!
+//! Files the app removes (mods, shaders, textures) aren't deleted either: they move to
+//! `<game_dir>/.packpilot-backups/removed/<id>/` and can be put back (`set_aside`, `restore_removal`).
 
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -13,6 +16,10 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const BACKUP_DIR_NAME: &str = ".packpilot-backups";
 const MAX_SNAPSHOTS: usize = 8;
+const REMOVED_DIR_NAME: &str = "removed";
+const REMOVED_MANIFEST: &str = "removed.json";
+const MAX_REMOVALS: usize = 20;
+const REMOVAL_MIN_AGE_SECS: u64 = 7 * 24 * 60 * 60;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SnapshotInfo {
@@ -283,6 +290,253 @@ pub fn restore_snapshot(game_dir: &Path, snapshot_id: &str) -> Result<RestoreRes
     })
 }
 
+// ---------- removed files (can be brought back) ----------
+
+/// What is known about one removal: written before the files move, so nothing is lost if the app
+/// closes halfway.
+#[derive(Serialize, Deserialize)]
+struct RemovalManifest {
+    created_unix: u64,
+    /// The game folder the files came from: "mods", "shaderpacks" or "resourcepacks".
+    folder: String,
+}
+
+/// Files taken out of a modpack in one go, still kept in its `.packpilot-backups/removed/`.
+#[derive(Clone, Debug)]
+pub struct RemovalInfo {
+    pub id: String,
+    pub created_unix: u64,
+    pub folder: String,
+    pub files: Vec<String>,
+    pub size_bytes: u64,
+}
+
+impl RemovalInfo {
+    /// "3 mods removidos", "1 textura removida".
+    pub fn title(&self) -> String {
+        let n = self.files.len();
+        let (one, many) = match self.folder.as_str() {
+            "mods" => ("mod removido", "mods removidos"),
+            "shaderpacks" => ("shader removido", "shaders removidos"),
+            _ => ("textura removida", "texturas removidas"),
+        };
+        format!("{n} {}", if n == 1 { one } else { many })
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RemovalOutcome {
+    /// Where the files went; None when nothing was moved.
+    pub id: Option<String>,
+    pub removed: Vec<String>,
+    /// (file, why it stayed)
+    pub errors: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RemovalRestore {
+    pub restored: Vec<String>,
+    /// (file, why it wasn't put back); these stay kept.
+    pub skipped: Vec<(String, String)>,
+}
+
+impl RemovalRestore {
+    /// What to tell the person after a restore; an error when nothing came back.
+    pub fn message(&self) -> Result<String, String> {
+        let kept: Vec<String> = self.skipped.iter().map(|(f, why)| format!("{f}: {why}")).collect();
+        match (self.restored.len(), kept.is_empty()) {
+            (0, _) => Err(format!("Nada foi restaurado. {}", kept.join("; "))),
+            (n, true) => Ok(format!("{n} arquivo(s) de volta no modpack.")),
+            (n, false) => Ok(format!("{n} arquivo(s) de volta no modpack. Continuam guardados: {}", kept.join("; "))),
+        }
+    }
+}
+
+fn removed_dir(game_dir: &Path) -> PathBuf {
+    backups_dir(game_dir).join(REMOVED_DIR_NAME)
+}
+
+/// The game folders whose files the app removes, with the file type of each.
+pub fn removable_ext(folder: &str) -> Option<&'static str> {
+    match folder {
+        "mods" => Some(".jar"),
+        "shaderpacks" | "resourcepacks" => Some(".zip"),
+        _ => None,
+    }
+}
+
+fn is_removable_file(name: &str, ext: &str) -> bool {
+    let low = name.to_lowercase();
+    crate::minecraft::safe_basename(name) && (low.ends_with(ext) || (ext == ".jar" && low.ends_with(".jar.disabled")))
+}
+
+/// Move a file, also when the destination is on another drive (a linked mods folder).
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    if let Err(e) = std::fs::copy(from, to) {
+        let _ = std::fs::remove_file(to);
+        return Err(e);
+    }
+    // Still in use (the game is open): keep the original and drop the copy.
+    std::fs::remove_file(from).inspect_err(|_| {
+        let _ = std::fs::remove_file(to);
+    })
+}
+
+/// Take `files` out of `<game_dir>/<folder>` and keep them in the profile's backups, so a removal
+/// can always be undone. Nothing is deleted here except removals past the retention limit.
+pub fn set_aside(game_dir: &Path, folder: &str, files: &[String]) -> Result<RemovalOutcome, String> {
+    let ext = removable_ext(folder).ok_or("Só dá para remover arquivos das pastas mods, shaderpacks e resourcepacks.")?;
+    let root = removed_dir(game_dir);
+    std::fs::create_dir_all(&root).map_err(|e| format!("Não consegui criar a pasta de arquivos removidos, então nada foi removido: {e}"))?;
+
+    let (id, dir) = new_removal_dir(&root)?;
+    let manifest = RemovalManifest { created_unix: crate::storage::now_secs(), folder: folder.to_string() };
+    let saved = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| e.to_string())
+        .and_then(|t| std::fs::write(dir.join(REMOVED_MANIFEST), t).map_err(|e| e.to_string()));
+    if let Err(e) = saved {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(format!("Não consegui preparar a cópia dos arquivos, então nada foi removido: {e}"));
+    }
+
+    let mut out = RemovalOutcome::default();
+    for name in files {
+        if !is_removable_file(name, ext) {
+            out.errors.push((name.clone(), format!("not a plain {ext} file name")));
+            continue;
+        }
+        match move_file(&game_dir.join(folder).join(name), &dir.join(name)) {
+            Ok(()) => out.removed.push(name.clone()),
+            Err(e) => out.errors.push((name.clone(), e.to_string())),
+        }
+    }
+    if out.removed.is_empty() {
+        let _ = std::fs::remove_dir_all(&dir);
+    } else {
+        out.id = Some(id);
+        prune_old_removals(game_dir);
+    }
+    Ok(out)
+}
+
+fn new_removal_dir(root: &Path) -> Result<(String, PathBuf), String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    for n in 0..1000u32 {
+        let id = format!("{}-{:09}", now.as_secs(), now.subsec_nanos() + n);
+        let dir = root.join(&id);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok((id, dir)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Não consegui criar a pasta de arquivos removidos, então nada foi removido: {e}")),
+        }
+    }
+    Err("Não consegui criar a pasta de arquivos removidos, então nada foi removido.".into())
+}
+
+/// Removals that can still be undone, newest first.
+pub fn list_removals(game_dir: &Path) -> Vec<RemovalInfo> {
+    let Ok(rd) = std::fs::read_dir(removed_dir(game_dir)) else { return vec![] };
+    let mut out: Vec<RemovalInfo> = rd.flatten().filter_map(|e| read_removal(&e.path())).collect();
+    out.sort_by(|a, b| b.created_unix.cmp(&a.created_unix).then_with(|| b.id.cmp(&a.id)));
+    out
+}
+
+fn read_removal(dir: &Path) -> Option<RemovalInfo> {
+    let manifest: RemovalManifest = serde_json::from_str(&std::fs::read_to_string(dir.join(REMOVED_MANIFEST)).ok()?).ok()?;
+    let ext = removable_ext(&manifest.folder)?;
+    let mut size_bytes = 0u64;
+    let mut files: Vec<String> = vec![];
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if is_removable_file(&name, ext) && e.path().is_file() {
+            size_bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+            files.push(name);
+        }
+    }
+    if files.is_empty() {
+        return None;
+    }
+    files.sort_by_key(|f| f.to_lowercase());
+    Some(RemovalInfo { id: dir.file_name()?.to_string_lossy().to_string(), created_unix: manifest.created_unix, folder: manifest.folder, files, size_bytes })
+}
+
+/// Old removals leave for good only when they are both past the count and older than a week, so a
+/// burst of removals never pushes out a recent one.
+fn prune_old_removals(game_dir: &Path) {
+    let now = crate::storage::now_secs();
+    for old in list_removals(game_dir).into_iter().skip(MAX_REMOVALS) {
+        if now.saturating_sub(old.created_unix) > REMOVAL_MIN_AGE_SECS {
+            let _ = delete_removal(game_dir, &old.id);
+        }
+    }
+}
+
+/// Delete one removal's kept files for good.
+pub fn delete_removal(game_dir: &Path, id: &str) -> Result<(), String> {
+    let dir = removal_path(game_dir, id)?;
+    std::fs::remove_dir_all(&dir).map_err(|e| format!("Não consegui apagar os arquivos removidos: {e}"))
+}
+
+fn removal_path(game_dir: &Path, id: &str) -> Result<PathBuf, String> {
+    if !crate::minecraft::safe_basename(id) {
+        return Err("ID de remoção inválido.".into());
+    }
+    let dir = removed_dir(game_dir).join(id);
+    if !dir.join(REMOVED_MANIFEST).is_file() {
+        return Err("Não achei essa remoção neste modpack: ela já foi restaurada ou apagada.".into());
+    }
+    Ok(dir)
+}
+
+/// Put a removal's files back where they were (all of them, or only `only`). Never overwrites a
+/// file, never brings back a second copy of a mod the pack has now, nor a jar with malware signs.
+pub fn restore_removal(game_dir: &Path, id: &str, only: &[String]) -> Result<RemovalRestore, String> {
+    let dir = removal_path(game_dir, id)?;
+    let info = read_removal(&dir).ok_or("Não há mais arquivos guardados nessa remoção.")?;
+    let target_dir = game_dir.join(&info.folder);
+    std::fs::create_dir_all(&target_dir).map_err(|e| format!("Não consegui abrir a pasta {}: {e}", info.folder))?;
+
+    let mut out = RemovalRestore::default();
+    for name in only.iter().filter(|o| !info.files.iter().any(|f| f.eq_ignore_ascii_case(o))) {
+        out.skipped.push((name.clone(), "não faz parte desta remoção".into()));
+    }
+    for name in info.files.iter().filter(|f| only.is_empty() || only.iter().any(|o| f.eq_ignore_ascii_case(o))) {
+        let kept = dir.join(name);
+        if let Some(why) = restore_block_reason(&kept, name, &target_dir) {
+            out.skipped.push((name.clone(), why));
+            continue;
+        }
+        match move_file(&kept, &target_dir.join(name)) {
+            Ok(()) => out.restored.push(name.clone()),
+            Err(e) => out.skipped.push((name.clone(), e.to_string())),
+        }
+    }
+    if read_removal(&dir).is_none() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    Ok(out)
+}
+
+fn restore_block_reason(kept: &Path, name: &str, target_dir: &Path) -> Option<String> {
+    if target_dir.join(name).exists() {
+        return Some("já existe um arquivo com esse nome na pasta".into());
+    }
+    let low = name.to_lowercase();
+    if low.ends_with(".jar") {
+        if let Some((other, _)) = crate::modrinth::same_mod_already_there(target_dir, kept).into_iter().next() {
+            return Some(format!("este mod já está instalado em {other}, e duas cópias impedem o jogo de abrir"));
+        }
+    }
+    let is_jar = low.ends_with(".jar") || low.ends_with(".jar.disabled");
+    if is_jar && crate::security::scan_jar(kept).level == crate::security::RiskLevel::Critical {
+        return Some("tem sinais de malware, então continua fora do jogo".into());
+    }
+    None
+}
+
 /// Format a unix timestamp into a clean human-readable relative age in Portuguese.
 pub fn format_age(created_unix: u64) -> String {
     let now = crate::storage::now_secs();
@@ -332,6 +586,127 @@ mod tests {
         // Crucial: world progress is NEVER rolled back or touched!
         assert_eq!(std::fs::read(root.join("saves").join("MeuMundo").join("level.dat")).unwrap(), b"world-progress-newer");
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn test_pack(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("pp-removed-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["mods", "shaderpacks"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        root
+    }
+
+    /// A real (tiny) Fabric mod jar.
+    fn fabric_jar(path: &Path, id: &str, version: &str) {
+        let mut zip = ZipWriter::new(File::create(path).unwrap());
+        zip.start_file("fabric.mod.json", SimpleFileOptions::default()).unwrap();
+        zip.write_all(format!(r#"{{"schemaVersion":1,"id":"{id}","version":"{version}"}}"#).as_bytes()).unwrap();
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn removed_files_are_kept_and_come_back_identical() {
+        let root = test_pack("roundtrip");
+        std::fs::write(root.join("mods").join("a.jar"), b"mod a").unwrap();
+        std::fs::write(root.join("mods").join("b.jar.disabled"), b"mod b").unwrap();
+        std::fs::write(root.join("shaderpacks").join("s.zip"), b"shader").unwrap();
+
+        let out = set_aside(&root, "mods", &names(&["a.jar", "b.jar.disabled"])).unwrap();
+        assert_eq!(out.removed, names(&["a.jar", "b.jar.disabled"]));
+        assert!(out.errors.is_empty());
+        assert!(!root.join("mods").join("a.jar").exists());
+        let shader = set_aside(&root, "shaderpacks", &names(&["s.zip"])).unwrap();
+
+        let list = list_removals(&root);
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].folder.as_str(), list[0].title().as_str()), ("shaderpacks", "1 shader removido"));
+        assert_eq!((list[1].title().as_str(), list[1].size_bytes), ("2 mods removidos", 10));
+
+        // One file first: the rest of that removal stays available.
+        let id = out.id.unwrap();
+        let one = restore_removal(&root, &id, &names(&["a.jar", "outro.jar"])).unwrap();
+        assert_eq!(one.restored, names(&["a.jar"]));
+        assert_eq!(one.skipped.len(), 1);
+        assert_eq!(std::fs::read(root.join("mods").join("a.jar")).unwrap(), b"mod a");
+        restore_removal(&root, &id, &[]).unwrap();
+        assert_eq!(std::fs::read(root.join("mods").join("b.jar.disabled")).unwrap(), b"mod b");
+        restore_removal(&root, &shader.id.unwrap(), &[]).unwrap();
+        assert_eq!(std::fs::read(root.join("shaderpacks").join("s.zip")).unwrap(), b"shader");
+
+        assert!(list_removals(&root).is_empty());
+        assert!(restore_removal(&root, &id, &[]).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_never_overwrites_or_duplicates_a_mod() {
+        let root = test_pack("dup");
+        let mods = root.join("mods");
+        fabric_jar(&mods.join("sodium-0.5.jar"), "sodium", "0.5");
+        std::fs::write(mods.join("config-lib.jar"), b"old").unwrap();
+        let id = set_aside(&root, "mods", &names(&["sodium-0.5.jar", "config-lib.jar"])).unwrap().id.unwrap();
+
+        // Since then: a newer Sodium, and another file with the old name.
+        fabric_jar(&mods.join("sodium-0.6.jar"), "sodium", "0.6");
+        std::fs::write(mods.join("config-lib.jar"), b"new").unwrap();
+        let res = restore_removal(&root, &id, &[]).unwrap();
+        assert!(res.restored.is_empty() && res.message().is_err());
+        assert_eq!(res.skipped.len(), 2);
+        assert!(res.skipped.iter().any(|(f, why)| f == "sodium-0.5.jar" && why.contains("sodium-0.6.jar")));
+        assert_eq!(std::fs::read(mods.join("config-lib.jar")).unwrap(), b"new");
+        // Nothing was lost: both are still kept.
+        assert_eq!(list_removals(&root)[0].files.len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn removal_rejects_paths_and_other_folders() {
+        let root = test_pack("paths");
+        std::fs::create_dir_all(root.join("saves")).unwrap();
+        std::fs::write(root.join("options.txt"), b"x").unwrap();
+        std::fs::write(root.join("mods").join("readme.txt"), b"x").unwrap();
+        std::fs::write(root.join("fora.jar"), b"x").unwrap();
+
+        assert!(set_aside(&root, "saves", &names(&["x.jar"])).is_err());
+        let out = set_aside(&root, "mods", &names(&["../fora.jar", "..\\fora.jar", "readme.txt", "sumiu.jar"])).unwrap();
+        assert!(out.id.is_none() && out.removed.is_empty());
+        assert_eq!(out.errors.len(), 4);
+        assert!(root.join("fora.jar").is_file() && root.join("mods").join("readme.txt").is_file());
+        assert!(list_removals(&root).is_empty());
+
+        std::fs::write(root.join("mods").join("a.jar"), b"x").unwrap();
+        set_aside(&root, "mods", &names(&["a.jar"])).unwrap();
+        for bad in ["..", "../removed", "", "nada"] {
+            assert!(restore_removal(&root, bad, &[]).is_err() && delete_removal(&root, bad).is_err(), "{bad}");
+        }
+        assert_eq!(list_removals(&root).len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_old_removals_past_the_limit_leave() {
+        let root = test_pack("prune");
+        let make = |n: usize| {
+            let name = format!("m{n}.jar");
+            std::fs::write(root.join("mods").join(&name), b"x").unwrap();
+            set_aside(&root, "mods", &[name]).unwrap().id.unwrap()
+        };
+        let ids: Vec<String> = (0..MAX_REMOVALS + 5).map(make).collect();
+        // A burst of recent removals keeps them all.
+        assert_eq!(list_removals(&root).len(), MAX_REMOVALS + 5);
+
+        let old = RemovalManifest { created_unix: crate::storage::now_secs() - REMOVAL_MIN_AGE_SECS - 60, folder: "mods".into() };
+        std::fs::write(removed_dir(&root).join(&ids[7]).join(REMOVED_MANIFEST), serde_json::to_string(&old).unwrap()).unwrap();
+        make(99);
+        let left = list_removals(&root);
+        assert_eq!(left.len(), MAX_REMOVALS + 5);
+        assert!(!left.iter().any(|r| r.id == ids[7]));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

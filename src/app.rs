@@ -307,6 +307,7 @@ struct InstalledCache {
     shaders: Vec<FileEntry>,
     packs: Vec<FileEntry>,
     snaps_count: usize,
+    removals: Vec<crate::backup::RemovalInfo>,
     detected_mc: Option<String>,
     detected_loader: Option<String>,
 }
@@ -321,7 +322,6 @@ struct ModVisualItem {
 struct Pending {
     dir: String,
     file: String,
-    ext: &'static str,
 }
 
 #[derive(Clone, Debug)]
@@ -404,6 +404,8 @@ pub struct App {
     update_apply_rx: Option<Receiver<Result<crate::updater::UpdateApplyResult, String>>>,
     backup_busy_rx: Option<Receiver<Result<String, String>>>,
     pending_restore: Option<(String, String, String)>,
+    /// (game folder, removal) waiting for a yes before its kept files are deleted for good.
+    pending_purge: Option<(String, crate::backup::RemovalInfo)>,
     ram_shader_tier: minecraft::ShaderRamTier,
     ram_selected_gb: u64,
     ram_cached: Option<(String, minecraft::ShaderRamTier, minecraft::RamPlan)>,
@@ -474,7 +476,12 @@ impl App {
                 egui::TextureOptions::LINEAR,
             )
         });
-        let settings = storage::load_settings();
+        let mut settings = storage::load_settings();
+        // Test switch, screenshots only: show a scratch Minecraft folder (same as for `--tool`).
+        if let Some(d) = screenshot.as_ref().and_then(|_| std::env::var("MBL_MCDIR").ok()) {
+            settings.launcher = "official".into();
+            settings.minecraft_dir = d;
+        }
         let mut chats = storage::load_chats();
         chats.insert(0, Chat::new());
         let (tx, rx) = channel();
@@ -638,6 +645,7 @@ impl App {
             update_apply_rx: None,
             backup_busy_rx: None,
             pending_restore: None,
+            pending_purge: None,
             ram_shader_tier: minecraft::ShaderRamTier::Auto,
             ram_selected_gb: 0,
             ram_cached: None,
@@ -2560,6 +2568,7 @@ impl App {
                 shaders,
                 packs,
                 snaps_count,
+                removals: crate::backup::list_removals(std::path::Path::new(&cur_game_dir)),
                 detected_mc,
                 detected_loader,
             });
@@ -2867,6 +2876,7 @@ impl App {
         }
         self.remove_dialog(ui.ctx(), &p);
         self.restore_dialog(ui.ctx(), &p);
+        self.purge_dialog(ui.ctx(), &p);
         self.delete_pack_dialog(ui.ctx(), &p);
         if start_libfix && self.libfix_rx.is_none() {
             let gd = std::path::PathBuf::from(&cur_game_dir);
@@ -3085,12 +3095,44 @@ impl App {
         }
     }
 
+    fn purge_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some((gd, removal)) = self.pending_purge.clone() else { return };
+        let mut close = false;
+        egui::Window::new("Apagar de vez?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(format!("{} ({}):", removal.title(), format_size(removal.size_bytes)));
+            ui.label(RichText::new(removal.files.iter().take(6).cloned().collect::<Vec<_>>().join(", ")).size(12.5).color(p.muted));
+            if removal.files.len() > 6 {
+                ui.label(RichText::new(format!("e mais {}", removal.files.len() - 6)).size(12.5).color(p.muted));
+            }
+            ui.add_space(4.0);
+            ui.label("Depois disso não dá mais para restaurar.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Cancelar").clicked() {
+                    close = true;
+                }
+                if ui.add(egui::Button::new(RichText::new("Apagar de vez").color(Color32::WHITE)).fill(p.danger)).clicked() {
+                    if let Err(e) = crate::backup::delete_removal(std::path::Path::new(&gd), &removal.id) {
+                        self.installed_notice = Some((false, e));
+                    }
+                    self.installed = None;
+                    close = true;
+                }
+            });
+        });
+        if close {
+            self.pending_purge = None;
+        }
+    }
+
     fn remove_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(pend) = &self.pending_remove else { return };
         let mut close = false;
         let mut confirm = false;
         egui::Window::new("Remover arquivo?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.label(format!("Apagar \"{}\"? Não dá para desfazer.", pend.file));
+            ui.label(format!("Tirar \"{}\" deste modpack?", pend.file));
+            ui.label(RichText::new("Dá para trazer de volta em Saúde & RAM, na lista \"Arquivos removidos\".").size(12.5).color(p.muted));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.add(egui::Button::new(RichText::new("Remover").color(Color32::WHITE)).fill(p.danger)).clicked() {
@@ -3102,7 +3144,14 @@ impl App {
             });
         });
         if confirm {
-            minecraft::remove_files(&pend.dir, &[pend.file.clone()], pend.ext);
+            let failed = match minecraft::remove_files(&pend.dir, &[pend.file.clone()]) {
+                Ok(v) => v["errors"][0]["error"].as_str().map(String::from),
+                Err(e) => Some(e),
+            };
+            self.installed_notice = Some(match failed {
+                None => (true, format!("\"{}\" removido. Dá para trazer de volta em Saúde & RAM.", pend.file)),
+                Some(e) => (false, format!("Não consegui remover \"{}\": {e}. Se o jogo estiver aberto, feche e tente de novo.", pend.file)),
+            });
             self.installed = None;
             close = true;
         }
@@ -6883,6 +6932,7 @@ mod tests {
             update_apply_rx: None,
             backup_busy_rx: None,
             pending_restore: None,
+            pending_purge: None,
             ram_shader_tier: minecraft::ShaderRamTier::Auto,
             ram_selected_gb: 0,
             ram_cached: None,

@@ -1608,27 +1608,21 @@ pub fn safe_basename(name: &str) -> bool {
     !name.is_empty() && !name.contains('/') && !name.contains('\\') && name != "." && name != ".." && !name.contains("..")
 }
 
-pub fn remove_files(dir: &str, filenames: &[String], ext: &str) -> Value {
-    let mut removed = vec![];
-    let mut not_found = vec![];
-    let mut errors = vec![];
-    for f in filenames {
-        let lower = f.to_lowercase();
-        if !safe_basename(f) || !(lower.ends_with(ext) || (ext == ".jar" && lower.ends_with(".jar.disabled"))) {
-            errors.push(json!({"filename": f, "error": format!("not a plain {ext} file name")}));
-            continue;
-        }
-        let p = Path::new(dir).join(f);
-        if !p.exists() {
-            not_found.push(f.clone());
-            continue;
-        }
-        match std::fs::remove_file(&p) {
-            Ok(_) => removed.push(f.clone()),
-            Err(e) => errors.push(json!({"filename": f, "error": e.to_string()})),
-        }
+/// Take files out of a game's `mods`, `shaderpacks` or `resourcepacks` folder. They are kept in the
+/// profile's backups (`backup::set_aside`), so the removal can be undone.
+pub fn remove_files(dir: &str, filenames: &[String]) -> Result<Value, String> {
+    let dir = Path::new(dir);
+    let folder = dir.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let game_dir = dir.parent().ok_or("Pasta inválida.")?;
+    let (found, not_found): (Vec<String>, Vec<String>) = filenames.iter().cloned().partition(|f| !safe_basename(f) || dir.join(f).exists());
+    let out = if found.is_empty() { Default::default() } else { crate::backup::set_aside(game_dir, &folder, &found)? };
+    let errors: Vec<Value> = out.errors.iter().map(|(f, e)| json!({"filename": f, "error": e})).collect();
+    let mut v = json!({"success": errors.is_empty(), "removed": out.removed, "notFound": not_found, "errors": errors});
+    if let Some(id) = out.id {
+        v["removalId"] = json!(id);
+        v["gameDir"] = json!(s(game_dir));
     }
-    json!({"success": errors.is_empty(), "removed": removed, "notFound": not_found, "errors": errors})
+    Ok(v)
 }
 
 /// Enable or disable a mod `.jar` safely without deleting it (`.jar` ↔ `.jar.disabled`).
@@ -4083,6 +4077,45 @@ fn delete_block_reason(env: &Env, delete_root: &Path) -> Option<String> {
         return None;
     }
     Some("Esta pasta não parece ser um modpack (não achei mods, configurações nem mundos do Minecraft nela), então o Packpilot não vai excluí-la.".into())
+}
+
+/// Why the AI must not remove files from `dir`, or None when it is the `folder` ("mods",
+/// "shaderpacks" or "resourcepacks") of a Minecraft game or server. The path comes from the AI, so
+/// it is checked here and not trusted.
+pub fn removal_block_reason(env: &Env, dir: &Path, folder: &str) -> Option<String> {
+    let named_right = dir.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(folder));
+    let game_dir = dir.parent().filter(|_| named_right);
+    if game_dir.is_some_and(|g| is_game_folder(env, g)) {
+        return None;
+    }
+    Some(format!(
+        "Por segurança, o Packpilot só remove arquivos da pasta \"{folder}\" de um modpack, do Minecraft ou de um servidor, e \"{}\" não é uma delas. Nada foi removido.",
+        dir.display()
+    ))
+}
+
+/// A folder Minecraft runs from: a modpack of any launcher, the shared `.minecraft` or a server.
+pub fn is_game_folder(env: &Env, dir: &Path) -> bool {
+    if !dir.is_absolute() || dir.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir)) {
+        return false;
+    }
+    let real = real_path(dir);
+    let has = |f: &str| real.join(f).is_file();
+    if has("launcher_profiles.json") || has("server.properties") || has(crate::hosting::CFG_FILE) {
+        return true;
+    }
+    if looks_like_instance(&real) || find_prism_instance_dir(&real).is_some() || find_modrinth_app_db(&real).is_some() {
+        return true;
+    }
+    let target = norm_path_str(&real);
+    let parent = target.rsplit_once('/').map(|(a, _)| a).unwrap_or("");
+    if modpack_parent_dirs(env).iter().any(|d| real_path_key(d) == parent) {
+        return true;
+    }
+    // A new pack can have nothing but an empty mods folder: ask the launchers' own lists.
+    let det = detect_profiles(env);
+    let mut mods_dirs = det.profiles.iter().map(|p| &p.mods_dir).chain([&det.shared_mods_dir]);
+    mods_dirs.any(|m| Path::new(m).parent().is_some_and(|g| real_path_key(g) == target))
 }
 
 /// Inspect a modpack before deleting it: calculates exact disk space, counts mods, lists worlds

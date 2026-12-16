@@ -487,7 +487,7 @@ impl App {
                         } else if self.update_check_rx.is_some() {
                             "Consultando versões mais novas no Modrinth…"
                         } else if self.backup_busy_rx.is_some() {
-                            "Processando ponto de restauração…"
+                            "Cuidando dos backups…"
                         } else {
                             "Analisando mods, dependências e otimização de FPS…"
                         };
@@ -966,7 +966,6 @@ impl App {
             p,
             width,
             &ic.mods_dir,
-            ".jar",
             true,
             &filtered,
             "Nenhum mod encontrado com esse filtro.",
@@ -1054,7 +1053,6 @@ impl App {
             p,
             width,
             &ic.sh_dir,
-            ".zip",
             false,
             &filtered,
             "Nenhum shader encontrado com esse filtro.",
@@ -1159,7 +1157,6 @@ impl App {
             p,
             width,
             &ic.rp_dir,
-            ".zip",
             false,
             &filtered,
             "Nenhum pacote de textura encontrado com esse filtro.",
@@ -1177,7 +1174,6 @@ impl App {
         p: &Palette,
         width: f32,
         dir: &str,
-        ext: &'static str,
         allow_toggle: bool,
         filtered: &[&FileEntry],
         empty_filter_msg: &str,
@@ -1256,7 +1252,7 @@ impl App {
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .clicked()
                                 {
-                                    *remove = Some(Pending { dir: dir.to_string(), file: f.name.clone(), ext });
+                                    *remove = Some(Pending { dir: dir.to_string(), file: f.name.clone() });
                                 }
                                 ui.add_space(6.0);
                                 let sz = ui.add_sized([56.0, 20.0], egui::Label::new(RichText::new(format_size(f.size)).size(11.5).color(p.muted)));
@@ -1739,5 +1735,53 @@ impl App {
                 }
             }
         });
+
+        self.removed_files_card(ui, p, &ic.cur_game_dir);
+    }
+
+    /// What was removed from this profile and can still be put back. Hidden when there is nothing.
+    fn removed_files_card(&mut self, ui: &mut egui::Ui, p: &Palette, game_dir: &str) {
+        let removals = self.installed.as_ref().map(|c| c.removals.clone()).unwrap_or_default();
+        if removals.is_empty() {
+            return;
+        }
+        let busy = self.backup_busy_rx.is_some();
+        let mut restore: Option<String> = None;
+        ui.add_space(10.0);
+        card(ui, p, |ui| {
+            ui.label(RichText::new("Arquivos removidos").strong().size(14.5));
+            ui.label(
+                RichText::new("O que você ou a IA tirou deste modpack fica guardado aqui por pelo menos 7 dias.")
+                    .size(12.0)
+                    .color(p.muted),
+            );
+            ui.add_space(6.0);
+            for r in &removals {
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add_enabled(!busy, egui::Button::new(RichText::new("Apagar de vez").size(12.0).color(p.muted)).small()).clicked() {
+                            self.pending_purge = Some((game_dir.to_string(), r.clone()));
+                        }
+                        if ui.add_enabled(!busy, egui::Button::new(RichText::new("Restaurar").size(12.0)).small()).clicked() {
+                            restore = Some(r.id.clone());
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.label(RichText::new(r.title()).strong().size(13.0));
+                            let names = r.files.join(", ");
+                            let line = format!("· {} · {} · {names}", crate::backup::format_age(r.created_unix), format_size(r.size_bytes));
+                            ui.add(egui::Label::new(RichText::new(line).size(12.0).color(p.muted)).truncate());
+                        });
+                    });
+                });
+            }
+        });
+        if let Some(id) = restore {
+            let gd = std::path::PathBuf::from(game_dir);
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::backup::restore_removal(&gd, &id, &[]).and_then(|r| r.message()));
+            });
+            self.backup_busy_rx = Some(rx);
+        }
     }
 }

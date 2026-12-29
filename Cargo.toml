@@ -1,6 +1,6 @@
 [package]
 name = "packpilot"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 description = "Minecraft mod installer chat that uses your own AI (your key or a local model)."
 

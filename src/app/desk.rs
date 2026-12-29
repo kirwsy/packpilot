@@ -88,6 +88,7 @@ pub(super) struct Desk {
     pub history_query:String, pub rename:Option<(usize,String)>, pub history_pack:bool,
     queued_log:bool, split: Vec<String>, testing: Vec<String>, group: BTreeSet<String>,
     pub launch_target: Option<String>,
+    pub ask_ai: Option<(Target, String, usize)>,
 }
 impl Desk {
     pub(super) fn review_catalog_mod(&mut self, target: Target, build: Build) {
@@ -269,7 +270,39 @@ impl Desk {
             for x in &d.health.issues {ui.colored_label(p.danger,x);}
             for x in &d.health.warnings {ui.label(x);}
             if !d.unknown.is_empty(){ui.collapsing(format!("{} sem identificação",d.unknown.len()),|ui|{ui.label(d.unknown.join("\n"));});}
-            if !d.health.missing.is_empty() && ui.button("Corrigir bibliotecas ausentes").clicked(){self.confirm=Some(Action::Repair);}
+            let has_findings = !d.health.issues.is_empty()
+                || !d.health.warnings.is_empty()
+                || !d.suspects.is_empty()
+                || !d.errors.is_empty();
+            if !d.health.missing.is_empty() || has_findings {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if !d.health.missing.is_empty() && ui.button("Corrigir bibliotecas ausentes").clicked() {
+                        self.confirm = Some(Action::Repair);
+                    }
+                    if has_findings {
+                        let urgent = !d.health.issues.is_empty() || !d.errors.is_empty();
+                        let btn = if urgent {
+                            egui::Button::new(RichText::new("Resolver com a IA").color(p.on_accent).strong())
+                                .fill(p.accent)
+                                .corner_radius(8)
+                        } else {
+                            egui::Button::new(RichText::new("Pedir ajuda à IA").color(p.text))
+                                .fill(p.subtle)
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .corner_radius(8)
+                        };
+                        if ui
+                            .add(btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Abre o Chat do pack com este diagnóstico pronto para a IA analisar e corrigir")
+                            .clicked()
+                        {
+                            self.ask_ai = Some((self.target.clone(), diagnose_ai_prompt(&self.target, d), d.files.len()));
+                        }
+                    }
+                });
+            }
             if !d.suspects.is_empty(){ui.colored_label(p.accent,format!("Citados nos erros · {}",d.suspects.join(", ")));ui.small("São pistas, não uma causa comprovada.");}
             if !d.errors.is_empty(){ui.collapsing("Trechos do log",|ui|{ui.monospace(d.errors.join("\n"));});}
         });
@@ -636,8 +669,106 @@ impl App {
             ui.add_space(24.0);
         });
         d.preview(ui,&p);
+        let ask_ai = d.ask_ai.take();
         if launch {d.play=Some(t.path());open=Some(t);}
         if let Some(target)=open{self.select_target(&target);}
         self.desk=d;
+        if let Some((target, prompt, mods_count)) = ask_ai {
+            self.select_target(&target);
+            self.shell.pack.open = Some(true);
+            let pack = pack_chat::PackInfo {
+                name: target.name.clone(),
+                game_dir: target.path(),
+                mods_dir: target.root.join("mods").to_string_lossy().into(),
+                mc: (!target.mc.is_empty()).then(|| target.mc.clone()),
+                loader: (!target.loader.is_empty()).then(|| target.loader.clone()),
+                mods: mods_count,
+            };
+            self.shell.pack.current = Some(pack.clone());
+            if self.ai_ready_live() && self.running.is_none() {
+                self.send_about_pack(prompt, &pack);
+            } else {
+                self.pack_draft(&pack);
+                self.input = prompt;
+            }
+        }
+    }
+}
+
+pub(super) fn diagnose_ai_prompt(t: &Target, d: &Diagnosis) -> String {
+    let mut out = format!(
+        "Analise e corrija o diagnóstico do modpack \"{}\"",
+        if t.name.is_empty() { "atual" } else { &t.name }
+    );
+    let mut meta = Vec::new();
+    if !t.mc.is_empty() { meta.push(format!("Minecraft {}", t.mc)); }
+    if !t.loader.is_empty() { meta.push(t.loader.clone()); }
+    if !meta.is_empty() {
+        out.push_str(&format!(" ({})", meta.join(" · ")));
+    }
+    out.push_str(".\n");
+    if !d.health.issues.is_empty() {
+        out.push_str("\nProblemas encontrados:\n");
+        for item in d.health.issues.iter().take(15) {
+            out.push_str(&format!("- {item}\n"));
+        }
+    }
+    if !d.health.warnings.is_empty() {
+        out.push_str("\nAvisos:\n");
+        for item in d.health.warnings.iter().take(8) {
+            out.push_str(&format!("- {item}\n"));
+        }
+    }
+    if !d.suspects.is_empty() {
+        out.push_str(&format!("\nMods citados nos erros: {}\n", d.suspects.join(", ")));
+    }
+    if !d.changes.is_empty() {
+        out.push_str("\nMudanças desde a última sessão funcional:\n");
+        for ch in d.changes.iter().take(10) {
+            out.push_str(&format!("- {ch}\n"));
+        }
+    }
+    if !d.errors.is_empty() {
+        out.push_str("\nTrechos recentes do log:\n");
+        for line in d.errors.iter().take(10) {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
+    out.push_str("\nCorrija os problemas sem apagar mundos nem mods fixados; se precisar trocar ou atualizar alguma biblioteca, prefira completar/atualizar em vez de remover mods do pack.");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnose_prompt_summarizes_issues_suspects_changes_and_logs() {
+        let target = Target {
+            name: "MC3 - Zouzs Edition".into(),
+            root: PathBuf::from("E:/packs/mc3"),
+            mc: "1.21.1".into(),
+            loader: "neoforge".into(),
+            lv: "21.1.248".into(),
+        };
+        let mut health = crate::health::HealthReport::default();
+        health.issues.push("CameraOverhaul requer cloth_config >=16.0.0".into());
+        health.warnings.push("Shader sem Oculus".into());
+        let diag = Diagnosis {
+            health,
+            files: vec![],
+            changes: vec!["Só aqui · cameraoverhaul.jar".into()],
+            suspects: vec!["cameraoverhaul.jar".into()],
+            errors: vec!["Caused by: Missing dependency cloth_config".into()],
+            unknown: vec![],
+        };
+        let prompt = diagnose_ai_prompt(&target, &diag);
+        assert!(prompt.contains("MC3 - Zouzs Edition"));
+        assert!(prompt.contains("1.21.1"));
+        assert!(prompt.contains("neoforge"));
+        assert!(prompt.contains("cloth_config >=16.0.0"));
+        assert!(prompt.contains("Shader sem Oculus"));
+        assert!(prompt.contains("cameraoverhaul.jar"));
+        assert!(prompt.contains("Missing dependency cloth_config"));
     }
 }

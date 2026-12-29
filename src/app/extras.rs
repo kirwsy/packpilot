@@ -165,7 +165,11 @@ impl App {
                     {
                         crate::hosting::open_url(info.download_url.as_deref().unwrap_or(&info.release_url));
                     }
-                    if ui.add(egui::Button::new(RichText::new("Ver novidades").size(12.5)).frame(false)).clicked() {
+                    let mut notes_resp = ui.add(egui::Button::new(RichText::new("Ver novidades").size(12.5)).frame(false));
+                    if !info.notes_preview.trim().is_empty() {
+                        notes_resp = notes_resp.on_hover_text(info.notes_preview.trim());
+                    }
+                    if notes_resp.clicked() {
                         crate::hosting::open_url(&info.release_url);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -414,6 +418,7 @@ impl App {
                 if let Some(sel) = self.ex.map_sel.filter(|&s| s < g.nodes.len()) {
                     let node_title = mod_display_name(&g.nodes[sel], &self.mod_visuals, &dir_key);
                     let node_kind = g.nodes[sel].kind;
+                    let node_client_only = g.nodes[sel].client_only;
                     let node_file = g.nodes[sel].file.clone();
                     let (needs, used_by, conflicts) = g.relations(sel);
                     let mut jump_to: Option<usize> = None;
@@ -436,6 +441,7 @@ impl App {
                                         &dir_key,
                                         &node_title,
                                         node_kind,
+                                        node_client_only,
                                         &node_file,
                                         &needs,
                                         &used_by,
@@ -503,6 +509,7 @@ impl App {
             if let Some(sel) = self.ex.map_sel.filter(|&s| s < g.nodes.len()) {
                 let node_title = mod_display_name(&g.nodes[sel], &self.mod_visuals, &dir_key);
                 let node_kind = g.nodes[sel].kind;
+                let node_client_only = g.nodes[sel].client_only;
                 let node_file = g.nodes[sel].file.clone();
                 let (needs, used_by, conflicts) = g.relations(sel);
                 ui.add_space(6.0);
@@ -517,6 +524,7 @@ impl App {
                         &dir_key,
                         &node_title,
                         node_kind,
+                        node_client_only,
                         &node_file,
                         &needs,
                         &used_by,
@@ -593,6 +601,7 @@ fn draw_selected_mod_details(
     mods_dir: &str,
     title: &str,
     kind: NodeKind,
+    client_only: bool,
     file: &str,
     needs: &[usize],
     used_by: &[usize],
@@ -607,6 +616,9 @@ fn draw_selected_mod_details(
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(title).strong().size(14.0));
         ui.label(RichText::new(kind_lbl).size(12.0).color(if kind == NodeKind::Missing { p.danger } else { p.muted }));
+        if client_only && kind != NodeKind::Missing {
+            ui.label(RichText::new("· só cliente").size(11.5).color(hex(0x38bdf8)));
+        }
         if !file.is_empty() {
             ui.label(RichText::new(file).size(11.5).color(p.muted));
         }

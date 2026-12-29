@@ -384,6 +384,7 @@ mod secrets;
 
 fn decode_settings(bytes: &[u8]) -> Result<(Settings, bool), String> {
     let mut s: Settings = serde_json::from_slice(bytes).map_err(|_| "Configuração do Packpilot inválida.")?;
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut migrate = false;
     for cfg in s.providers.values_mut() {
         if cfg.api_key.is_empty() { continue; }

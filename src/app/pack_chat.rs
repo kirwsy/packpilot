@@ -521,17 +521,18 @@ impl App {
                                     }
 
                                     // Compact AI switcher pill
+                                    let show_cli_icon = is_cli && (ready || self.ai_probing_current() || self.ai_needs_login());
                                     let max_ai_w = (ui.available_width() - 6.0).clamp(72.0, 165.0);
                                     let label = self.ai_label();
                                     let text = clipped(ui, &label, 11.5, p.secondary, (max_ai_w - 36.0).max(36.0), 1, false);
-                                    let ai_w = (text.size().x + if ready && is_cli { 40.0 } else { 28.0 }).min(max_ai_w);
+                                    let ai_w = (text.size().x + if show_cli_icon { 40.0 } else { 28.0 }).min(max_ai_w);
                                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ai_w, 26.0), Sense::click());
                                     pill_rect = rect;
                                     if resp.hovered() || self.show_ai_switcher {
                                         ui.painter().rect_filled(rect, CornerRadius::same(7), p.subtle);
                                     }
                                     let mut x = rect.min.x + 6.0;
-                                    if ready && is_cli {
+                                    if show_cli_icon {
                                         draw_cli_icon(ui.painter(), pos2(x + 7.0, rect.center().y), &self.settings.provider, p);
                                         x += 19.0;
                                     } else {

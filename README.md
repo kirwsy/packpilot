@@ -152,13 +152,15 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 
 ---
 
-## Novidades recentes (`main`)
+## Novidades da versão 0.3.0
 
 - **Catálogo global do Modrinth (aba Buscar)**: navegue, filtre por versão/loader/categoria e instale mods e modpacks direto no app com confirmação e backup automático.
-- **Central de Diagnóstico por pack**: memória e notas por modpack para a IA, mods fixados, marcação/restauração da última sessão funcional, histórico com desfazer individual (SHA-256), diagnóstico de crash com teste em cópia isolada sem mundos, presets gráficos (`options.txt`), backup/restauração individual de mundos, comparação de packs e painel de downloads ao vivo.
+- **Central de Diagnóstico por pack + "Resolver com a IA"**: memória e notas por modpack para a IA, mods fixados, marcação/restauração da última sessão funcional, histórico com desfazer individual (SHA-256), diagnóstico de crash com teste em cópia isolada sem mundos, presets gráficos (`options.txt`), backup/restauração individual de mundos, comparação de packs, painel de downloads ao vivo e botão **Resolver com a IA** direto nos problemas encontrados.
+- **Indicador global de atividade na barra lateral**: acompanhe downloads, atualizações e operações em andamento com progresso em tempo real de qualquer aba.
 - **Atualizações e instalações transacionais**: trava por perfil, staging antes da substituição, rollback automático em falhas e proteção contra symlinks/junctions.
 - **Chaves de API protegidas com DPAPI no Windows** e gravação atômica de configurações e conversas.
-- **Tela inicial e chat renovados**: novo banner panorâmico em pixel art, ícones em pixel art nos atalhos, rascunhos separados por conversa/pack, conversas fixadas e roteamento inteligente ao arrastar `.mrpack`, `.zip` ou logs de crash para a janela.
+- **Tela inicial e chat renovados**: novo banner panorâmico em pixel art, ícones em pixel art nos atalhos, status de conexão da IA mais claro no boot, rascunhos separados por conversa/pack, conversas fixadas e roteamento inteligente ao arrastar `.mrpack`, `.zip` ou logs de crash para a janela.
+- **Polimento visual e técnico**: badge *só cliente* no Mapa de Mods, tamanho real dos nós de missão no visualizador de FTB Quests, preview de notas no aviso de atualização e CI automatizado em Windows, macOS e Linux.
 
 ## Novidades da versão 0.2.1
 
@@ -181,11 +183,11 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 ## Como usar
 
 ### Windows
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.2.1-windows-x64.exe`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.3.0-windows-x64.exe`** (ou o `.zip`).
 2. Abra o executável diretamente — não precisa instalar.
 
 ### macOS (Apple Silicon M1–M4 e Intel)
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.2.1-macos-universal.dmg`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.3.0-macos-universal.dmg`** (ou o `.zip`).
 2. Abra o `.dmg` e arraste o **Packpilot.app** para a pasta **Aplicativos** (*Applications*).
 3. Na primeira vez que abrir, se o macOS avisar sobre desenvolvedor não identificado, clique com o botão direito em **Packpilot.app** → **Abrir** → **Abrir** (ou em *Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim*).
 

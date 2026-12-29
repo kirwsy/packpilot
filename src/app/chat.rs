@@ -595,8 +595,9 @@ impl App {
                                 }
                                 ui.add_space(4.0);
 
+                                let show_cli_icon = is_cli && (ready || self.ai_probing_current() || self.ai_needs_login());
                                 let label = self.ai_label();
-                                let padding = if ready && is_cli { 48.0 } else { 38.0 };
+                                let padding = if show_cli_icon { 48.0 } else { 38.0 };
                                 let max_text = (ui.available_width() - padding).clamp(12.0, 240.0);
                                 let text = clipped(ui, &label, 13.0, p.secondary, max_text, 1, false);
                                 let ai_width = text.size().x + padding;
@@ -606,7 +607,7 @@ impl App {
                                     ui.painter().rect_filled(rect, CornerRadius::same(8), p.subtle);
                                 }
                                 let mut x = rect.min.x + 8.0;
-                                if ready && is_cli {
+                                if show_cli_icon {
                                     draw_cli_icon(ui.painter(), egui::pos2(x + 8.0, rect.center().y), &self.settings.provider, p);
                                     x += 22.0;
                                 } else {

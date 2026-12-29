@@ -3,7 +3,7 @@
 //! hero with quick numbers on the home screen, and a "Monitor" column (processor and memory)
 //! on wide windows.
 
-use super::{brand_width, clipped, draw_brand, draw_cli_icon, hex, App, Chat, Palette, View};
+use super::{brand_width, clipped, draw_brand, draw_cli_icon, format_size, hex, App, Chat, Palette, View};
 use crate::minecraft::{self, Profile};
 use crate::storage;
 use egui::{pos2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -64,6 +64,7 @@ pub(super) struct Shell {
 enum NavAct {
     Home,
     View(View),
+    Downloads,
     Chat(usize),
     History,
     Instance(usize),
@@ -636,6 +637,7 @@ impl App {
             NavAct::Home => self.go_home(),
             NavAct::View(View::Desk) => self.desk_target(super::desk::Tab::Diagnose),
             NavAct::View(v) => self.open_view(v),
+            NavAct::Downloads => self.desk_target(super::desk::Tab::Downloads),
             NavAct::Chat(i) => {
                 if i < self.chats.len() {
                     self.current = i;
@@ -662,20 +664,27 @@ impl App {
         }
     }
 
-    /// "Claude · Haiku 5.5", or "Conectar minha IA" when none is set up yet.
+    /// "Claude · Haiku 5.5", "Gemini · Verificando…", "Conectar Gemini", or "Conectar minha IA".
     pub(super) fn ai_label(&self) -> String {
+        let short_cli = |id: &str| match id {
+            "cli_gemini" => "Gemini",
+            "cli_claude" => "Claude",
+            "cli_chatgpt" => "ChatGPT",
+            "cli_opencode" => "OpenCode",
+            _ => storage::preset(id).label,
+        };
         if !self.ai_ready_live() {
+            if self.ai_probing_current() {
+                return format!("{} · Verificando…", short_cli(&self.settings.provider));
+            }
+            if self.ai_needs_login() {
+                return format!("Conectar {}", short_cli(&self.settings.provider));
+            }
             return "Conectar minha IA".to_string();
         }
         let c = self.settings.current();
         if self.settings.format() == storage::ApiFormat::Cli {
-            let short = match self.settings.provider.as_str() {
-                "cli_gemini" => "Gemini",
-                "cli_claude" => "Claude",
-                "cli_chatgpt" => "ChatGPT",
-                "cli_opencode" => "OpenCode",
-                _ => storage::preset(&self.settings.provider).label,
-            };
+            let short = short_cli(&self.settings.provider);
             let model = self.cli_model_display_label(&self.settings.provider, &c.model);
             let effort = c.effort.trim();
             if effort.is_empty() {
@@ -885,11 +894,11 @@ impl App {
         if !compact {
             let head = section_label(ui, p, "Instâncias", (!profiles.is_empty()).then_some(profiles.len()));
             let more = Rect::from_center_size(pos2(head.max.x - 12.0, head.center().y), Vec2::splat(24.0));
-            if icon_button(ui, more, egui::Id::new("nav_instances"), Icon::Grid, p, "Ver tudo em Instalados") {
+            if icon_button(ui, more, egui::Id::new("nav_instances"), Icon::Grid, p, "Ver tudo em Meus modpacks") {
                 *act = Some(NavAct::View(View::Installed));
             }
             if profiles.is_empty() {
-                let g = clipped(ui, "Nenhuma instalação do Minecraft achada. Veja em Instalados.", 12.0, p.muted, w - 16.0, 3, false);
+                let g = clipped(ui, "Nenhuma instalação do Minecraft achada. Veja em Meus modpacks.", 12.0, p.muted, w - 16.0, 3, false);
                 let (r, _) = ui.allocate_exact_size(Vec2::new(w, g.size().y + 6.0), Sense::hover());
                 ui.painter().galley(pos2(r.min.x + 8.0, r.min.y + 2.0), g, p.muted);
             }
@@ -925,9 +934,109 @@ impl App {
         ui.add_space(8.0);
     }
 
+    fn nav_activity(&self, ui: &mut egui::Ui, p: &Palette, compact: bool, act: &mut Option<NavAct>) {
+        let transfers = crate::http::transfers();
+        let active_dl = transfers.iter().find(|t| t.state == "Baixando");
+        let active_count = transfers.iter().filter(|t| t.state == "Baixando").count();
+        let failed_latest = transfers.first().filter(|t| t.state == "Falhou");
+        let busy_op: Option<(&str, NavAct)> = if self.import_pack_rx.is_some() {
+            Some(("Importando modpack…", NavAct::View(View::Installed)))
+        } else if self.update_apply_rx.is_some() {
+            Some(("Atualizando mods…", NavAct::Downloads))
+        } else if self.desk.is_busy() {
+            Some(("Processando pack…", NavAct::View(View::Desk)))
+        } else {
+            None
+        };
+
+        if active_dl.is_none() && busy_op.is_none() && failed_latest.is_none() {
+            return;
+        }
+        if active_dl.is_some() || busy_op.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(120));
+        }
+
+        let w = ui.available_width();
+        if compact {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
+            let is_err = active_dl.is_none() && busy_op.is_none() && failed_latest.is_some();
+            let fill = if resp.hovered() { p.subtle } else { p.soft };
+            ui.painter().rect(rect, CornerRadius::same(8), fill, Stroke::new(1.0_f32, if is_err { p.danger.gamma_multiply(0.5) } else { p.border_soft }), StrokeKind::Inside);
+            let col = if is_err { p.danger } else { p.accent };
+            ui.painter().circle_filled(rect.center(), 4.5, col);
+            let tip = if let Some(dl) = active_dl {
+                format!("Baixando {} ({}/s)\nAbrir Downloads", dl.name, format_size(dl.rate))
+            } else if let Some((lbl, _)) = busy_op {
+                format!("{lbl}\nAbrir andamento")
+            } else if let Some(f) = failed_latest {
+                format!("Falha ao baixar {}\nAbrir Downloads", f.name)
+            } else {
+                String::new()
+            };
+            if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                *act = Some(if active_dl.is_some() || failed_latest.is_some() {
+                    NavAct::Downloads
+                } else {
+                    busy_op.map(|(_, a)| a).unwrap_or(NavAct::Downloads)
+                });
+            }
+            ui.add_space(4.0);
+            return;
+        }
+
+        let (title, sub, progress, is_err, target_act) = if let Some(dl) = active_dl {
+            let title = if active_count > 1 {
+                format!("Baixando (+{}) · {}", active_count - 1, dl.name)
+            } else {
+                format!("Baixando · {}", dl.name)
+            };
+            let sub = if dl.total > 0 {
+                let pct = ((dl.bytes as f64 / dl.total as f64).clamp(0.0, 1.0) * 100.0) as u32;
+                format!("{pct}% · {}/s", format_size(dl.rate))
+            } else {
+                format!("{} · {}/s", format_size(dl.bytes), format_size(dl.rate))
+            };
+            let frac = (dl.total > 0).then(|| (dl.bytes as f32 / dl.total as f32).clamp(0.0, 1.0));
+            (title, sub, frac, false, NavAct::Downloads)
+        } else if let Some((lbl, nav)) = busy_op {
+            (lbl.to_string(), "Em andamento".to_string(), None, false, nav)
+        } else if let Some(f) = failed_latest {
+            (format!("Falha · {}", f.name), "Abrir Downloads para ver".to_string(), None, true, NavAct::Downloads)
+        } else {
+            return;
+        };
+
+        let h = if progress.is_some() { 52.0 } else { 44.0 };
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+        let bg = if resp.hovered() { p.subtle } else { p.soft };
+        let stroke_col = if is_err { p.danger.gamma_multiply(0.55) } else { p.border_soft };
+        ui.painter().rect(rect, CornerRadius::same(9), bg, Stroke::new(1.0_f32, stroke_col), StrokeKind::Inside);
+        let dot_col = if is_err { p.danger } else { p.accent };
+        ui.painter().circle_filled(pos2(rect.min.x + 12.0, rect.min.y + 15.0), 3.5, dot_col);
+        let g = clipped(ui, &title, 12.0, p.text, w - 28.0, 1, false);
+        ui.painter().galley(pos2(rect.min.x + 21.0, rect.min.y + 7.0), g, p.text);
+        let g = clipped(ui, &sub, 11.0, if is_err { p.danger } else { p.muted }, w - 28.0, 1, false);
+        ui.painter().galley(pos2(rect.min.x + 21.0, rect.min.y + 23.0), g, p.muted);
+        if let Some(frac) = progress {
+            let track = Rect::from_min_max(pos2(rect.min.x + 10.0, rect.max.y - 9.0), pos2(rect.max.x - 10.0, rect.max.y - 5.0));
+            ui.painter().rect_filled(track, CornerRadius::same(2), p.subtle);
+            let fill = Rect::from_min_max(track.min, pos2(track.min.x + track.width() * frac, track.max.y));
+            ui.painter().rect_filled(fill, CornerRadius::same(2), p.accent);
+        }
+        if resp
+            .on_hover_text("Ver transferências e operações em andamento")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            *act = Some(target_act);
+        }
+        ui.add_space(4.0);
+    }
+
     fn nav_bottom(&mut self, ui: &mut egui::Ui, p: &Palette, compact: bool, act: &mut Option<NavAct>) {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.add_space(4.0);
+        self.nav_activity(ui, p, compact, act);
         if nav_row(ui, p, Icon::Settings, "Configurações", None, self.view == View::Settings, compact) {
             *act = Some(NavAct::View(View::Settings));
         }
@@ -939,7 +1048,10 @@ impl App {
         );
         // The AI in use, like the account card at the bottom of a dashboard.
         let ready = self.ai_ready_live();
+        let probing = self.ai_probing_current();
+        let needs_login = self.ai_needs_login();
         let is_cli = self.settings.format() == storage::ApiFormat::Cli;
+        let show_cli_icon = is_cli && (ready || probing || needs_login);
         let label = self.ai_label();
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 44.0), Sense::click());
         if resp.hovered() {
@@ -948,24 +1060,40 @@ impl App {
         let av = if compact { rect.center() } else { pos2(rect.min.x + 21.0, rect.center().y) };
         ui.painter().circle_filled(av, 16.0, p.subtle);
         ui.painter().circle_stroke(av, 16.0, Stroke::new(1.0_f32, p.border));
-        if ready && is_cli {
+        if show_cli_icon {
             draw_cli_icon(ui.painter(), av, &self.settings.provider, p);
         } else {
             let letter: String = if ready { label.chars().take(1).collect() } else { "IA".into() };
             ui.painter().text(av, Align2::CENTER_CENTER, letter.to_uppercase(), FontId::proportional(12.5), p.secondary);
         }
-        let status_col = if ready { p.accent } else { hex(0xd99a2b) };
+        let status_col = if ready { p.accent } else if probing { p.muted } else { hex(0xd99a2b) };
         let sd = av + Vec2::new(11.0, 11.0);
         ui.painter().circle_filled(sd, 4.5, p.bar);
         ui.painter().circle_filled(sd, 3.2, status_col);
         if !compact {
             let g = clipped(ui, &label, 13.0, p.text, w - 52.0, 1, false);
             bold(ui.painter(), pos2(rect.min.x + 44.0, rect.min.y + 6.0), g, p.text);
-            let sub = if ready { "IA em uso" } else { "Escolher provedor" };
+            let sub = if ready {
+                "IA em uso"
+            } else if probing {
+                "Verificando conta…"
+            } else if needs_login {
+                "Entrar na conta"
+            } else {
+                "Escolher provedor"
+            };
             let g = clipped(ui, sub, 11.5, if ready { p.accent } else { p.muted }, w - 52.0, 1, false);
             ui.painter().galley(pos2(rect.min.x + 44.0, rect.min.y + 24.0), g, p.muted);
         }
-        let tip = if ready { format!("{label}\nTrocar de IA ou de modelo nas Configurações") } else { "Escolher a sua IA nas Configurações".to_string() };
+        let tip = if ready {
+            format!("{label}\nTrocar de IA ou de modelo nas Configurações")
+        } else if probing {
+            format!("{label}\nConferindo o login do provedor CLI…")
+        } else if needs_login {
+            format!("{label}\nAbra as Configurações para conectar sua conta")
+        } else {
+            "Escolher a sua IA nas Configurações".to_string()
+        };
         if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             *act = Some(NavAct::View(View::Settings));
         }
@@ -1196,7 +1324,7 @@ impl App {
         let pad = 16.0;
         let tips = [
             (Icon::Image, "Cole um print do erro com Ctrl+V para pedir ajuda à IA."),
-            (Icon::Grid, "Em Instalados, “Verificar” acha bibliotecas que faltam e mods repetidos."),
+            (Icon::Grid, "Em Diagnóstico ou Meus modpacks, você acha bibliotecas faltando e conflitos."),
             (Icon::Cube, "Arraste um modpack .mrpack do Modrinth para a janela para instalar."),
         ];
         let text_w = w - pad * 2.0 - 40.0;

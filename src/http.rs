@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
-pub const USER_AGENT: &str = "packpilot/0.1 (personal Minecraft mod helper)";
+pub const USER_AGENT: &str = concat!("packpilot/", env!("CARGO_PKG_VERSION"), " (personal Minecraft mod helper)");
 
 pub fn agent(read_timeout_secs: u64) -> ureq::Agent {
     ureq::AgentBuilder::new()

@@ -837,6 +837,21 @@ impl App {
         self.settings.ai_ready()
     }
 
+    pub(super) fn ai_probing_current(&self) -> bool {
+        self.settings.format() == storage::ApiFormat::Cli
+            && self.cli_probe_rx.is_some()
+            && !self.cli_statuses.iter().any(|s| s.id == self.settings.provider)
+    }
+
+    pub(super) fn ai_needs_login(&self) -> bool {
+        self.settings.format() == storage::ApiFormat::Cli
+            && self
+                .cli_statuses
+                .iter()
+                .find(|s| s.id == self.settings.provider)
+                .is_some_and(|s| s.installed && !s.logged_in)
+    }
+
     fn trigger_cli_probe(&mut self) {
         self.cli_probe_rx = Some(crate::cli::probe_stream());
         self.cli_models_rx = Some(crate::cli::fetch_live_models_stream());
@@ -2822,12 +2837,13 @@ impl App {
             rect.center() + (Vec2::new(qx - mid.x, qy - mid.y) + off) * zoom + pan
         };
         let box_sz = (28.0 * self.quests.zoom).clamp(18.0, 42.0);
+        let node_box = |q: &crate::quests::QuestNodeView| (box_sz * q.size.clamp(0.75, 2.0)).clamp(16.0, 64.0);
         if resp.drag_started() {
             let (z, pan) = (self.quests.zoom, self.quests.pan);
             self.quests.dragging_quest = resp.interact_pointer_pos().and_then(|mp| {
                 ch.quests.iter().rev().find(|q| {
                     let c = quest_pos(&self.quests.drag_offsets, z, pan, &q.id, q.x, q.y);
-                    egui::Rect::from_center_size(c, Vec2::splat(box_sz + 8.0)).contains(mp)
+                    egui::Rect::from_center_size(c, Vec2::splat(node_box(q) + 8.0)).contains(mp)
                 }).map(|q| q.id.clone())
             });
         }
@@ -2874,7 +2890,7 @@ impl App {
         let hover_q = resp.hover_pos().and_then(|mp| {
             ch.quests.iter().enumerate().rev().find(|(_, q)| {
                 let c = pos_map[q.id.as_str()];
-                egui::Rect::from_center_size(c, Vec2::splat(box_sz + 8.0)).contains(mp)
+                egui::Rect::from_center_size(c, Vec2::splat(node_box(q) + 8.0)).contains(mp)
             }).map(|(idx, q)| (idx, q.id.as_str()))
         });
         let focus_id = hover_q.map(|(_, id)| id).or(self.quests.selected_id.as_deref());
@@ -2882,6 +2898,7 @@ impl App {
         // Dependency arrows
         for q in &ch.quests {
             let Some(&to) = pos_map.get(q.id.as_str()) else { continue };
+            let q_sz = node_box(q);
             for dep in &q.depends_on {
                 let Some(&from) = pos_map.get(dep.as_str()) else { continue };
                 let highlight = focus_id == Some(q.id.as_str()) || focus_id == Some(dep.as_str());
@@ -2896,8 +2913,8 @@ impl App {
                 let stroke = Stroke::new(if highlight { 1.9_f32 } else { 1.1_f32 }, if highlight { p.accent } else { p.muted.gamma_multiply(alpha) });
                 painter.line_segment([from, to], stroke);
                 let dir = (to - from).normalized();
-                if dir.length_sq() > 0.5 && from.distance(to) > box_sz + 6.0 {
-                    let tip = to - dir * (box_sz * 0.5 + 3.0);
+                if dir.length_sq() > 0.5 && from.distance(to) > q_sz + 6.0 {
+                    let tip = to - dir * (q_sz * 0.5 + 3.0);
                     let perp = Vec2::new(-dir.y, dir.x);
                     let s = 4.0 * self.quests.zoom.clamp(0.6, 1.1);
                     painter.add(egui::Shape::convex_polygon(
@@ -2915,10 +2932,11 @@ impl App {
         }
         for (idx, q) in ch.quests.iter().enumerate() {
             let c = pos_map[q.id.as_str()];
-            if !rect.expand(box_sz + 18.0).contains(c) {
+            let q_sz = node_box(q);
+            if !rect.expand(q_sz + 18.0).contains(c) {
                 continue;
             }
-            let nr = egui::Rect::from_center_size(c, Vec2::splat(box_sz));
+            let nr = egui::Rect::from_center_size(c, Vec2::splat(q_sz));
             let sel = self.quests.selected_id.as_deref() == Some(q.id.as_str());
             let hov = hover_q.map(|(_, id)| id == q.id.as_str()).unwrap_or(false);
             let fill = if sel { p.accent_bg } else { hex(0x1e1e24) };
@@ -2936,9 +2954,9 @@ impl App {
             } else {
                 let col = fallback_mod_color(&q.title);
                 painter.rect_filled(nr.shrink(5.0), CornerRadius::same(3), col.gamma_multiply(0.28));
-                if box_sz >= 18.0 {
+                if q_sz >= 18.0 {
                     let letter: String = q.title.chars().take(1).collect::<String>().to_uppercase();
-                    painter.text(c, egui::Align2::CENTER_CENTER, letter, FontId::proportional((box_sz * 0.42).clamp(8.0, 14.0)), col);
+                    painter.text(c, egui::Align2::CENTER_CENTER, letter, FontId::proportional((q_sz * 0.42).clamp(8.0, 14.0)), col);
                 }
             }
 
@@ -5895,6 +5913,39 @@ mod tests {
         run_frame(&mut app, vec![]);
         assert!(app.pending_ai_confirm.is_none());
         assert!(answer.try_recv().is_err_and(|e| e == std::sync::mpsc::TryRecvError::Disconnected));
+    }
+
+    #[test]
+    fn ai_label_distinguishes_probing_login_and_ready_states() {
+        let mut app = test_app();
+        app.settings.provider = "cli_gemini".into();
+        app.settings.current_mut().model = "gemini-4-neon-high".into();
+
+        // No probe running, no status -> fallback
+        assert_eq!(app.ai_label(), "Conectar minha IA");
+
+        // Probe in flight before status arrives -> Verificando…
+        let (_tx, rx) = channel();
+        app.cli_probe_rx = Some(rx);
+        assert!(app.ai_probing_current());
+        assert_eq!(app.ai_label(), "Gemini · Verificando…");
+
+        // Probe reports installed but not signed in -> Conectar Gemini
+        app.cli_statuses.push(crate::cli::CliStatus {
+            id: "cli_gemini".into(),
+            installed: true,
+            version: "1.6.5".into(),
+            logged_in: false,
+            account: String::new(),
+        });
+        assert!(!app.ai_probing_current());
+        assert!(app.ai_needs_login());
+        assert_eq!(app.ai_label(), "Conectar Gemini");
+
+        // Signed in -> provider + model
+        app.cli_statuses[0].logged_in = true;
+        assert!(app.ai_ready_live());
+        assert!(app.ai_label().starts_with("Gemini · "));
     }
 
     #[test]

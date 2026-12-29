@@ -200,6 +200,7 @@ pub fn pack_versions(game_dir: &Path) -> (Option<String>, Option<String>) {
 /// Install every missing required library of the pack at `game_dir` (several rounds, since a
 /// library can need another one). Nothing is removed and no key is needed.
 pub fn complete_pack(game_dir: &Path, mc: Option<&str>, loader: Option<&str>, progress: &dyn Fn(String)) -> Result<Value, String> {
+    let _lock = crate::backup::lock_profile(game_dir)?;
     let (found_mc, found_ld) = pack_versions(game_dir);
     let mc = mc.map(str::trim).filter(|s| !s.is_empty()).map(String::from).or(found_mc).ok_or(
         "Não descobri a versão do Minecraft deste modpack. Passe mcVersion (por exemplo 1.20.1).",

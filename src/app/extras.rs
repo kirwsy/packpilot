@@ -160,7 +160,7 @@ impl App {
                     );
                     let os = if cfg!(target_os = "macos") { "Mac" } else { "Windows" };
                     if ui
-                        .add(egui::Button::new(RichText::new(format!("Baixar para {os}")).size(12.5).color(Color32::WHITE)).fill(p.accent).corner_radius(7))
+                        .add(egui::Button::new(RichText::new(format!("Baixar para {os}")).size(12.5).color(p.on_accent)).fill(p.accent).corner_radius(7))
                         .clicked()
                     {
                         crate::hosting::open_url(info.download_url.as_deref().unwrap_or(&info.release_url));

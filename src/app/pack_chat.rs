@@ -2,7 +2,7 @@
 //! talk about the selected modpack without switching tabs or explaining which pack it is.
 
 use super::shell::{self, Icon};
-use super::{clipped, draw_cli_icon, draw_cover_image, hex, is_windows_ctrl_v_down, App, ChatAttachment, Palette, View};
+use super::{clipped, draw_cli_icon, draw_cover_image, is_windows_ctrl_v_down, App, ChatAttachment, Palette, View};
 use crate::storage::{self, Chat};
 use egui::{pos2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::sync::atomic::Ordering;
@@ -89,7 +89,6 @@ Mods installed now: {}\n\
 pub(super) struct PackChatState {
     /// `None` = automatic (open when Instalados has enough width); `Some(b)` = person's choice.
     pub open: Option<bool>,
-    pub input: String,
     /// When `true`, shows an empty conversation and starts a new thread on the next send.
     pub fresh: bool,
     /// The modpack currently visible on Instalados (used by embedded actions and file drop).
@@ -112,7 +111,7 @@ pub(super) fn norm(path: &str) -> String {
 
 /// Toggle pill rendered in the Instalados toolbar to open or close the modpack chat.
 pub(super) fn toggle_button(ui: &mut egui::Ui, p: &Palette, open: bool, has_messages: bool) -> bool {
-    let label = if open { "Chat do pack" } else { "Conversar sobre este pack" };
+    let label = "Chat do pack";
     let font = FontId::proportional(13.0);
     let text_w = ui.fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), p.text).size().x);
     let dot_extra = if has_messages && !open { 10.0 } else { 0.0 };
@@ -172,10 +171,14 @@ impl App {
 
     /// Send `text` in the conversation bound to `pack` without disturbing the main Chat tab's selection.
     pub(super) fn send_about_pack(&mut self, text: String, pack: &PackInfo) {
+        self.send_pack_message(text, pack, false);
+    }
+
+    pub(super) fn send_pack_message(&mut self, text: String, pack: &PackInfo, from_draft: bool) {
         if self.running.is_some() {
             return;
         }
-        if text.trim().is_empty() && self.attachments.is_empty() {
+        if text.trim().is_empty() && (!from_draft || self.attachments.is_empty()) {
             return;
         }
         let prev_chat_id = self.chats.get(self.current).map(|c| c.id.clone());
@@ -196,7 +199,7 @@ impl App {
             }
         };
         self.current = target_idx;
-        self.send_with(text, Some(pack));
+        self.send_with(text, Some(pack), from_draft);
         let sent = self
             .chats
             .get(self.current)
@@ -223,6 +226,7 @@ impl App {
 
     /// Right-hand conversation panel bound to `pack`, shown inside the Instalados tab.
     pub(super) fn pack_chat_panel(&mut self, ui: &mut egui::Ui, p: &Palette, pack: &PackInfo) {
+        self.pack_draft(pack);
         let existing_idx = self.pack_chat_index(&pack.game_dir);
         let active_idx = if self.shell.pack.fresh { None } else { existing_idx };
         let active_chat_id = active_idx.map(|i| self.chats[i].id.clone());
@@ -237,6 +241,7 @@ impl App {
             .unwrap_or(false);
 
         let mut send_prompt: Option<String> = None;
+        let mut submit_draft = false;
         let mut stop_now = false;
         let mut start_fresh = false;
         let mut resume_prev = false;
@@ -331,10 +336,7 @@ impl App {
                         ui.with_layout(Layout::top_down(Align::Min), |ui| {
                             if focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
                                 if !running_here && !running_other {
-                                    let t = std::mem::take(&mut self.shell.pack.input);
-                                    if !t.trim().is_empty() || !self.attachments.is_empty() {
-                                        send_prompt = Some(t);
-                                    }
+                                    submit_draft = true;
                                 }
                             }
                             // Ctrl+V clipboard image paste while typing inside the pack chat
@@ -369,7 +371,7 @@ impl App {
 
                             if !self.attachments.is_empty() {
                                 let mut remove_att: Option<usize> = None;
-                                let att_snapshot: Vec<ChatAttachment> = self.attachments.clone();
+                                let att_snapshot: Vec<ChatAttachment> = std::mem::take(&mut self.attachments);
                                 let mut img_texs: Vec<Option<(egui::TextureId, [usize; 2])>> = Vec::with_capacity(att_snapshot.len());
                                 for att in &att_snapshot {
                                     if let Some(img) = &att.image {
@@ -415,6 +417,7 @@ impl App {
                                         }
                                     }
                                 });
+                                self.attachments = att_snapshot;
                                 if let Some(i) = remove_att {
                                     self.attachments.remove(i);
                                 }
@@ -422,7 +425,7 @@ impl App {
                             }
 
                             let te = ui.add(
-                                egui::TextEdit::multiline(&mut self.shell.pack.input)
+                                egui::TextEdit::multiline(&mut self.input)
                                     .id(id)
                                     .hint_text(RichText::new("Pergunte ou peça mudanças neste modpack…").color(p.muted))
                                     .desired_rows(2)
@@ -486,21 +489,21 @@ impl App {
                                 }
 
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let can_send = (!self.shell.pack.input.trim().is_empty() || !self.attachments.is_empty()) && self.running.is_none();
+                                    let can_send = (!self.input.trim().is_empty() || !self.attachments.is_empty()) && self.running.is_none();
                                     let (send_rect, send_resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
                                     let send_fill = if running_here {
                                         p.danger.gamma_multiply(0.85)
                                     } else if can_send {
                                         p.accent
                                     } else {
-                                        hex(0x2b2b32)
+                                        p.subtle
                                     };
                                     ui.painter().circle_filled(send_rect.center(), 15.0, send_fill);
                                     if running_here {
                                         ui.painter().rect_filled(Rect::from_center_size(send_rect.center(), Vec2::splat(9.0)), CornerRadius::same(2), Color32::WHITE);
                                     } else {
                                         let c = send_rect.center();
-                                        let stroke = Stroke::new(1.9_f32, if can_send { Color32::WHITE } else { p.muted });
+                                        let stroke = Stroke::new(1.9_f32, if can_send { p.on_accent } else { p.muted });
                                         ui.painter().line_segment([c + Vec2::new(0.0, 5.0), c + Vec2::new(0.0, -5.0)], stroke);
                                         ui.painter().line_segment([c + Vec2::new(-4.5, -0.5), c + Vec2::new(0.0, -5.0)], stroke);
                                         ui.painter().line_segment([c + Vec2::new(4.5, -0.5), c + Vec2::new(0.0, -5.0)], stroke);
@@ -513,7 +516,7 @@ impl App {
                                         if running_here {
                                             stop_now = true;
                                         } else if can_send {
-                                            send_prompt = Some(std::mem::take(&mut self.shell.pack.input));
+                                            submit_draft = true;
                                         }
                                     }
 
@@ -572,13 +575,14 @@ impl App {
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
                             ui.set_width(body_w);
-                            let items = self.chats[ci].items.clone();
+                            let items = std::mem::take(&mut self.chats[ci].items);
                             for (k, item) in items.iter().enumerate() {
                                 if let Some(prompt) = self.draw_item(ui, 10_000 + k, item, p, body_w) {
                                     send_prompt = Some(prompt);
                                 }
                                 ui.add_space(6.0);
                             }
+                            self.chats[ci].items = items;
                             if running_here {
                                 ui.horizontal(|ui| {
                                     ui.add(egui::Spinner::new().size(15.0).color(p.accent));
@@ -693,7 +697,9 @@ impl App {
         if close_panel {
             self.shell.pack.open = Some(false);
         }
-        if let Some(prompt) = send_prompt {
+        if submit_draft {
+            self.send_pack_message(self.input.clone(), pack, true);
+        } else if let Some(prompt) = send_prompt {
             self.send_about_pack(prompt, pack);
         }
     }

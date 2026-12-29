@@ -17,11 +17,12 @@ const RAIL_W: f32 = 312.0;
 const NARROW: f32 = 900.0;
 /// From this window width the home screen gets the Monitor column.
 pub(super) const RAIL_FROM: f32 = 1340.0;
-const SUBTITLE: &str = "É só descrever como você quer mudar o Minecraft. A sua IA procura, instala e conserta.";
+
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Icon {
     Home,
+    Search,
     Grid,
     Calendar,
     Port,
@@ -36,6 +37,7 @@ pub(super) enum Icon {
     Image,
     Expand,
     Close,
+    Trash,
 }
 
 #[derive(Clone, Default)]
@@ -51,6 +53,7 @@ pub(super) struct Shell {
     pub collapsed: bool,
     pub pack: super::pack_chat::PackChatState,
     stats: Option<(Instant, usize, HomeStats)>,
+    landscape: Option<egui::TextureHandle>,
     total_ram_gb: u64,
     mon_last: Option<Instant>,
     cpu_prev: Option<(u64, u64)>,
@@ -73,6 +76,7 @@ impl Shell {
             collapsed: false,
             pack: super::pack_chat::PackChatState::default(),
             stats: None,
+            landscape: None,
             total_ram_gb: crate::hosting::total_ram_gb(),
             mon_last: None,
             cpu_prev: None,
@@ -377,6 +381,10 @@ pub(super) fn draw_icon(painter: &egui::Painter, c: Pos2, icon: Icon, col: Color
             painter.add(egui::Shape::line(vec![v(-5.5, -2.5), v(-5.5, 6.5), v(5.5, 6.5), v(5.5, -2.5)], s));
             painter.rect_filled(Rect::from_min_max(v(-1.6, 2.0), v(1.6, 6.5)), CornerRadius::same(1), col);
         }
+        Icon::Search => {
+            painter.circle_stroke(v(-1.5, -1.5), 5.9, s);
+            painter.line_segment([v(2.8, 2.8), v(7.6, 7.6)], s);
+        }
         Icon::Grid => {
             for (dx, dy) in [(-3.8, -3.8), (3.8, -3.8), (-3.8, 3.8), (3.8, 3.8)] {
                 painter.rect_stroke(Rect::from_center_size(v(dx, dy), Vec2::splat(5.6)), CornerRadius::same(2), s, StrokeKind::Middle);
@@ -449,6 +457,14 @@ pub(super) fn draw_icon(painter: &egui::Painter, c: Pos2, icon: Icon, col: Color
             painter.line_segment([v(-0.5, 0.5), v(6.0, -6.0)], s);
             painter.add(egui::Shape::line(vec![v(1.5, -6.0), v(6.0, -6.0), v(6.0, -1.5)], s));
         }
+        Icon::Trash => {
+            painter.line_segment([v(-7.0, -4.5), v(7.0, -4.5)], s);
+            painter.line_segment([v(-2.0, -7.0), v(2.0, -7.0)], s);
+            painter.add(egui::Shape::line(vec![v(-5.0, -4.5), v(-4.0, 6.5), v(4.0, 6.5), v(5.0, -4.5)], s));
+            for x in [-1.5, 1.5] {
+                painter.line_segment([v(x, -1.5), v(x, 3.5)], s);
+            }
+        }
         Icon::Close => {
             painter.line_segment([v(-4.5, -4.5), v(4.5, 4.5)], s);
             painter.line_segment([v(4.5, -4.5), v(-4.5, 4.5)], s);
@@ -471,23 +487,17 @@ fn nav_row(ui: &mut egui::Ui, p: &Palette, icon: Icon, label: &str, badge: Optio
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::click());
     let painter = ui.painter();
-    if selected {
-        painter.rect_filled(rect, CornerRadius::same(8), p.subtle);
-        // The green mark sits in the sidebar's margin, outside the row's own area.
-        let mut edge = painter.clone();
-        edge.set_clip_rect(ui.ctx().screen_rect());
-        let bar = Rect::from_center_size(pos2(rect.min.x - 8.0, rect.center().y), Vec2::new(3.0, 18.0));
-        edge.rect_filled(bar, CornerRadius::same(2), p.accent);
-    } else if resp.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(8), p.soft);
+    let hot = resp.hovered() || resp.has_focus();
+    if selected || hot {
+        painter.rect_filled(rect, 9, if selected { p.accent_bg } else { p.subtle });
     }
-    let col = if selected { p.text } else if resp.hovered() { p.secondary } else { p.muted };
+    let col = if selected { p.accent } else if hot { p.text } else { p.muted };
     if compact {
         draw_icon(painter, rect.center(), icon, col);
     } else {
         draw_icon(painter, pos2(rect.min.x + 20.0, rect.center().y), icon, col);
-        let text_col = if selected { p.text } else { p.secondary };
-        let g = clipped(ui, label, 14.0, text_col, w - 90.0, 1, false);
+        let text_col = if selected { p.accent } else if hot { p.text } else { p.secondary };
+        let g = clipped(ui, label, 14.5, text_col, w - if badge.is_some() {76.0} else {46.0}, 1, false);
         let pos = pos2(rect.min.x + 40.0, rect.center().y - g.size().y / 2.0);
         if selected {
             bold(ui.painter(), pos, g, text_col);
@@ -510,11 +520,16 @@ fn nav_row(ui: &mut egui::Ui, p: &Palette, icon: Icon, label: &str, badge: Optio
 fn section_label(ui: &mut egui::Ui, p: &Palette, label: &str, count: Option<usize>) -> Rect {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::hover());
-    let g = clipped(ui, label, 12.5, p.muted, w - 70.0, 1, false);
+    let text = egui::RichText::new(label.to_uppercase())
+        .font(super::medium_font(ui.ctx(), 11.0)).extra_letter_spacing(1.15).color(p.muted);
+    let g = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Truncate), w - 78.0, egui::TextStyle::Body);
     let gw = g.size().x;
     ui.painter().galley(pos2(rect.min.x + 8.0, rect.center().y - g.size().y / 2.0), g, p.muted);
     if let Some(n) = count {
-        ui.painter().text(pos2(rect.min.x + 14.0 + gw, rect.center().y), Align2::LEFT_CENTER, n.to_string(), FontId::proportional(11.5), p.muted);
+        let g = clipped(ui, &fmt_int(n), 11.0, p.secondary, 32.0, 1, false);
+        let tag = Rect::from_center_size(pos2(rect.min.x + 24.0 + gw, rect.center().y), Vec2::new(g.size().x + 11.0, 17.0));
+        ui.painter().rect_filled(tag, 6, p.subtle);
+        ui.painter().galley(tag.center() - g.size() * 0.5, g, p.secondary);
     }
     rect
 }
@@ -554,7 +569,7 @@ impl App {
         }
     }
 
-    fn ensure_detection(&mut self) {
+    pub(super) fn ensure_detection(&mut self) {
         if self.detection.is_none() {
             self.detection = Some(minecraft::detect_profiles(&minecraft::resolve_env(&self.prefs())));
             self.installed = None;
@@ -619,6 +634,7 @@ impl App {
     fn apply_nav(&mut self, a: NavAct) {
         match a {
             NavAct::Home => self.go_home(),
+            NavAct::View(View::Desk) => self.desk_target(super::desk::Tab::Diagnose),
             NavAct::View(v) => self.open_view(v),
             NavAct::Chat(i) => {
                 if i < self.chats.len() {
@@ -631,8 +647,7 @@ impl App {
             NavAct::Instance(i) => {
                 if self.profile_idx != i {
                     self.profile_idx = i;
-                    self.health_report = None;
-                    self.update_plan = None;
+                    self.invalidate_pack_checks();
                     self.installed_notice = None;
                     self.ram_cached = None;
                     self.ram_selected_gb = 0;
@@ -713,7 +728,7 @@ impl App {
     }
 
     fn nav_top(&mut self, ui: &mut egui::Ui, p: &Palette, compact: bool, narrow: bool, act: &mut Option<NavAct>) {
-        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.spacing_mut().item_spacing.y = 2.0;
         let w = ui.available_width();
         let (row, _) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::hover());
         if compact {
@@ -740,16 +755,18 @@ impl App {
                 *act = Some(NavAct::Toggle);
             }
         }
-        ui.add_space(12.0);
+        ui.add_space(8.0);
         let home_sel = self.view == View::Chat && self.chats[self.current].items.is_empty();
         if nav_row(ui, p, Icon::Home, "Início", None, home_sel, compact) {
             *act = Some(NavAct::Home);
         }
         let pages = [
-            (Icon::Grid, "Instalados", View::Installed),
+            (Icon::Search, "Buscar", View::Catalog),
+            (Icon::Grid, "Meus modpacks", View::Installed),
             (Icon::Calendar, "Calendário", View::Calendar),
-            (Icon::Port, "Portar", View::Port),
-            (Icon::Server, "Servidor", View::Server),
+            (Icon::Cube, "Diagnóstico", View::Desk),
+            (Icon::Port, "Migrar e compartilhar", View::Port),
+            (Icon::Server, "Servidores", View::Server),
             (Icon::Quests, "Missões", View::Quests),
         ];
         for (icon, label, v) in pages {
@@ -757,20 +774,22 @@ impl App {
                 *act = Some(NavAct::View(v));
             }
         }
-        ui.add_space(8.0);
+        let (rule, _) = ui.allocate_exact_size(Vec2::new(w, 14.0), Sense::hover());
+        ui.painter().line_segment([rule.left_center(), rule.right_center()], Stroke::new(1.0_f32, p.border_soft));
     }
 
     fn nav_lists(&mut self, ui: &mut egui::Ui, p: &Palette, compact: bool, stats: &HomeStats, act: &mut Option<NavAct>) {
         ui.spacing_mut().item_spacing.y = 2.0;
         let w = ui.available_width();
         // Conversations
-        let recent: Vec<(usize, String)> = self
+        let mut recent: Vec<(usize, String)> = self
             .chats
             .iter()
             .enumerate()
             .filter(|(_, c)| !c.items.is_empty())
             .map(|(i, c)| (i, c.title.clone()))
             .collect();
+        recent.sort_by_key(|(i,_)|!self.settings.pinned_chats.contains(&self.chats[*i].id));
         let running_id = self.running.as_ref().map(|r| r.chat_id.clone());
         if compact {
             ui.add_space(4.0);
@@ -799,7 +818,7 @@ impl App {
                 ui.painter().galley(pos2(r.min.x + 8.0, r.min.y + 2.0), g, p.muted);
             }
             for (i, title) in recent.iter().take(5) {
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
                 let sel = self.view == View::Chat && self.current == *i;
                 if sel {
                     ui.painter().rect_filled(rect, CornerRadius::same(8), p.subtle);
@@ -814,12 +833,12 @@ impl App {
                     ui.painter().circle_filled(dot, 3.5, p.accent.gamma_multiply(a));
                     ui.ctx().request_repaint_after(Duration::from_millis(60));
                 } else {
-                    ui.painter().circle_filled(dot, 2.5, if sel { p.secondary } else { p.border_focus });
+                    draw_icon(ui.painter(), dot, Icon::Chat, if sel { p.accent } else { p.muted });
                 }
                 let col = if sel { p.text } else { p.secondary };
-                let g = clipped(ui, title, 13.0, col, w - 36.0, 1, false);
-                ui.painter().galley(pos2(rect.min.x + 26.0, rect.center().y - g.size().y / 2.0), g, col);
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                let g = clipped(ui, title, 13.0, col, w - 38.0, 1, false);
+                ui.painter().galley(pos2(rect.min.x + 30.0, rect.center().y - g.size().y / 2.0), g, col);
+                if resp.on_hover_text(title).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     *act = Some(NavAct::Chat(*i));
                 }
             }
@@ -834,7 +853,7 @@ impl App {
         }
 
         // Instances
-        ui.add_space(22.0);
+        ui.add_space(12.0);
         self.ensure_pack_icons(ui.ctx());
         let profiles: Vec<(String, String, String, String)> = self
             .detection
@@ -850,7 +869,13 @@ impl App {
                         if let Some(v) = &pr.mc_version {
                             sub.push(v.clone());
                         }
-                        sub.push(loader_name(&pr.loader));
+                        let dupe=d.profiles.iter().enumerate().any(|(index,other)|index!=i && instance_name(other).chars().take(16).eq(name.chars().take(16)));
+                        if dupe {
+                            let owner=if pr.profile_name.starts_with("modrinth-"){"Modrinth"}
+                                else if pr.profile_name.starts_with("curseforge-"){"CurseForge"}
+                                else if pr.mods_dir.to_lowercase().contains("prism"){"Prism"}else{"Launcher"};
+                            sub.insert(0,owner.to_owned());
+                        } else {sub.push(loader_name(&pr.loader));}
                         sub.push(if mods == 1 { "1 mod".into() } else { format!("{} mods", fmt_int(mods)) });
                         (name, sub.join(" · "), pr.loader.clone(), Self::pack_icon_key(pr))
                     })
@@ -858,7 +883,7 @@ impl App {
             })
             .unwrap_or_default();
         if !compact {
-            let head = section_label(ui, p, "Minhas instâncias", (!profiles.is_empty()).then_some(profiles.len()));
+            let head = section_label(ui, p, "Instâncias", (!profiles.is_empty()).then_some(profiles.len()));
             let more = Rect::from_center_size(pos2(head.max.x - 12.0, head.center().y), Vec2::splat(24.0));
             if icon_button(ui, more, egui::Id::new("nav_instances"), Icon::Grid, p, "Ver tudo em Instalados") {
                 *act = Some(NavAct::View(View::Installed));
@@ -873,7 +898,7 @@ impl App {
             ui.painter().line_segment([pos2(r.min.x + 10.0, r.center().y), pos2(r.max.x - 10.0, r.center().y)], Stroke::new(1.0_f32, p.border_soft));
         }
         for (i, (name, sub, loader, ico_key)) in profiles.iter().enumerate() {
-            let h = if compact { 40.0 } else { 44.0 };
+            let h = if compact { 40.0 } else { 42.0 };
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
             let sel = self.view == View::Installed && self.profile_idx == i;
             if sel {
@@ -891,7 +916,8 @@ impl App {
                 let g = clipped(ui, sub, 11.5, p.muted, w - 50.0, 1, false);
                 ui.painter().galley(pos2(rect.min.x + 43.0, rect.min.y + 24.0), g, p.muted);
             }
-            let resp = resp.on_hover_text(format!("{name}\n{sub}"));
+            let loc=self.detection.as_ref().and_then(|d|d.profiles.get(i)).map(|pr|pr.mods_dir.as_str()).unwrap_or("");
+            let resp = resp.on_hover_text(format!("{name}\n{sub}\n{loc}"));
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 *act = Some(NavAct::Instance(i));
             }
@@ -900,13 +926,13 @@ impl App {
     }
 
     fn nav_bottom(&mut self, ui: &mut egui::Ui, p: &Palette, compact: bool, act: &mut Option<NavAct>) {
-        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.spacing_mut().item_spacing.y = 2.0;
         ui.add_space(4.0);
         if nav_row(ui, p, Icon::Settings, "Configurações", None, self.view == View::Settings, compact) {
             *act = Some(NavAct::View(View::Settings));
         }
         let w = ui.available_width();
-        let (line, _) = ui.allocate_exact_size(Vec2::new(w, 12.0), Sense::hover());
+        let (line, _) = ui.allocate_exact_size(Vec2::new(w, 8.0), Sense::hover());
         ui.painter().line_segment(
             [pos2(line.min.x - 2.0, line.center().y), pos2(line.max.x + 2.0, line.center().y)],
             Stroke::new(1.0_f32, p.border_soft),
@@ -935,8 +961,8 @@ impl App {
         if !compact {
             let g = clipped(ui, &label, 13.0, p.text, w - 52.0, 1, false);
             bold(ui.painter(), pos2(rect.min.x + 44.0, rect.min.y + 6.0), g, p.text);
-            let sub = if ready { "Sua IA · pronta" } else { "Escolha a sua IA" };
-            let g = clipped(ui, sub, 11.5, p.muted, w - 52.0, 1, false);
+            let sub = if ready { "IA em uso" } else { "Escolher provedor" };
+            let g = clipped(ui, sub, 11.5, if ready { p.accent } else { p.muted }, w - 52.0, 1, false);
             ui.painter().galley(pos2(rect.min.x + 44.0, rect.min.y + 24.0), g, p.muted);
         }
         let tip = if ready { format!("{label}\nTrocar de IA ou de modelo nas Configurações") } else { "Escolher a sua IA nas Configurações".to_string() };
@@ -947,208 +973,115 @@ impl App {
 
     // ---------- home hero ----------
 
-    fn headline_job(&self, p: &Palette, size: f32, wrap: f32) -> egui::text::LayoutJob {
-        // A fixed word: the mode's own, or "mods" when no mode is picked.
-        let word = match super::MODES.iter().find(|m| m.0 == self.mode && !m.0.is_empty()) {
-            Some(m) => m.2,
-            None => "mods",
-        };
-        let (a, b) = match self.mode.as_str() {
-            "custom_pack" => ("Qual ", " você quer montar?"),
-            "settings" => ("Quais ", " você quer ajustar?"),
-            "crash" => ("Qual ", " você quer corrigir?"),
-            _ => ("Quais ", " você quer instalar?"),
-        };
-        let mut job = egui::text::LayoutJob::default();
-        job.wrap.max_width = wrap;
-        let f = |c: Color32| egui::TextFormat { font_id: FontId::proportional(size), color: c, ..Default::default() };
-        job.append(a, 0.0, f(p.text));
-        job.append(word, 0.0, f(p.text));
-        job.append(b, 0.0, f(p.text));
-        job
+    /// The landscape is embedded so the welcome screen also works offline. Fit its
+    /// full height on the right, fading the left edge under the text.
+    fn landscape(&mut self, ui: &egui::Ui, rect: Rect) {
+        let bg = hex(0x14233e);
+        let painter = ui.painter();
+        painter.rect_filled(rect, 15, bg);
+        let tex = self.shell.landscape.get_or_insert_with(|| {
+            let img = image::load_from_memory(include_bytes!("../../assets/vale.png")).expect("embedded landscape");
+            // Some renderers cap textures at 2048 px, below the artwork's native width.
+            let limit = ui.ctx().input(|i| i.max_texture_side) as u32;
+            let img = if img.width().max(img.height()) > limit {
+                img.thumbnail(limit, limit)
+            } else {
+                img
+            }.into_rgba8();
+            let size = [img.width() as usize, img.height() as usize];
+            ui.ctx().load_texture("vale", egui::ColorImage::from_rgba_unmultiplied(size, &img), egui::TextureOptions::LINEAR)
+        });
+        let width = (rect.height() * tex.aspect_ratio()).min(rect.width() - 16.0);
+        let art = Rect::from_min_max(pos2(rect.right() - width, rect.top()), rect.max);
+        egui::Image::new(egui::load::SizedTexture::new(tex.id(), art.size()))
+            .corner_radius(CornerRadius { nw: 0, sw: 0, ne: 15, se: 15 })
+            .paint_at(ui, art);
+
+        let mut fade = egui::Mesh::default();
+        for (x, opacity) in [(0.0, 1.0), (0.32, 0.77), (0.49, 0.26), (0.62, 0.0)] {
+            let x = art.left() + x * width;
+            fade.colored_vertex(pos2(x, art.top()), bg.gamma_multiply(opacity));
+            fade.colored_vertex(pos2(x, art.bottom()), bg.gamma_multiply(opacity));
+        }
+        for i in [0, 2, 4] {
+            fade.add_triangle(i, i + 1, i + 2);
+            fade.add_triangle(i + 1, i + 2, i + 3);
+        }
+        painter.add(fade);
+        painter.rect_stroke(rect, 15, Stroke::new(1.0_f32, Color32::from_white_alpha(13)), StrokeKind::Inside);
     }
 
-    /// The big card at the top of the home screen: headline, quick numbers and a drawing.
     pub(super) fn hero(&mut self, ui: &mut egui::Ui, w: f32, compact: bool) {
-        let p = self.pal();
         let stats = self.home_stats();
-        let illus = w >= 820.0;
-        let left_w = if illus { w - 240.0 } else { w };
-        let pad = 24.0;
-        let job = self.headline_job(&p, if compact { 27.0 } else { 30.0 }, left_w - pad * 2.0);
-        let title = ui.fonts(|f| f.layout_job(job));
-        let sub = ui.fonts(|f| f.layout(SUBTITLE.to_string(), FontId::proportional(14.0), p.muted, left_w - pad * 2.0));
-        let card_h = if compact { 80.0 } else { 88.0 };
-        let top = if compact { 24.0 } else { 28.0 };
-        let gap = if compact { 16.0 } else { 24.0 };
-        let h = (top + title.size().y + 8.0 + sub.size().y + gap + card_h + 24.0).max(if illus { 216.0 } else { 0.0 });
+        let h = (w * 0.22).clamp(136.0, if compact { 154.0 } else { 206.0 });
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
-        let painter = ui.painter_at(rect.expand(1.0));
-        painter.rect(rect, CornerRadius::same(16), p.soft, Stroke::new(1.0_f32, p.border), StrokeKind::Inside);
-        if illus {
-            let art = Rect::from_min_max(pos2(rect.max.x - 240.0, rect.min.y), rect.max);
-            self.hero_art(ui, &painter, art, &p);
-        }
-        let tpos = pos2(rect.min.x + pad, rect.min.y + top);
-        let th = title.size().y;
-        bold(&painter, tpos, title, p.text);
-        painter.galley(pos2(rect.min.x + pad, tpos.y + th + 8.0), sub, p.muted);
+        self.landscape(ui, rect);
+        let painter = ui.painter();
+        let x = rect.left() + (w * 0.038).clamp(22.0, 36.0);
+        let y = rect.center().y;
+        let mint = hex(0x7ef4bf);
+        let overline_y = y - h * 0.255;
+        draw_icon(painter, pos2(x + 7.0, overline_y), Icon::Cube, mint);
+        let label = match (self.settings.mc_version.as_str(), self.settings.loader.as_str()) {
+            ("", "") => "MINECRAFT".to_owned(),
+            ("", loader) => format!("MINECRAFT  /  {}", loader_name(loader).to_uppercase()),
+            (v, "") => format!("MINECRAFT  {v}"),
+            (v, loader) => format!("MINECRAFT  {v}  /  {}", loader_name(loader).to_uppercase()),
+        };
+        let label = egui::RichText::new(label).font(super::medium_font(ui.ctx(), 12.0)).extra_letter_spacing(1.5).color(mint);
+        let label = egui::WidgetText::from(label).into_galley(ui, Some(egui::TextWrapMode::Truncate), w * 0.46, egui::TextStyle::Body);
+        painter.galley(pos2(x + 23.0, overline_y - label.size().y / 2.0), label, mint);
 
-        // quick numbers
-        // Without the Monitor column (narrow windows) nothing has read the memory yet,
-        // so read it here: the figure must match the Monitor's ("31,8 GB", not "32 GB").
+        let title = super::MODES.iter().find(|m| m.0 == self.mode).unwrap_or(&super::MODES[0]).2;
+        let mut size = (w * 0.04).clamp(24.0, 37.0);
+        let mut g = painter.layout_no_wrap(title.into(), super::medium_font(ui.ctx(), size), Color32::WHITE);
+        let max_w = w * 0.525;
+        if g.size().x > max_w {
+            size *= max_w / g.size().x;
+            g = painter.layout_no_wrap(title.into(), super::medium_font(ui.ctx(), size), Color32::WHITE);
+        }
+        painter.galley(pos2(x - 1.0, y - 2.0 - g.size().y / 2.0), g, Color32::WHITE);
+
+        // Keep the numbers clickable without a second grid of cards.
         if self.shell.ram.is_none() {
             self.shell.sample();
         }
-        let ram_text = match self.shell.ram {
-            Some((_, total)) => fmt_gb(total),
-            None if self.shell.total_ram_gb > 0 => format!("{} GB", self.shell.total_ram_gb),
-            None => "—".into(),
-        };
-        let ram_total = self.shell.ram.map(|r| r.1).unwrap_or(self.shell.total_ram_gb * 1_073_741_824);
-        let ram_gb = (ram_total as f64 / 1_073_741_824.0).round() as u64;
+        let total = self.shell.ram.map(|r| r.1).unwrap_or(self.shell.total_ram_gb * 1_073_741_824);
+        let ram = if total == 0 { "—".into() } else { fmt_gb(total) };
+        let limit = minecraft::safe_client_ram_max_gb((total as f64 / 1_073_741_824.0).round() as u64);
         let chats = self.chats.iter().filter(|c| !c.items.is_empty()).count();
-        let tiles: Vec<(&str, String, String, Option<NavAct>)> = vec![
-            (
-                "Instâncias",
-                fmt_int(stats.instances),
-                if stats.instances == 0 { "nenhuma ainda".into() } else { "neste PC".into() },
-                Some(NavAct::View(View::Installed)),
-            ),
-            (
-                "Mods",
-                fmt_int(stats.mods_total),
-                match stats.instances {
-                    0 => "nenhum ainda".into(),
-                    1 => "em 1 instância".into(),
-                    n => format!("em {} instâncias", fmt_int(n)),
-                },
-                Some(NavAct::View(View::Installed)),
-            ),
-            ("Conversas", fmt_int(chats), "com a sua IA".into(), Some(NavAct::History)),
-            (
-                "Memória",
-                ram_text,
-                if ram_gb > 0 { format!("até {} GB no jogo", minecraft::safe_client_ram_max_gb(ram_gb)) } else { "sem leitura".into() },
-                None,
-            ),
+        let metrics = [
+            (fmt_int(stats.instances), if stats.instances == 1 { "instância" } else { "instâncias" }, "Ver instalações".into(), Some(NavAct::View(View::Installed))),
+            (fmt_int(stats.mods_total), if stats.mods_total == 1 { "mod" } else { "mods" }, "Ver mods instalados".into(), Some(NavAct::View(View::Installed))),
+            (fmt_int(chats), if chats == 1 { "conversa" } else { "conversas" }, "Abrir histórico".into(), Some(NavAct::History)),
+            (ram, "RAM", if total == 0 { "Memória indisponível".into() } else { format!("Até {limit} GB para o jogo") }, None),
         ];
-        let inner = left_w - pad * 2.0;
-        let n = (((inner + 8.0) / 128.0).floor() as usize).clamp(2, tiles.len());
-        let cw = (inner - (n - 1) as f32 * 8.0) / n as f32;
-        let ty = rect.max.y - 24.0 - card_h;
-        let inset = if compact { 12.0 } else { 14.0 };
-        let mut act = None;
-        for (i, (label, value, note, a)) in tiles.into_iter().take(n).enumerate() {
-            let r = Rect::from_min_size(pos2(rect.min.x + pad + i as f32 * (cw + 8.0), ty), Vec2::new(cw, card_h));
-            let resp = ui.interact(r, ui.id().with(("hero_stat", i)), if a.is_some() { Sense::click() } else { Sense::hover() });
-            let hovered = resp.hovered() && a.is_some();
-            painter.rect(
-                r,
-                CornerRadius::same(10),
-                if hovered { p.subtle } else { p.bg },
-                Stroke::new(1.0_f32, if hovered { p.border_focus } else { p.border }),
-                StrokeKind::Inside,
-            );
-            let tx = r.min.x + 16.0;
-            let lg = clipped(ui, label, 12.5, p.secondary, cw - 32.0, 1, false);
-            let lh = lg.size().y;
-            painter.galley(pos2(tx, r.min.y + inset), lg, p.secondary);
-            let ng = clipped(ui, &note, 11.5, p.muted, cw - 32.0, 1, false);
-            let nh = ng.size().y;
-            painter.galley(pos2(tx, r.max.y - inset - nh), ng, p.muted);
-            let vg = ui.fonts(|f| f.layout_no_wrap(value, FontId::proportional(if compact { 22.0 } else { 24.0 }), p.text));
-            let mid_top = r.min.y + inset + lh;
-            let mid_bot = r.max.y - inset - nh;
-            bold(&painter, pos2(tx, mid_top + ((mid_bot - mid_top - vg.size().y) / 2.0).max(0.0)), vg, p.text);
-            if a.is_some() && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                act = a;
+        let sy = y + h * 0.25;
+        let mut sx = x;
+        let gap = (w * 0.032).clamp(16.0, 32.0);
+        let size = if w < 680.0 { 12.0 } else if w < 800.0 { 13.0 } else { 14.0 };
+        for (i, (number, name, tip, action)) in metrics.into_iter().enumerate() {
+            let value = painter.layout_no_wrap(number, super::medium_font(ui.ctx(), size), Color32::WHITE);
+            let name = painter.layout_no_wrap(name.into(), FontId::proportional(size), hex(0xccdbf0));
+            let width = value.size().x + 4.0 + name.size().x;
+            let sr = Rect::from_min_size(pos2(sx, sy - 13.0), Vec2::new(width, 26.0)).expand2(Vec2::new(6.0, 0.0));
+            let sense = if action.is_some() { Sense::click() } else { Sense::hover() };
+            let resp = ui.interact(sr, ui.id().with(("hero_stat", i)), sense).on_hover_text(tip);
+            if let Some(a) = action {
+                if resp.hovered() || resp.has_focus() {
+                    painter.rect_filled(sr, 6, Color32::from_white_alpha(25));
+                }
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.apply_nav(a);
+                }
             }
-        }
-        if let Some(a) = act {
-            self.apply_nav(a);
-        }
-    }
-
-    /// A grass block and, when there is a real instance, a small "ready" card; drawn on the right of the hero.
-    fn hero_art(&self, ui: &egui::Ui, painter: &egui::Painter, art: Rect, p: &Palette) {
-        let first = self.detection.as_ref().and_then(|d| d.profiles.first());
-        // The instance card: text sized first so the block can be placed above it.
-        let card = first.map(|pr| {
-            let name = instance_name(pr);
-            let loader = loader_name(&pr.loader);
-            let sub = match pr.mc_version.as_deref().filter(|v| !v.trim().is_empty()) {
-                Some(v) => format!("{v} · {loader}"),
-                None => loader,
-            };
-            let max_text = (art.width() - 32.0 - 40.0).max(40.0);
-            let g1 = clipped(ui, &name, 12.5, p.text, max_text, 1, false);
-            let g2 = clipped(ui, &sub, 11.0, p.muted, max_text, 1, false);
-            let cw = g1.size().x.max(g2.size().x) + 40.0;
-            let ch = 44.0;
-            let r = Rect::from_min_size(pos2(art.center().x - cw / 2.0, art.max.y - 20.0 - ch), Vec2::new(cw, ch));
-            (r, g1, g2)
-        });
-        // isometric grass block
-        let a = (art.height() * 0.24).clamp(38.0, 54.0);
-        let cy = match &card {
-            Some((r, _, _)) => (art.center().y - 16.0).min(r.min.y - 8.0 - a),
-            None => art.center().y,
-        };
-        let c = pos2(art.center().x, cy);
-        let k = 0.866 * a;
-        let top = pos2(c.x, c.y - a);
-        let right = pos2(c.x + k, c.y - a * 0.5);
-        let left = pos2(c.x - k, c.y - a * 0.5);
-        let bottom = pos2(c.x, c.y + a);
-        let right_b = pos2(c.x + k, c.y + a * 0.5);
-        let left_b = pos2(c.x - k, c.y + a * 0.5);
-        painter.add(egui::Shape::convex_polygon(vec![left, c, bottom, left_b], hex(0x8a5a35), Stroke::NONE));
-        painter.add(egui::Shape::convex_polygon(vec![c, right, right_b, bottom], hex(0x6c4428), Stroke::NONE));
-        let drip = a * 0.26;
-        painter.add(egui::Shape::convex_polygon(vec![left, c, c + Vec2::new(0.0, drip), left + Vec2::new(0.0, drip)], hex(0x4c9e44), Stroke::NONE));
-        painter.add(egui::Shape::convex_polygon(vec![c, right, right + Vec2::new(0.0, drip), c + Vec2::new(0.0, drip)], hex(0x3d8437), Stroke::NONE));
-        painter.add(egui::Shape::convex_polygon(vec![top, right, c, left], hex(0x62c457), Stroke::NONE));
-        // a few darker pixels on the dirt, lighter ones on the grass
-        let px = a * 0.12;
-        for (fx, fy, col) in [
-            (-0.55, 0.15, 0x74492b),
-            (-0.3, 0.55, 0x74492b),
-            (-0.75, 0.45, 0x9b6a42),
-            (0.35, 0.3, 0x5a3820),
-            (0.6, 0.05, 0x7a4e2f),
-            (0.25, 0.7, 0x5a3820),
-        ] {
-            let pos = pos2(c.x + fx * k, c.y + fy * a);
-            painter.rect_filled(Rect::from_center_size(pos, Vec2::splat(px)), CornerRadius::ZERO, hex(col));
-        }
-        for (fx, fy) in [(-0.3, -0.55), (0.25, -0.62), (0.05, -0.35), (-0.05, -0.8)] {
-            let pos = pos2(c.x + fx * k, c.y + fy * a);
-            painter.rect_filled(Rect::from_center_size(pos, Vec2::splat(px)), CornerRadius::ZERO, hex(0x74d468));
-        }
-        painter.add(egui::Shape::closed_line(vec![top, right, right_b, bottom, left_b, left], Stroke::new(1.0_f32, Color32::from_black_alpha(60))));
-
-        // the first real instance, ready to play (no shadow: just the page color and a hairline)
-        if let Some((rc, g1, g2)) = card {
-            painter.rect(rc, CornerRadius::same(10), p.bg, Stroke::new(1.0_f32, p.border), StrokeKind::Inside);
-            painter.circle_filled(pos2(rc.min.x + 16.0, rc.center().y), 3.5, p.accent);
-            let (h1, h2) = (g1.size().y, g2.size().y);
-            let ty = rc.center().y - (h1 + h2 + 2.0) / 2.0;
-            painter.galley(pos2(rc.min.x + 28.0, ty), g1, p.text);
-            painter.galley(pos2(rc.min.x + 28.0, ty + h1 + 2.0), g2, p.muted);
-        }
-    }
-
-    /// Section title on the home screen ("Ideias para começar", "Populares no Modrinth").
-    pub(super) fn home_section(&self, ui: &mut egui::Ui, p: &Palette, title: &str, note: &str) {
-        let w = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::hover());
-        let g = ui.fonts(|f| f.layout_no_wrap(title.to_string(), FontId::proportional(17.0), p.text));
-        let gw = g.size().x;
-        bold(ui.painter(), pos2(rect.min.x, rect.center().y - g.size().y / 2.0), g, p.text);
-        if !note.is_empty() {
-            let ng = clipped(ui, note, 12.5, p.muted, (w - gw - 16.0).max(40.0), 1, false);
-            ui.painter().galley(pos2(rect.min.x + gw + 12.0, rect.center().y - ng.size().y / 2.0 + 1.5), ng, p.muted);
+            if i > 0 {
+                painter.circle_filled(pos2(sx - gap * 0.5, sy), 1.4, hex(0x8498b5));
+            }
+            let nx = sx + value.size().x + 4.0;
+            painter.galley(pos2(sx, sy - value.size().y / 2.0), value, Color32::WHITE);
+            painter.galley(pos2(nx, sy - name.size().y / 2.0), name, Color32::WHITE);
+            sx += width + gap;
         }
     }
 
@@ -1163,7 +1096,7 @@ impl App {
             .exact_width(RAIL_W)
             .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin { left: 0, right: 24, top: 16, bottom: 12 }))
+            .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin { left: 0, right: 24, top: if ctx.screen_rect().height() < 712.0 { 18 } else { 24 }, bottom: 12 }))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().id_salt("rail_scroll").auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -1191,7 +1124,7 @@ impl App {
         let mut y = rect.min.y + pad;
         let g = painter.layout_no_wrap("Monitor".into(), FontId::proportional(16.0), p.text);
         bold(&painter, pos2(x0, y + 12.0 - g.size().y / 2.0), g, p.text);
-        let lg = painter.layout_no_wrap("ao vivo · a cada 2 s".into(), FontId::proportional(11.0), p.muted);
+        let lg = painter.layout_no_wrap("A cada 2 s".into(), FontId::proportional(11.0), p.muted);
         let lx = rect.max.x - pad - lg.size().x;
         painter.galley(pos2(lx, y + 12.0 - lg.size().y / 2.0), lg, p.muted);
         painter.circle_filled(pos2(lx - 8.0, y + 12.0), 3.0, p.accent);
@@ -1233,7 +1166,7 @@ impl App {
             painter.rect_filled(bar, CornerRadius::same(4), p.border);
             let frac = (used as f32 / total.max(1) as f32).clamp(0.0, 1.0);
             let used_r = Rect::from_min_size(bar.min, Vec2::new(iw * frac, 8.0));
-            painter.rect_filled(used_r, CornerRadius::same(4), p.secondary);
+            painter.rect_filled(used_r, CornerRadius::same(4), p.accent);
             if frac < 0.99 {
                 let free_r = Rect::from_min_max(pos2(used_r.max.x + 2.0, bar.min.y), bar.max);
                 painter.rect_filled(free_r, CornerRadius::same(4), p.border_focus);
@@ -1243,7 +1176,7 @@ impl App {
             y += 8.0 + 12.0;
             // (swatch, label, value, value color)
             let rows = [
-                (Some(p.secondary), "Em uso agora", fmt_gb(used), p.text),
+                (Some(p.accent), "Em uso agora", fmt_gb(used), p.text),
                 (Some(p.border_focus), "Livre agora", fmt_gb(total.saturating_sub(used)), p.text),
                 (None, "O Minecraft pode usar", format!("até {game_gb} GB"), p.accent),
             ];
@@ -1262,7 +1195,7 @@ impl App {
         let w = ui.available_width();
         let pad = 16.0;
         let tips = [
-            (Icon::Image, "Cole um print do erro com Ctrl+V: a sua IA lê a imagem e conserta o modpack."),
+            (Icon::Image, "Cole um print do erro com Ctrl+V para pedir ajuda à IA."),
             (Icon::Grid, "Em Instalados, “Verificar” acha bibliotecas que faltam e mods repetidos."),
             (Icon::Cube, "Arraste um modpack .mrpack do Modrinth para a janela para instalar."),
         ];
@@ -1284,8 +1217,8 @@ impl App {
         for ((icon, _), g) in tips.iter().zip(galleys) {
             let rh = g.size().y.max(28.0);
             let ib = Rect::from_min_size(pos2(x0, y), Vec2::splat(28.0));
-            painter.rect_filled(ib, CornerRadius::same(8), p.subtle);
-            draw_icon(&painter, ib.center(), *icon, p.secondary);
+            painter.rect_filled(ib, CornerRadius::same(8), p.accent_bg);
+            draw_icon(&painter, ib.center(), *icon, p.accent);
             painter.galley(pos2(x0 + 40.0, y + (rh - g.size().y) / 2.0), g, p.secondary);
             y += rh + 12.0;
         }

@@ -49,7 +49,7 @@ pub fn preset(id: &str) -> &'static Preset {
     PRESETS.iter().find(|p| p.id == id).unwrap_or(&PRESETS[0])
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderConfig {
     pub base_url: String,
     pub api_key: String,
@@ -69,8 +69,12 @@ pub struct AiFavorite {
     pub model: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default)]
+    pub last_pack: String,
+    #[serde(default)]
+    pub pinned_chats: Vec<String>,
     pub provider: String,
     pub providers: BTreeMap<String, ProviderConfig>,
     /// Saved favourite AI shortcuts for instant switching in the chat bar.
@@ -97,6 +101,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            last_pack: String::new(),
+            pinned_chats: vec![],
             provider: "openai".into(),
             providers: BTreeMap::new(),
             favorites: vec![],
@@ -373,20 +379,91 @@ pub fn data_dir() -> PathBuf {
     dir
 }
 
-pub fn load_settings() -> Settings {
-    let path = data_dir().join("settings.json");
-    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
-}
+#[cfg(windows)]
+mod secrets;
 
-pub fn save_settings(s: &Settings) {
-    let dir = data_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(text) = serde_json::to_string_pretty(s) {
-        let tmp = dir.join("settings.json.tmp");
-        if std::fs::write(&tmp, text).is_ok() {
-            let _ = std::fs::rename(&tmp, dir.join("settings.json"));
+fn decode_settings(bytes: &[u8]) -> Result<(Settings, bool), String> {
+    let mut s: Settings = serde_json::from_slice(bytes).map_err(|_| "Configuração do Packpilot inválida.")?;
+    let mut migrate = false;
+    for cfg in s.providers.values_mut() {
+        if cfg.api_key.is_empty() { continue; }
+        #[cfg(windows)]
+        if let Some(hex) = cfg.api_key.strip_prefix(secrets::PREFIX) {
+            cfg.api_key = secrets::unlock(hex)?;
+        } else {
+            migrate = true;
+        }
+        #[cfg(not(windows))]
+        if cfg.api_key.starts_with("dpapi:v1:") {
+            return Err("Abra a configuração na conta original do Windows.".into());
         }
     }
+    Ok((s, migrate))
+}
+
+fn encode_settings(s: &Settings) -> Result<Vec<u8>, String> {
+    #[cfg(windows)]
+    let s = {
+        let mut copy = s.clone();
+        for cfg in copy.providers.values_mut() {
+            if !cfg.api_key.is_empty() {
+                cfg.api_key = secrets::protect(&cfg.api_key)?;
+            }
+        }
+        copy
+    };
+    serde_json::to_vec_pretty(&s).map_err(|e| e.to_string())
+}
+
+pub fn read_settings() -> Result<(Settings, bool), String> {
+    match std::fs::read(data_dir().join("settings.json")) {
+        Ok(bytes) => decode_settings(&bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Settings::default(), false)),
+        Err(e) => Err(format!("Erro ao ler configurações. {e}")),
+    }
+}
+
+pub fn load_settings() -> Settings {
+    read_settings().map(|(s, _)| s).unwrap_or_default()
+}
+
+pub(crate) fn atomic_write(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let mut f = std::fs::File::create_new(&tmp)?;
+    let result = (|| {
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
+
+pub fn save_settings(s: &Settings) -> Result<(), String> {
+    let bytes = encode_settings(s)?;
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir).and_then(|_| atomic_write(&dir.join("settings.json"), &bytes))
+        .map_err(|e| format!("Erro ao salvar as configurações. {e}"))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn legacy_keys_migrate_and_bad_secrets_do_not_load_as_api_keys() {
+    let mut settings = Settings::default();
+    settings.current_mut().api_key = "fake-test-secret".into();
+    let (plain, migrate) = decode_settings(&serde_json::to_vec(&settings).unwrap()).unwrap();
+    assert!(migrate);
+    let protected = encode_settings(&plain).unwrap();
+    assert!(!String::from_utf8_lossy(&protected).contains("fake-test-secret"));
+    let (restored, migrate) = decode_settings(&protected).unwrap();
+    assert!(!migrate);
+    assert_eq!(restored, settings);
+    settings.current_mut().api_key = "dpapi:v1:01".into();
+    assert!(decode_settings(&serde_json::to_vec(&settings).unwrap()).is_err());
 }
 
 fn chats_dir() -> PathBuf {
@@ -415,7 +492,7 @@ pub fn save_chat(c: &Chat) {
     let dir = chats_dir();
     let _ = std::fs::create_dir_all(&dir);
     if let Ok(text) = serde_json::to_string(c) {
-        let _ = std::fs::write(dir.join(format!("{}.json", safe_id(&c.id))), text);
+        let _ = atomic_write(&dir.join(format!("{}.json", safe_id(&c.id))), text.as_bytes());
     }
 }
 

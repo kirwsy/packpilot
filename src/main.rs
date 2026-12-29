@@ -5,6 +5,7 @@ mod ai;
 mod app;
 mod app_update;
 mod backup;
+mod packs;
 mod calendar;
 mod cli;
 mod config;

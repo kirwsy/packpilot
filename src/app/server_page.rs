@@ -163,7 +163,7 @@ fn state_color(s: &State, p: &Palette) -> Color32 {
 }
 
 fn primary(label: &str, p: &Palette) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(label.to_string()).color(Color32::WHITE).strong()).fill(p.accent).min_size(Vec2::new(0.0, 32.0)).corner_radius(16)
+    egui::Button::new(RichText::new(label.to_string()).color(p.on_accent).strong()).fill(p.accent).min_size(Vec2::new(0.0, 32.0)).corner_radius(16)
 }
 
 fn ghost(label: &str, p: &Palette) -> egui::Button<'static> {
@@ -338,15 +338,15 @@ impl App {
                     ui.set_width(width);
                     ui.add_space(20.0);
                     ui.horizontal(|ui| {
-                        ui.heading(RichText::new("Servidor").strong());
+                        ui.heading(RichText::new("Servidores").strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             egui::Frame::new().fill(p.soft).stroke(Stroke::new(1.0_f32, p.border)).corner_radius(18).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 2.0;
                                     for (label, tab) in [("Conexão e portas", SrvTab::Network), ("Jogar sem servidor", SrvTab::Lan), ("Meus servidores", SrvTab::Servers)] {
                                         let sel = self.srv.tab == tab;
-                                        let b = egui::Button::new(RichText::new(label).size(13.0).color(if sel { p.text } else { p.muted }))
-                                            .fill(if sel { p.border } else { Color32::TRANSPARENT })
+                                        let b = egui::Button::new(RichText::new(label).size(13.0).color(if sel { p.accent } else { p.secondary }))
+                                            .fill(if sel { p.accent_bg } else { Color32::TRANSPARENT })
                                             .stroke(Stroke::NONE)
                                             .corner_radius(15)
                                             .min_size(Vec2::new(0.0, 28.0));

@@ -57,6 +57,7 @@ pub fn run(input: RunInput, tx: Sender<Event>, abort: Arc<AtomicBool>) {
     let RunInput { cfg, history, user_message, images, mc_version, loader, mode, ctx } = input;
     let mut msgs = drop_dangling_tool_calls(history);
     let before_this_run = msgs.clone();
+    let mut completed=Vec::<String>::new();
     let mut content = user_message;
     if let Some(note) = version_picker_note(&mc_version, &loader) {
         content.push_str("\n\n");
@@ -78,7 +79,7 @@ pub fn run(input: RunInput, tx: Sender<Event>, abort: Arc<AtomicBool>) {
 
     loop {
         if abort.load(Ordering::SeqCst) {
-            let _ = tx.send(Event::Done { history: before_this_run, note: Some("Parado.".into()) });
+            let _ = tx.send(Event::Done { history: if completed.is_empty(){before_this_run}else{drop_dangling_tool_calls(msgs)}, note: Some(if completed.is_empty(){"Parado.".into()}else{format!("Interrompido. Já concluído: {}", completed.join(" · "))}) });
             return;
         }
         let sent = compact(&msgs);
@@ -86,15 +87,15 @@ pub fn run(input: RunInput, tx: Sender<Event>, abort: Arc<AtomicBool>) {
             Ok(r) => r,
             Err(e) => {
                 if abort.load(Ordering::SeqCst) {
-                    let _ = tx.send(Event::Done { history: before_this_run, note: Some("Parado.".into()) });
+                    let _ = tx.send(Event::Done { history: if completed.is_empty(){before_this_run}else{drop_dangling_tool_calls(msgs)}, note: Some(if completed.is_empty(){"Parado.".into()}else{format!("Interrompido. Já concluído: {}", completed.join(" · "))}) });
                 } else {
-                    let _ = tx.send(Event::Failed { history: before_this_run, error: e });
+                    let _ = tx.send(Event::Failed { history: if completed.is_empty(){before_this_run}else{drop_dangling_tool_calls(msgs)}, error: e });
                 }
                 return;
             }
         };
         if abort.load(Ordering::SeqCst) {
-            let _ = tx.send(Event::Done { history: before_this_run, note: Some("Parado.".into()) });
+            let _ = tx.send(Event::Done { history: if completed.is_empty(){before_this_run}else{drop_dangling_tool_calls(msgs)}, note: Some(if completed.is_empty(){"Parado.".into()}else{format!("Interrompido. Já concluído: {}", completed.join(" · "))}) });
             return;
         }
         if !reply.text.trim().is_empty() {
@@ -143,7 +144,7 @@ pub fn run(input: RunInput, tx: Sender<Event>, abort: Arc<AtomicBool>) {
                 let on_preview = move |p: crate::storage::ModpackPreview| {
                     let _ = preview_tx.send(Event::ModpackPreview(p));
                 };
-                match tools::call_with_preview(&call.name, &call.args, &ctx, &progress, &on_preview) {
+                match tools::call_with_preview(&call.name, &call.args, &ctx, &progress, &on_preview, &|request|ask_person(&tx,request,&abort)) {
                     Ok(v) => {
                         let failed = v.get("success").and_then(|s| s.as_bool()) == Some(false);
                         (!failed, v.to_string())
@@ -151,7 +152,16 @@ pub fn run(input: RunInput, tx: Sender<Event>, abort: Arc<AtomicBool>) {
                     Err(e) => (false, serde_json::json!({"success": false, "error": e}).to_string()),
                 }
             };
-            let detail = tools::summarize(&call.name, ok, &text);
+            let mut detail = tools::summarize(&call.name, ok, &text);
+            if ok && tools::changes_pack(&call.name,&call.args) {
+                let label=tools::label(&call.name,&call.args);
+                let files=call.args["filenames"].as_array().map(|a|a.iter().filter_map(|v|v.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                let entry=format!("IA · {label} · {files} {detail}");
+                completed.push(entry.clone());
+                if let Some(root)=tools::pack_root(&call.args).filter(|r|r.join("mods").is_dir()){
+                    if let Err(e)=crate::packs::note(&root,entry){detail.push_str(&format!(" · {e}"));}
+                }
+            }
             let _ = tx.send(Event::ToolEnd { ok, detail });
             msgs.push(Msg::ToolResult { id: call.id, name: call.name, content: clip(&text, TOOL_RESULT_CHARS) });
         }

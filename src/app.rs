@@ -1,11 +1,15 @@
 //! The window, laid out like a dashboard: a sidebar with the pages, recent
 //! conversations, the person's Minecraft instances and the AI in use (shell.rs),
-//! a home screen with a hero of quick numbers, the message box, idea chips and
+//! a home screen with a landscape, the message box, quick actions and
 //! popular mods, and a Monitor column on wide windows. Settings is where the
 //! person picks their own AI.
 
 mod calendar_page;
+mod catalog;
+mod chat;
+mod desk;
 mod extras;
+mod home;
 mod installed_page;
 mod pack_chat;
 mod server_page;
@@ -24,35 +28,23 @@ use std::sync::Arc;
 
 const FALLBACK_VERSIONS: &[&str] = &["1.21.4", "1.21.3", "1.21.1", "1.20.6", "1.20.4", "1.20.1", "1.19.4", "1.19.2", "1.18.2", "1.16.5"];
 
-const SUGGESTIONS: &[&str] = &[
-    "Adicione waystones para viajar rápido",
-    "Me ache um bom modpack de tecnologia",
-    "Adicione shaders realistas",
-    "Texturas mais limpas e nítidas",
-    "Por que meu Minecraft fica crashando?",
-    PORT_CHIP,
-    SHARE_CHIP,
-    "Crie missões para o meu modpack",
-];
-
 /// This chip opens the "Mandar mundo para amigos" tab of the Portar page.
 const SHARE_CHIP: &str = "Mandar meu mundo para um amigo";
 
 /// This chip opens the "Portar" page instead of sending a message.
 const PORT_CHIP: &str = "Portar meu modpack e mundo para uma versão nova";
 
-/// (id, label in the picker, word in the headline) — matches original Modbot's 8 modes.
+/// Mode id, picker label and the matching question on the home screen.
 const MODES: &[(&str, &str, &str)] = &[
-    ("", "Auto", ""),
-    ("mods", "Mods", "mods"),
-    ("modpack", "Modpack", "modpacks"),
-    ("custom_pack", "Pack personalizado", "pack personalizado"),
-    ("shaders", "Shaders", "shaders"),
-    ("resourcepack", "Pacotes de textura", "pacotes de textura"),
-    ("settings", "Configurações e configs", "configurações"),
-    ("crash", "Corrigir crash", "crash"),
+    ("", "Auto", "Quais mods vamos instalar?"),
+    ("mods", "Mods", "Quais mods vamos instalar?"),
+    ("modpack", "Modpack", "Qual modpack vamos instalar?"),
+    ("custom_pack", "Pack personalizado", "Que pack vamos montar?"),
+    ("shaders", "Shaders", "Quais shaders vamos usar?"),
+    ("resourcepack", "Pacotes de textura", "Quais texturas vamos usar?"),
+    ("settings", "Configurações e configs", "O que vamos configurar?"),
+    ("crash", "Corrigir crash", "Qual erro vamos corrigir?"),
 ];
-
 
 #[derive(Clone)]
 struct PopularMod {
@@ -86,6 +78,7 @@ struct Palette {
     border_focus: Color32,
     accent: Color32,
     accent_bg: Color32,
+    on_accent: Color32,
     text: Color32,
     secondary: Color32,
     muted: Color32,
@@ -99,15 +92,27 @@ fn hex(c: u32) -> Color32 {
 impl Palette {
     fn new(dark: bool) -> Self {
         if dark {
-            Palette { bg: hex(0x111112), bar: hex(0x131315), soft: hex(0x18181b), subtle: hex(0x1e1e22), border: hex(0x26262b), border_soft: hex(0x1f1f23), border_focus: hex(0x3d3d46), accent: hex(0x5bc452), accent_bg: hex(0x172418), text: hex(0xf2f2f4), secondary: hex(0xb4b4bc), muted: hex(0x7c7c86), danger: hex(0xe5534b) }
+            Palette {
+                bg: hex(0x0e1118), bar: hex(0x12161e), soft: hex(0x191e29), subtle: hex(0x222a38),
+                border: hex(0x2b3444), border_soft: hex(0x242c3a), border_focus: hex(0x485970),
+                accent: hex(0x64e6b0), accent_bg: hex(0x18372f), on_accent: hex(0x092e25),
+                text: hex(0xf2f5fb), secondary: hex(0xc1cad8), muted: hex(0x94a1b7), danger: hex(0xff807c),
+            }
         } else {
-            Palette { bg: hex(0xffffff), bar: hex(0xfafafa), soft: hex(0xf7f7f7), subtle: hex(0xf3f3f3), border: hex(0xe5e5e8), border_soft: hex(0xf0f0f2), border_focus: hex(0xc9c9cf), accent: hex(0x469e3f), accent_bg: hex(0xf3f9ee), text: hex(0x1c1c1c), secondary: hex(0x4c4c54), muted: hex(0x6b6b6b), danger: hex(0xc93a32) }
+            Palette {
+                bg: hex(0xf4f6fa), bar: hex(0xfafbfd), soft: Color32::WHITE, subtle: hex(0xeef2f8),
+                border: hex(0xd9e0eb), border_soft: hex(0xe4e9f0), border_focus: hex(0x9cabc1),
+                accent: hex(0x007856), accent_bg: hex(0xdaf4e9), on_accent: Color32::WHITE,
+                text: hex(0x172031), secondary: hex(0x3c4c63), muted: hex(0x586880), danger: hex(0xb62b3e),
+            }
         }
     }
 }
 
 #[derive(PartialEq, Clone, Copy)]
 enum View {
+    Catalog,
+    Desk,
     Chat,
     Installed,
     Calendar,
@@ -307,6 +312,7 @@ struct InstalledCache {
     shaders: Vec<FileEntry>,
     packs: Vec<FileEntry>,
     snaps_count: usize,
+    snapshots: Vec<crate::backup::SnapshotInfo>,
     removals: Vec<crate::backup::RemovalInfo>,
     detected_mc: Option<String>,
     detected_loader: Option<String>,
@@ -348,14 +354,50 @@ struct LightboxState {
     index: usize,
 }
 
+struct PackTask<T> {
+    origin: String,
+    rx: Receiver<T>,
+}
+
+impl<T> PackTask<T> {
+    fn new(origin: &str, rx: Receiver<T>) -> Self {
+        Self { origin: origin.to_owned(), rx }
+    }
+
+    fn poll(slot: &mut Option<Self>, current: &str, ctx: &egui::Context) -> Option<T> {
+        let task = slot.as_ref()?;
+        if task.origin == current {
+            match task.rx.try_recv() {
+                Ok(value) => {
+                    *slot = None;
+                    return Some(value);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(120));
+                    return None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+        *slot = None;
+        None
+    }
+}
+
 pub struct App {
+    desk: desk::Desk,
     settings: Settings,
     saved_settings: Settings,
+    settings_error: Option<String>,
+    settings_readonly: bool,
+    migrate_settings: bool,
     chats: Vec<Chat>,
     current: usize,
     view: View,
     input: String,
     attachments: Vec<ChatAttachment>,
+    draft_key: String,
+    drafts: std::collections::HashMap<String, (String, Vec<ChatAttachment>)>,
     running: Option<Running>,
     progress: Option<String>,
     scroll_to_bottom: bool,
@@ -370,6 +412,7 @@ pub struct App {
     new_mods_rx: Option<Receiver<Vec<crate::calendar::NewModSpotlight>>>,
     new_mods_tex: Vec<Option<egui::TextureHandle>>,
     cal: calendar_page::CalendarPage,
+    catalog: catalog::Catalog,
     port: PortForm,
     quests: QuestViewer,
     show_ai_switcher: bool,
@@ -393,16 +436,17 @@ pub struct App {
     installed_notice: Option<(bool, String)>,
     installed_scroll_top: bool,
     pending_remove: Option<Pending>,
-    health_rx: Option<Receiver<crate::health::HealthReport>>,
+    health_rx: Option<PackTask<crate::health::HealthReport>>,
     health_report: Option<(String, crate::health::HealthReport)>,
     /// "Completar sozinho": missing libraries being installed in the background, and its result line.
-    libfix_rx: Option<Receiver<Result<serde_json::Value, String>>>,
+    libfix_rx: Option<PackTask<Result<serde_json::Value, String>>>,
     libfix_msg: Option<(String, bool)>,
     // 1-click Modrinth updater + snapshot backups (Installed page)
-    update_check_rx: Option<Receiver<Result<crate::updater::UpdatePlan, String>>>,
+    update_check_rx: Option<PackTask<Result<crate::updater::UpdatePlan, String>>>,
     update_plan: Option<(String, crate::updater::UpdatePlan)>,
-    update_apply_rx: Option<Receiver<Result<crate::updater::UpdateApplyResult, String>>>,
-    backup_busy_rx: Option<Receiver<Result<String, String>>>,
+    selected_updates: std::collections::HashSet<String>,
+    update_apply_rx: Option<PackTask<Result<crate::updater::UpdateApplyResult, String>>>,
+    backup_busy_rx: Option<PackTask<Result<String, String>>>,
     pending_restore: Option<(String, String, String)>,
     /// (game folder, removal) waiting for a yes before its kept files are deleted for good.
     pending_purge: Option<(String, crate::backup::RemovalInfo)>,
@@ -454,7 +498,7 @@ pub struct App {
     chat_images: std::collections::HashMap<String, ChatImageState>,
     chat_image_tx: std::sync::mpsc::Sender<(String, Option<(usize, usize, Vec<u8>)>)>,
     chat_image_rx: Receiver<(String, Option<(usize, usize, Vec<u8>)>)>,
-    paste_img_rx: Option<Receiver<(bool, Vec<storage::ImageAttachment>)>>,
+    paste_img_rx: Option<Receiver<(String, bool, Vec<storage::ImageAttachment>)>>,
     paste_notice: Option<String>,
     prev_ctrl_v: bool,
     last_paste_instant: Option<std::time::Instant>,
@@ -476,7 +520,17 @@ impl App {
                 egui::TextureOptions::LINEAR,
             )
         });
-        let mut settings = storage::load_settings();
+        let (mut settings, migrate_settings, settings_error) = match storage::read_settings() {
+            Ok((settings, migrate)) => (settings, migrate, None),
+            Err(e) => (Settings::default(), false, Some(format!("{e} Arquivo preservado. Salvamento desativado nesta sessão."))),
+        };
+        if screenshot.is_some() {
+            match std::env::var("MBL_THEME").as_deref() {
+                Ok("light") => settings.dark = false,
+                Ok("dark") => settings.dark = true,
+                _ => {}
+            }
+        }
         // Test switch, screenshots only: show a scratch Minecraft folder (same as for `--tool`).
         if let Some(d) = screenshot.as_ref().and_then(|_| std::env::var("MBL_MCDIR").ok()) {
             settings.launcher = "official".into();
@@ -498,7 +552,12 @@ impl App {
         });
         let crx_cli = crate::cli::probe_stream();
         let crx_models = crate::cli::fetch_live_models_stream();
-        let cli_models_catalog = storage::load_cli_models_cache();
+        let mut cli_models_catalog = storage::load_cli_models_cache();
+        if let Some(models) = cli_models_catalog.get_mut("cli_chatgpt") {
+            for model in models.iter_mut().filter(|m| m.id == "gpt-6.3-astra") {
+                model.label = "Astra 6.3".into();
+            }
+        }
         let is_api_provider = storage::preset(&settings.provider).format != storage::ApiFormat::Cli && settings.ai_ready();
         let initial_cli_sel = if crate::cli::cli_spec(&settings.provider).is_some() {
             settings.provider.clone()
@@ -561,13 +620,19 @@ impl App {
         // Ask GitHub once per start for a newer Packpilot (never during a screenshot check).
         let check_release = screenshot.is_none() && std::env::var("MBL_NO_UPDATE_CHECK").is_err();
         App {
+            desk: Default::default(),
             saved_settings: settings.clone(),
+            settings_readonly: settings_error.is_some(),
+            settings_error,
+            migrate_settings,
             settings,
             chats,
             current: 0,
             view: match env_view.as_deref() {
+                Some("desk") => View::Desk,
                 Some("settings") => View::Settings,
                 Some("installed") | Some("installed-chat") | Some("modmap") | Some("security") | Some("installed-quests") => View::Installed,
+                Some("catalog" | "catalog-packs") => View::Catalog,
                 Some("calendar") | Some("calendar-new") | Some("calendar-week") => View::Calendar,
                 Some("port") | Some("share") | Some("export") | Some("serverpack") => View::Port,
                 Some("server") | Some("server-lan") | Some("server-net") => View::Server,
@@ -576,6 +641,8 @@ impl App {
             },
             input: String::new(),
             attachments: vec![],
+            draft_key: String::new(),
+            drafts: Default::default(),
             running: None,
             progress: None,
             scroll_to_bottom: false,
@@ -589,6 +656,7 @@ impl App {
             new_mods: vec![],
             new_mods_rx: Some(nrx),
             new_mods_tex: vec![],
+            catalog: catalog::Catalog::new(env_view.as_deref() == Some("catalog-packs")),
             cal: {
                 let mut cp = calendar_page::CalendarPage::new(env_view.as_deref() == Some("calendar-new"));
                 if env_view.as_deref() == Some("calendar-week") {
@@ -642,6 +710,7 @@ impl App {
             libfix_msg: None,
             update_check_rx: None,
             update_plan: None,
+            selected_updates: Default::default(),
             update_apply_rx: None,
             backup_busy_rx: None,
             pending_restore: None,
@@ -762,8 +831,8 @@ impl App {
                 .cli_statuses
                 .iter()
                 .find(|s| s.id == self.settings.provider)
-                .map(|s| s.installed)
-                .unwrap_or(true);
+                .map(|s| s.installed && s.logged_in)
+                .unwrap_or(false);
         }
         self.settings.ai_ready()
     }
@@ -786,33 +855,39 @@ impl App {
         v.faint_bg_color = p.subtle;
         v.override_text_color = Some(p.text);
         v.hyperlink_color = p.accent;
-        v.selection.bg_fill = p.accent.gamma_multiply(0.45);
+        v.selection.bg_fill = p.accent.gamma_multiply(0.27);
         v.selection.stroke = Stroke::new(1.0_f32, p.accent);
         v.window_corner_radius = CornerRadius::same(12);
         v.window_stroke = Stroke::new(1.0_f32, p.border_soft);
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
             w.corner_radius = CornerRadius::same(8);
         }
+        v.widgets.noninteractive.fg_stroke.color = p.secondary;
+        v.widgets.inactive.fg_stroke.color = p.secondary;
+        v.widgets.hovered.fg_stroke.color = p.text;
+        v.widgets.active.fg_stroke.color = p.text;
+        v.widgets.open.fg_stroke.color = p.accent;
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border_soft);
         v.widgets.inactive.weak_bg_fill = p.subtle;
         v.widgets.inactive.bg_fill = p.subtle;
         v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
-        v.widgets.hovered.weak_bg_fill = p.subtle;
+        v.widgets.hovered.weak_bg_fill = p.border;
         v.widgets.hovered.bg_fill = p.subtle;
         v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.border_focus);
         v.widgets.active.weak_bg_fill = p.border;
         v.widgets.active.bg_fill = p.border;
-        v.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.border_focus);
+        v.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
         v.widgets.open.weak_bg_fill = p.subtle;
         v.widgets.open.bg_fill = p.subtle;
-        v.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.border);
+        v.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.accent);
         ctx.set_visuals(v);
+        let heading_family = medium_font(ctx, 23.0).family;
         ctx.style_mut(|s| {
             s.spacing.item_spacing = Vec2::new(8.0, 7.0);
             s.spacing.button_padding = Vec2::new(10.0, 5.0);
             s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.5));
             s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0));
-            s.text_styles.insert(egui::TextStyle::Heading, FontId::proportional(22.0));
+            s.text_styles.insert(egui::TextStyle::Heading, FontId::new(23.0, heading_family));
         });
     }
 
@@ -1111,13 +1186,18 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(90));
         }
         if let Some(rx) = &self.paste_img_rx {
-            if let Ok((explicit, imgs)) = rx.try_recv() {
+            if let Ok((origin, explicit, imgs)) = rx.try_recv() {
                 if !imgs.is_empty() {
-                    self.paste_notice = None;
+                    if origin == self.draft_key { self.paste_notice = None; }
                     for img in imgs {
                         let key = format!("file://{}", img.path);
                         self.ensure_chat_image(&key);
-                        self.attachments.push(ChatAttachment {
+                        let target = if origin == self.draft_key {
+                            &mut self.attachments
+                        } else {
+                            &mut self.drafts.entry(origin.clone()).or_default().1
+                        };
+                        target.push(ChatAttachment {
                             name: img.name.clone(),
                             path: img.path.clone(),
                             is_mrpack: false,
@@ -1126,7 +1206,7 @@ impl App {
                         });
                     }
                     ctx.request_repaint();
-                } else if explicit {
+                } else if explicit && origin == self.draft_key {
                     self.paste_notice = Some("Nenhuma imagem na área de transferência — tire um print (Win+Shift+S) e aperte Ctrl+V.".into());
                 }
                 self.paste_img_rx = None;
@@ -1208,1243 +1288,24 @@ impl App {
             self.running = None;
             self.pending_ai_confirm = None;
             self.progress = None;
+            self.invalidate_pack_checks();
             self.installed = None;
             self.detection = None;
         }
     }
 
-    fn attach_path(&mut self, path: &std::path::Path) {
-        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()) else { return };
-        let path_str = path.to_string_lossy().to_string();
-        if self.attachments.iter().any(|a| a.path == path_str) {
-            return;
-        }
-        if storage::is_image_extension(&name) {
-            if let Ok(img) = storage::persist_image_attachment(path) {
-                let key = format!("file://{}", img.path);
-                self.ensure_chat_image(&key);
-                self.attachments.push(ChatAttachment {
-                    name: img.name.clone(),
-                    path: img.path.clone(),
-                    is_mrpack: false,
-                    content: None,
-                    image: Some(img),
-                });
-            }
-            return;
-        }
-        let low = name.to_lowercase();
-        let is_mrpack = low.ends_with(".mrpack");
-        let is_text = low.ends_with(".txt")
-            || low.ends_with(".log")
-            || low.ends_with(".toml")
-            || low.ends_with(".json")
-            || low.ends_with(".cfg")
-            || low.ends_with(".properties")
-            || low.ends_with(".yml")
-            || low.ends_with(".yaml")
-            || low.ends_with(".snbt");
-        let content = if is_text {
-            std::fs::read_to_string(path).ok().map(|raw| {
-                // Keep tail for logs/crash reports (capped ~12 KB) so errors at the bottom are preserved
-                let chars: Vec<char> = raw.chars().collect();
-                if chars.len() <= 12_000 {
-                    raw
-                } else if low.ends_with(".log") {
-                    let tail: String = chars[chars.len() - 12_000..].iter().collect();
-                    format!("...[início omitido]...\n{tail}")
-                } else {
-                    let head: String = chars[..12_000].iter().collect();
-                    format!("{head}\n...[restante omitido]...")
-                }
-            })
-        } else {
-            None
-        };
-        self.attachments.push(ChatAttachment { name, path: path_str, is_mrpack, content, image: None });
-    }
-
-    fn try_paste_clipboard_image(&mut self, ctx: &egui::Context, explicit: bool) {
-        if self.paste_img_rx.is_some() {
-            return;
-        }
-        self.paste_notice = None;
-        let (tx, rx) = channel();
-        self.paste_img_rx = Some(rx);
-        let repaint_ctx = ctx.clone();
-        ctx.request_repaint();
-        std::thread::spawn(move || {
-            let imgs = grab_clipboard_images();
-            let _ = tx.send((explicit, imgs));
-            repaint_ctx.request_repaint();
-        });
-    }
-
-    fn send(&mut self, text: String) {
-        self.send_with(text, None);
-    }
-
-    /// Send a message in the current conversation. With `pack`, the AI is told which
-    /// modpack the person is talking about (from the Instalados tab), and works on it.
-    fn send_with(&mut self, text: String, pack: Option<&pack_chat::PackInfo>) {
-        let mut text = text.trim().to_string();
-        let attached = std::mem::take(&mut self.attachments);
-        if text.is_empty() && attached.is_empty() {
-            return;
-        }
-        if self.running.is_some() {
-            self.attachments = attached;
-            return;
-        }
-        if !self.ai_ready_live() {
-            self.attachments = attached;
-            self.view = View::Settings;
-            self.status = Some((false, "Conecte um provedor (ChatGPT, Claude, Gemini…) ou configure sua IA antes de conversar.".into()));
-            return;
-        }
-        let img_atts: Vec<storage::ImageAttachment> = attached.iter().filter_map(|a| a.image.clone()).collect();
-        let non_img: Vec<&ChatAttachment> = attached.iter().filter(|a| a.image.is_none()).collect();
-        if text.is_empty() {
-            if !img_atts.is_empty() {
-                text = "Analise esta imagem/print de erro e me diga o que aconteceu e como resolver.".into();
-            } else if non_img.iter().any(|a| a.is_mrpack) {
-                text = "Analise este modpack (.mrpack) anexado e me diga se quer importar.".into();
-            } else {
-                text = "Analise o arquivo anexado e me diga o que aconteceu ou como resolver.".into();
-            }
-        }
-        let mut visible_msg = text.clone();
-        let mut model_msg = text.clone();
-        if !non_img.is_empty() {
-            let names: Vec<&str> = non_img.iter().map(|a| a.name.as_str()).collect();
-            visible_msg.push_str(&format!("\n\nAnexos: {}", names.join(", ")));
-            for a in &non_img {
-                if let Some(body) = &a.content {
-                    model_msg.push_str(&format!(
-                        "\n\n<attached_file name=\"{}\" path=\"{}\">\n{}\n</attached_file>",
-                        a.name, a.path, body
-                    ));
-                } else {
-                    model_msg.push_str(&format!(
-                        "\n\n<attached_file name=\"{}\" path=\"{}\" type=\"{}\" />",
-                        a.name,
-                        a.path,
-                        if a.is_mrpack { "mrpack" } else { "binary" }
-                    ));
-                }
-            }
-        }
-        if let Some(pk) = pack {
-            model_msg.push_str(&pk.context_block());
-        }
-        let cfg = self.ai_config();
-        let prefs = self.prefs();
-        let (mc_version, loader, mode) = match pack {
-            Some(pk) => (pk.mc.clone().unwrap_or_default(), pk.loader.clone().unwrap_or_default(), String::new()),
-            None => (self.settings.mc_version.clone(), self.settings.loader.clone(), self.mode.clone()),
-        };
-        let chat = &mut self.chats[self.current];
-        if chat.items.is_empty() {
-            let full = match pack {
-                Some(pk) => format!("{}: {text}", pk.short_name()),
-                None => text.clone(),
-            };
-            chat.title = full.chars().take(42).collect::<String>();
-            if full.chars().count() > 42 {
-                chat.title.push('…');
-            }
-        }
-        if img_atts.is_empty() {
-            chat.items.push(Item::User(visible_msg));
-        } else {
-            chat.items.push(Item::UserMedia { text: visible_msg, images: img_atts.clone() });
-        }
-        let (tx, rx) = channel();
-        let abort = Arc::new(AtomicBool::new(false));
-        let input = RunInput {
-            cfg,
-            history: chat.history.clone(),
-            user_message: model_msg,
-            images: img_atts,
-            mc_version,
-            loader,
-            mode,
-            ctx: ToolCtx { prefs },
-        };
-        self.running = Some(Running { rx, abort: abort.clone(), chat_id: chat.id.clone() });
-        storage::save_chat(chat);
-        agent::spawn(input, tx, abort);
-        self.scroll_to_bottom = true;
-    }
-
-    /// Context selectors integrated into the message composer.
-    fn version_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        if self.detection.is_none() {
-            self.detection = Some(minecraft::detect_profiles(&minecraft::resolve_env(&self.prefs())));
-            self.installed = None;
-        }
-        let mut setups: Vec<(String, String)> = vec![];
-        if let Some(d) = &self.detection {
-            for pr in &d.profiles {
-                if let Some(v) = &pr.mc_version {
-                    let key = (v.clone(), pr.loader.clone());
-                    if !setups.contains(&key) {
-                        setups.push(key);
-                    }
-                }
-            }
-        }
-        // Narrow message boxes drop the "Versão" / "Loader" / "Modo" words so the AI button keeps its room.
-        let tight = ui.available_width() < 560.0;
-        hrow(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            if !tight {
-                ui.label(RichText::new("Versão").size(12.0).color(p.muted));
-            }
-            // When the labels are hidden (tight), "auto" values carry their own name so the three boxes stay distinguishable.
-            let v_text = if self.settings.mc_version.is_empty() {
-                if tight { "Versão auto".to_string() } else { "Auto".to_string() }
-            } else {
-                self.settings.mc_version.clone()
-            };
-            egui::ComboBox::from_id_salt("mcver").width(if tight { 96.0 } else { 82.0 }).height(380.0).selected_text(v_text).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.settings.mc_version, String::new(), "Auto");
-                if !setups.is_empty() {
-                    ui.label(RichText::new("Suas instalações").size(10.5).color(p.muted));
-                    for (v, l) in &setups {
-                        let sel = self.settings.mc_version == *v && self.settings.loader == *l;
-                        if ui.selectable_label(sel, format!("{v} · {}", loader_label(l))).clicked() {
-                            self.settings.mc_version = v.clone();
-                            self.settings.loader = l.clone();
-                        }
-                    }
-                }
-                ui.label(RichText::new("Todas as versões").size(10.5).color(p.muted));
-                for v in &self.versions {
-                    ui.selectable_value(&mut self.settings.mc_version, v.clone(), v);
-                }
-            })
-            .response
-            .on_hover_text("Versão do Minecraft");
-            ui.add_space(4.0);
-            if !tight {
-                ui.label(RichText::new("Loader").size(12.0).color(p.muted));
-            }
-            let loader_text = if tight && self.settings.loader.is_empty() { "Loader auto" } else { loader_label(&self.settings.loader) };
-            egui::ComboBox::from_id_salt("loader").width(if tight { 96.0 } else { 74.0 }).selected_text(loader_text).show_ui(ui, |ui| {
-                for id in ["", "fabric", "forge", "neoforge", "quilt"] {
-                    ui.selectable_value(&mut self.settings.loader, id.to_string(), loader_label(id));
-                }
-            })
-            .response
-            .on_hover_text("Loader (Fabric, Forge, NeoForge, Quilt)");
-            ui.add_space(4.0);
-            if !tight {
-                ui.label(RichText::new("Modo").size(12.0).color(p.muted));
-            }
-            let mode_text = if tight && self.mode.is_empty() { "Modo auto" } else { mode_label(&self.mode) };
-            egui::ComboBox::from_id_salt("mode").width(if tight { 88.0 } else { 78.0 }).selected_text(mode_text).show_ui(ui, |ui| {
-                for (id, label, _) in MODES {
-                    ui.selectable_value(&mut self.mode, id.to_string(), *label);
-                }
-            })
-            .response
-            .on_hover_text("O que você quer fazer");
-        });
-    }
-    fn history_window(&mut self, ctx: &egui::Context) {
-        if !self.show_history {
-            return;
-        }
-        let p = self.pal();
-        let mut open = true;
-        let mut select = None;
-        let mut delete = None;
-        egui::Window::new("Histórico")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::LEFT_TOP, [250.0, 110.0])
-            .show(ctx, |ui| {
-                ui.set_width(330.0);
-                let any = self.chats.iter().any(|c| !c.items.is_empty());
-                if !any {
-                    ui.label(RichText::new("Nenhuma conversa ainda.").color(p.muted));
-                }
-                egui::ScrollArea::vertical().max_height(440.0).show(ui, |ui| {
-                    for (i, c) in self.chats.iter().enumerate() {
-                        if c.items.is_empty() {
-                            continue;
-                        }
-                        ui.horizontal(|ui| {
-                            let w = ui.available_width() - 26.0;
-                            let resp = ui.add_sized([w, 28.0], egui::Button::new(RichText::new(&c.title).size(13.5)).selected(i == self.current).wrap_mode(egui::TextWrapMode::Truncate));
-                            if resp.clicked() {
-                                select = Some(i);
-                            }
-                            if ui.add(egui::Button::new(RichText::new("✖").size(11.0).color(p.muted)).frame(false)).on_hover_text("Apagar conversa").clicked() {
-                                delete = Some(i);
-                            }
-                        });
-                    }
-                });
-            });
-        if let Some(i) = select {
-            self.current = i;
-            self.view = View::Chat;
-            self.scroll_to_bottom = true;
-            open = false;
-        }
-        if let Some(i) = delete {
-            let running_here = self.running.as_ref().map(|r| r.chat_id == self.chats[i].id).unwrap_or(false);
-            if !running_here {
-                let current_id = self.chats[self.current].id.clone();
-                storage::delete_chat(&self.chats[i].id);
-                self.chats.remove(i);
-                if !self.chats.iter().any(|c| c.items.is_empty() && c.pack_dir.is_none()) {
-                    self.chats.insert(0, Chat::new());
-                }
-                self.current = self.chats.iter().position(|c| c.id == current_id).unwrap_or(0);
-            }
-        }
-        self.show_history = open;
-    }
-
-    // ---------- chat ----------
-
-    fn chat_view(&mut self, ui: &mut egui::Ui) {
-        let p = self.pal();
-        let empty = self.chats[self.current].items.is_empty();
-        let viewport_h = ui.available_height();
-        let mut picked = None;
-        let running_here = self.running.as_ref().map(|r| r.chat_id == self.chats[self.current].id).unwrap_or(false);
-        egui::ScrollArea::vertical().id_salt("chat_scroll").auto_shrink([false, false]).stick_to_bottom(!empty).show(ui, |ui| {
-            let width = ui.available_width().min(if empty { 1120.0 } else { 1100.0 });
-            let pad = ((ui.available_width() - width) / 2.0).max(0.0);
-            ui.horizontal(|ui| {
-                ui.add_space(pad);
-                ui.vertical(|ui| {
-                    ui.set_width(width);
-                    if empty {
-                        picked = self.home(ui, width, viewport_h);
-                        return;
-                    }
-                    ui.add_space(14.0);
-                    let items = self.chats[self.current].items.clone();
-                    for (idx, item) in items.iter().enumerate() {
-                        if let Some(prompt) = self.draw_item(ui, idx, item, &p, width) {
-                            picked = Some(prompt);
-                        }
-                        ui.add_space(6.0);
-                    }
-                    if running_here {
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Spinner::new().color(p.accent));
-                            let t = self.progress.clone().unwrap_or_else(|| "Pensando…".into());
-                            ui.label(RichText::new(t).color(p.muted));
-                        });
-                    }
-                    ui.add_space(12.0);
-                    if self.scroll_to_bottom {
-                        ui.scroll_to_cursor(Some(Align::BOTTOM));
-                        self.scroll_to_bottom = false;
-                    }
-                });
-            });
-        });
-        if let Some(s) = picked {
-            if s == PORT_CHIP || s == SHARE_CHIP {
-                self.port.tab = if s == SHARE_CHIP { PortTab::Share } else { PortTab::Port };
-                self.view = View::Port;
-                self.detection = None;
-            } else {
-                self.send(s);
-            }
-        }
-    }
-
-    /// Empty chat layout, like a dashboard: a hero with the headline and quick numbers,
-    /// the shared composer, idea chips and the most popular mods.
-    fn home(&mut self, ui: &mut egui::Ui, width: f32, viewport_h: f32) -> Option<String> {
-        let p = self.pal();
-        // Short windows (the default size) get tighter spacing.
-        let compact = viewport_h < 700.0;
-        let sp = |full: f32, tight: f32| if compact { tight } else { full };
-        // Vertical rhythm is set with explicit spaces, so the global item spacing is zeroed
-        // and restored around the hero and composer (they use it internally and leave 7 px behind).
-        let base_gap = ui.spacing().item_spacing.y;
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.add_space(sp(16.0, 8.0));
-        ui.spacing_mut().item_spacing.y = base_gap;
-        self.hero(ui, width, compact);
-        // Total 16 / 12 between hero and composer, minus the spacing left by the hero.
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.add_space(sp(16.0, 12.0) - base_gap);
-        ui.spacing_mut().item_spacing.y = base_gap;
-        ui.data_mut(|d| d.insert_temp(egui::Id::new("composer_compact"), compact));
-        self.composer(ui, &p);
-        ui.data_mut(|d| d.insert_temp(egui::Id::new("composer_compact"), false));
-        ui.spacing_mut().item_spacing.y = 0.0;
-        // Total 24 / 16 to the next title, minus the spacing left by the composer.
-        ui.add_space(sp(24.0, 16.0) - base_gap);
-
-        let picked = ui
-            .scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let mut picked = None;
-                self.home_section(ui, &p, "Ideias para começar", "clique numa ideia e a sua IA faz o resto");
-                ui.add_space(8.0);
-                let font = FontId::proportional(13.0);
-                let gap = 8.0;
-                let mut rows: Vec<Vec<(&str, &str, f32)>> = vec![];
-                let mut row_w = 0.0;
-                for s in SUGGESTIONS {
-                    let label = if *s == PORT_CHIP { "Portar meu modpack para versão nova" } else { *s };
-                    let w = ui.fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), p.secondary).size().x) + 32.0;
-                    match rows.last_mut() {
-                        Some(items) if row_w + gap + w <= width => {
-                            items.push((s, label, w));
-                            row_w += gap + w;
-                        }
-                        _ => {
-                            rows.push(vec![(s, label, w)]);
-                            row_w = w;
-                        }
-                    }
-                }
-                for (i, items) in rows.into_iter().enumerate() {
-                    if i > 0 {
-                        ui.add_space(8.0);
-                    }
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = gap;
-                        for (s, label, w) in items {
-                            let button = egui::Button::new(RichText::new(label).font(font.clone()).color(p.secondary))
-                                .fill(p.soft)
-                                .stroke(Stroke::new(1.0_f32, p.border))
-                                .corner_radius(8)
-                                .min_size(Vec2::new(w, sp(36.0, 32.0)));
-                            if ui.add(button).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                picked = Some((*s).to_string());
-                            }
-                        }
-                    });
-                }
-
-                ui.add_space(sp(24.0, 16.0));
-                self.home_section(ui, &p, "Populares no Modrinth", "os mods mais baixados · clique para instalar");
-                ui.add_space(8.0);
-                let cols = if width >= 860.0 { 4 } else if width >= 600.0 { 3 } else { 2 };
-                let cw = (width - (cols - 1) as f32 * 12.0) / cols as f32;
-                let list = self.popular.clone();
-                let shown = if list.len() >= cols { list.len() / cols * cols } else { list.len() };
-                for (r, chunk) in list[..shown].chunks(cols).enumerate() {
-                    if r > 0 {
-                        ui.add_space(12.0);
-                    }
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        for (c, m) in chunk.iter().enumerate() {
-                            let tex = self.popular_tex.get(r * cols + c).and_then(|t| t.as_ref());
-                            if popular_card(ui, m, tex, Vec2::new(cw, sp(160.0, 152.0)), &p) {
-                                picked = Some(format!("Instale o {}", m.title));
-                            }
-                        }
-                    });
-                }
-                ui.add_space(sp(24.0, 16.0));
-                if let Some(p_new) = self.home_new_mods_section(ui, width, compact, &p) {
-                    picked = Some(p_new);
-                }
-                ui.add_space(16.0);
-                picked
-            })
-            .inner;
-        ui.spacing_mut().item_spacing.y = base_gap;
-        picked
-    }
-
-    /// Shared clean composer for the home screen and an active conversation.
-    fn composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let ready = self.ai_ready_live();
-        let is_cli = self.settings.format() == storage::ApiFormat::Cli;
-        let current_chat_id = &self.chats[self.current].id;
-        let running_here = self.running.as_ref().map(|r| &r.chat_id == current_chat_id).unwrap_or(false);
-        let width = ui.available_width().min(1100.0);
-        let mut send_now = false;
-        let mut stop_now = false;
-        let mut toggle_switcher = false;
-        let mut pill_rect = egui::Rect::NOTHING;
-        let compact = ui.data(|d| d.get_temp::<bool>(egui::Id::new("composer_compact")).unwrap_or(false));
-
-        ui.vertical_centered(|ui| {
-            let id = egui::Id::new("composer_input");
-            let focused = ui.memory(|m| m.has_focus(id));
-            let edge = if focused { p.border_focus } else { p.border };
-            let mut te_rect = egui::Rect::NOTHING;
-            let mut divider_y = 0.0_f32;
-            let frame_resp = egui::Frame::new()
-                .fill(p.soft)
-                .stroke(Stroke::new(1.0_f32, edge))
-                .corner_radius(20)
-                .inner_margin(egui::Margin { left: 16, right: 16, top: 12, bottom: 12 })
-                .show(ui, |ui| {
-                    ui.set_width((width - 32.0).max(260.0));
-                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                        if focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
-                            send_now = true;
-                        }
-                        // Ctrl+V clipboard screenshot paste (Win+Shift+S / PrintScreen / Copy image / Explorer Ctrl+C).
-                        // Note: egui-winit swallows Key::V pressed=true on Ctrl+V when the clipboard has no text,
-                        // so we detect BOTH the Win32 Ctrl+V rising edge AND egui's Key::V press/release events.
-                        let (win_focused, has_text_paste, egui_paste_key) = ui.input(|i| {
-                            let focused_win = i.focused;
-                            let text_pasted = i.events.iter().any(|e| matches!(e, egui::Event::Paste(s) if !s.is_empty()));
-                            let key_v = i.events.iter().any(|e| {
-                                matches!(e, egui::Event::Key { key: egui::Key::V, modifiers, .. } if modifiers.command)
-                            });
-                            (focused_win, text_pasted, key_v)
-                        });
-                        let win_ctrl_v_now = if win_focused { is_windows_ctrl_v_down() } else { false };
-                        let win_ctrl_v_edge = win_ctrl_v_now && !self.prev_ctrl_v;
-                        self.prev_ctrl_v = win_ctrl_v_now;
-                        if has_text_paste {
-                            self.last_paste_instant = Some(std::time::Instant::now());
-                        } else if win_focused && (win_ctrl_v_edge || egui_paste_key) {
-                            let debounce_ok = self
-                                .last_paste_instant
-                                .map(|t| t.elapsed().as_millis() > 280)
-                                .unwrap_or(true);
-                            if debounce_ok {
-                                self.last_paste_instant = Some(std::time::Instant::now());
-                                self.try_paste_clipboard_image(ui.ctx(), false);
-                            }
-                        }
-                        if let Some(notice) = self.paste_notice.clone() {
-                            ui.label(RichText::new(notice).size(11.5).color(p.muted));
-                            ui.add_space(4.0);
-                        }
-                        if !self.attachments.is_empty() {
-                            let mut remove_att: Option<usize> = None;
-                            let att_snapshot: Vec<ChatAttachment> = self.attachments.clone();
-                            let mut img_texs: Vec<Option<(egui::TextureId, [usize; 2])>> = Vec::with_capacity(att_snapshot.len());
-                            for att in &att_snapshot {
-                                if let Some(img) = &att.image {
-                                    img_texs.push(self.ensure_chat_image(&format!("file://{}", img.path)));
-                                } else {
-                                    img_texs.push(None);
-                                }
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                for (i, att) in att_snapshot.iter().enumerate() {
-                                    if att.image.is_some() {
-                                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(64.0, 54.0), egui::Sense::hover());
-                                        ui.painter().rect_filled(rect, CornerRadius::same(8), p.subtle);
-                                        if let Some((tid, sz)) = img_texs.get(i).and_then(|x| *x) {
-                                            draw_cover_image(ui, rect.shrink(1.0), tid, sz, CornerRadius::same(7));
-                                        }
-                                        ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
-                                        let x_rect = egui::Rect::from_min_size(egui::pos2(rect.max.x - 18.0, rect.min.y + 2.0), Vec2::splat(16.0));
-                                        ui.painter().circle_filled(x_rect.center(), 8.0, Color32::from_black_alpha(180));
-                                        if ui
-                                            .put(x_rect, egui::Button::new(RichText::new("×").size(11.0).color(Color32::WHITE)).frame(false))
-                                            .on_hover_text("Remover imagem")
-                                            .clicked()
-                                        {
-                                            remove_att = Some(i);
-                                        }
-                                        resp.on_hover_text(&att.name);
-                                    } else {
-                                        egui::Frame::new()
-                                            .fill(p.subtle)
-                                            .stroke(Stroke::new(1.0_f32, p.border))
-                                            .corner_radius(CornerRadius::same(8))
-                                            .inner_margin(egui::Margin::symmetric(8, 3))
-                                            .show(ui, |ui| {
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                                    ui.label(RichText::new(&att.name).size(12.0).color(p.secondary));
-                                                    if ui.add(egui::Button::new(RichText::new("×").size(12.5).color(p.muted)).frame(false)).clicked() {
-                                                        remove_att = Some(i);
-                                                    }
-                                                });
-                                            });
-                                    }
-                                }
-                            });
-                            if let Some(i) = remove_att {
-                                self.attachments.remove(i);
-                            }
-                            ui.add_space(4.0);
-                        }
-                        let te = ui.add(
-                            egui::TextEdit::multiline(&mut self.input)
-                                .id(id)
-                                .hint_text(RichText::new("Diga quais mods você quer").color(p.muted))
-                                .desired_rows(if compact { 1 } else { 2 })
-                                .min_size(Vec2::new(0.0, if compact { 40.0 } else { 58.0 }))
-                                .frame(false)
-                                .desired_width(f32::INFINITY)
-                                .font(FontId::proportional(15.0)),
-                        );
-                        te_rect = te.rect;
-                        ui.add_space(8.0);
-                        divider_y = ui.cursor().top();
-                        ui.painter().line_segment(
-                            [ui.cursor().left_top(), egui::pos2(ui.cursor().right(), ui.cursor().top())],
-                            Stroke::new(1.0_f32, p.border_soft),
-                        );
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            // Compact attach button (+ file picker for crash logs, configs, or .mrpack)
-                            #[cfg(any(windows, target_os = "macos"))]
-                            {
-                                let (att_rect, att_resp) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
-                                if att_resp.hovered() {
-                                    ui.painter().rect_filled(att_rect, CornerRadius::same(8), p.subtle);
-                                }
-                                let c = att_rect.center();
-                                let col = if att_resp.hovered() { p.text } else { p.muted };
-                                ui.painter().line_segment([c - Vec2::new(5.0, 0.0), c + Vec2::new(5.0, 0.0)], Stroke::new(1.6_f32, col));
-                                ui.painter().line_segment([c - Vec2::new(0.0, 5.0), c + Vec2::new(0.0, 5.0)], Stroke::new(1.6_f32, col));
-                                if att_resp
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text("Anexar print de erro (imagem), log, config ou .mrpack — ou cole um print com Ctrl+V / arraste para a janela")
-                                    .clicked()
-                                {
-                                    if let Some(path) = rfd::FileDialog::new()
-                                        .set_title("Anexar imagem ou arquivo ao chat")
-                                        .add_filter(
-                                            "Imagens, logs, configs e modpacks",
-                                            &["png", "jpg", "jpeg", "webp", "txt", "log", "mrpack", "toml", "json", "cfg", "properties", "snbt"],
-                                        )
-                                        .add_filter("Imagens (prints de erro)", &["png", "jpg", "jpeg", "webp"])
-                                        .pick_file()
-                                    {
-                                        self.paste_notice = None;
-                                        self.attach_path(&path);
-                                    }
-                                }
-                                ui.add_space(2.0);
-                            }
-                            // Direct 1-click button to paste a screenshot / image from clipboard (also works via Ctrl+V)
-                            let paste_btn = egui::Button::new(RichText::new("Colar print").size(11.5).color(p.secondary))
-                                .fill(p.subtle)
-                                .stroke(Stroke::new(1.0_f32, p.border_soft))
-                                .corner_radius(8)
-                                .min_size(Vec2::new(0.0, 24.0));
-                            if ui
-                                .add_enabled(self.paste_img_rx.is_none(), paste_btn)
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("Colar imagem ou print de erro da área de transferência (atalho: Ctrl+V)")
-                                .clicked()
-                            {
-                                self.try_paste_clipboard_image(ui.ctx(), true);
-                            }
-                            ui.add_space(2.0);
-                            self.version_bar(ui, p);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let can_send = (!self.input.trim().is_empty() || !self.attachments.is_empty()) && self.running.is_none();
-                                let (send_rect, send_resp) = ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::click());
-                                let send_fill = if can_send { hex(0x3a3a42) } else { hex(0x2b2b32) };
-                                ui.painter().circle_filled(send_rect.center(), 18.0, send_fill);
-                                if running_here {
-                                    ui.painter().rect_filled(egui::Rect::from_center_size(send_rect.center(), Vec2::splat(10.0)), CornerRadius::same(2), p.text);
-                                } else {
-                                    let c = send_rect.center();
-                                    let stroke = Stroke::new(2.0_f32, if can_send { p.text } else { p.muted });
-                                    ui.painter().line_segment([c + Vec2::new(0.0, 6.0), c + Vec2::new(0.0, -6.0)], stroke);
-                                    ui.painter().line_segment([c + Vec2::new(-5.0, -1.0), c + Vec2::new(0.0, -6.0)], stroke);
-                                    ui.painter().line_segment([c + Vec2::new(5.0, -1.0), c + Vec2::new(0.0, -6.0)], stroke);
-                                }
-                                if send_resp.clicked() {
-                                    if running_here { stop_now = true; } else if can_send { send_now = true; }
-                                }
-                                ui.add_space(4.0);
-
-                                let label = self.ai_label();
-                                let text = clipped(ui, &label, 12.0, p.secondary, 178.0, 1, false);
-                                let ai_width = text.size().x + if ready && is_cli { 48.0 } else { 36.0 };
-                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ai_width.max(138.0), 30.0), egui::Sense::click());
-                                pill_rect = rect;
-                                if resp.hovered() || self.show_ai_switcher {
-                                    ui.painter().rect_filled(rect, CornerRadius::same(8), p.subtle);
-                                }
-                                let mut x = rect.min.x + 8.0;
-                                if ready && is_cli {
-                                    draw_cli_icon(ui.painter(), egui::pos2(x + 8.0, rect.center().y), &self.settings.provider, p);
-                                    x += 22.0;
-                                } else {
-                                    ui.painter().circle_filled(egui::pos2(x + 4.0, rect.center().y), 3.0, if ready { p.secondary } else { p.muted });
-                                    x += 12.0;
-                                }
-                                ui.painter().galley(egui::pos2(x, rect.center().y - text.size().y / 2.0), text, p.secondary);
-                                ui.painter().text(egui::pos2(rect.right() - 10.0, rect.center().y), egui::Align2::CENTER_CENTER, "›", FontId::proportional(15.0), p.muted);
-                                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Escolher provedor, modelo e esforço").clicked() {
-                                    toggle_switcher = true;
-                                }
-                            });
-                        });
-                    });
-                });
-            // Clicking anywhere in the upper composer padding (above the divider) also focuses the input.
-            let upper = egui::Rect::from_min_max(frame_resp.response.rect.min, egui::pos2(frame_resp.response.rect.max.x, divider_y));
-            if ui.input(|i| i.pointer.primary_clicked()) {
-                if let Some(pos) = ui.ctx().pointer_interact_pos() {
-                    if upper.contains(pos) && !te_rect.contains(pos) && !self.show_ai_switcher {
-                        ui.memory_mut(|m| m.request_focus(id));
-                    }
-                }
-            }
-        });
-
-        if toggle_switcher {
-            self.show_ai_switcher = !self.show_ai_switcher;
-            if self.show_ai_switcher {
-                if crate::cli::cli_spec(&self.settings.provider).is_some() {
-                    self.picker_provider = self.settings.provider.clone();
-                } else if self.picker_provider.is_empty() {
-                    self.picker_provider = "cli_gemini".into();
-                }
-                self.picker_search.clear();
-            }
-        }
-        if self.show_ai_switcher && self.draw_ai_picker_popup(ui.ctx(), p, pill_rect) {
-            self.view = View::Settings;
-        }
-        if stop_now {
-            if let Some(r) = &self.running { r.abort.store(true, Ordering::SeqCst); }
-        }
-        if send_now && self.running.is_none() {
-            let t = std::mem::take(&mut self.input);
-            self.send(t);
-        }
-    }
-    /// OpenBots-style floating model & provider picker popup:
-    /// left icon rail (provider icons + `+`), right model search + radio list + bottom `Esforço` selector.
-    /// Returns `true` when the user clicks `+` to open Settings.
-    fn draw_ai_picker_popup(&mut self, ctx: &egui::Context, p: &Palette, pill_rect: egui::Rect) -> bool {
-        let mut go_settings = false;
-        let mut close_now = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-
-        let rail_order: &[&str] = &["cli_claude", "cli_chatgpt", "cli_opencode", "cli_gemini"];
-        let has_other = !self.settings.favorites.is_empty() || !self.settings.ready_providers().is_empty();
-        if self.picker_provider.is_empty() || (self.picker_provider == "__other" && !has_other) {
-            self.picker_provider = if crate::cli::cli_spec(&self.settings.provider).is_some() {
-                self.settings.provider.clone()
-            } else {
-                "cli_gemini".into()
-            };
-        }
-
-        let screen = ctx.screen_rect();
-        // Open below the AI button on the centered home composer, and above it when docked at the bottom of a chat.
-        let open_below = pill_rect.top() < 430.0 && (screen.max.y - pill_rect.bottom()) > 320.0;
-        let (anchor, popup_offset) = if open_below {
-            (
-                egui::Align2::RIGHT_TOP,
-                Vec2::new(pill_rect.right() - screen.max.x, pill_rect.bottom() - screen.min.y + 8.0),
-            )
-        } else {
-            (
-                egui::Align2::RIGHT_BOTTOM,
-                Vec2::new(pill_rect.right() - screen.max.x, pill_rect.top() - screen.max.y - 8.0),
-            )
-        };
-        let area_resp = egui::Area::new(egui::Id::new("ai_picker_popup"))
-            .order(egui::Order::Foreground)
-            .anchor(anchor, popup_offset)
-            .show(ctx, |ui| {
-                let frame = egui::Frame::new()
-                    .fill(p.soft)
-                    .stroke(Stroke::new(1.0_f32, p.border))
-                    .corner_radius(CornerRadius::same(14))
-                    .inner_margin(egui::Margin::same(0))
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 8],
-                        blur: 24,
-                        spread: 0,
-                        color: Color32::from_black_alpha(if self.settings.dark { 140 } else { 40 }),
-                    });
-                frame.show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::ZERO;
-
-                        // ---------- Left icon rail ----------
-                        egui::Frame::new()
-                            .inner_margin(egui::Margin::symmetric(6, 10))
-                            .show(ui, |ui| {
-                                ui.set_width(40.0);
-                                ui.vertical_centered(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 6.0;
-                                    for &pid in rail_order {
-                                        let selected = self.picker_provider == pid;
-                                        let st = self.cli_statuses.iter().find(|s| s.id == pid);
-                                        let installed = st.map(|s| s.installed).unwrap_or(false);
-                                        let logged = st.map(|s| s.logged_in).unwrap_or(false);
-                                        let label = match pid {
-                                            "cli_claude" => "Claude",
-                                            "cli_chatgpt" => "ChatGPT",
-                                            "cli_opencode" => "OpenCode",
-                                            "cli_gemini" => "Gemini (Antigravity)",
-                                            _ => pid,
-                                        };
-                                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::click());
-                                        let painter = ui.painter();
-                                        if selected {
-                                            painter.rect(
-                                                rect,
-                                                CornerRadius::same(10),
-                                                p.subtle,
-                                                Stroke::new(1.0_f32, p.border),
-                                                egui::StrokeKind::Inside,
-                                            );
-                                        } else if resp.hovered() {
-                                            painter.rect_filled(rect, CornerRadius::same(10), p.subtle.gamma_multiply(0.65));
-                                        }
-                                        draw_cli_icon(painter, rect.center(), pid, p);
-                                        if installed {
-                                            let dot_col = if logged { p.accent } else { hex(0xd99a2b) };
-                                            painter.circle_filled(
-                                                egui::pos2(rect.max.x - 6.0, rect.max.y - 6.0),
-                                                3.0,
-                                                dot_col,
-                                            );
-                                        }
-                                        let tip = match st {
-                                            Some(s) if s.installed => format!("{label} — {}", s.account),
-                                            Some(_) => format!("{label} — não instalado"),
-                                            None => label.to_string(),
-                                        };
-                                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
-                                            self.picker_provider = pid.to_string();
-                                            self.picker_search.clear();
-                                            self.picker_show_legacy = false;
-                                        }
-                                    }
-
-                                    if has_other {
-                                        let selected = self.picker_provider == "__other";
-                                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::click());
-                                        let painter = ui.painter();
-                                        if selected {
-                                            painter.rect(
-                                                rect,
-                                                CornerRadius::same(10),
-                                                p.subtle,
-                                                Stroke::new(1.0_f32, p.border),
-                                                egui::StrokeKind::Inside,
-                                            );
-                                        } else if resp.hovered() {
-                                            painter.rect_filled(rect, CornerRadius::same(10), p.subtle.gamma_multiply(0.65));
-                                        }
-                                        painter.text(
-                                            rect.center(),
-                                            egui::Align2::CENTER_CENTER,
-                                            "★",
-                                            FontId::proportional(16.0),
-                                            if selected { p.accent } else { p.muted },
-                                        );
-                                        if resp
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .on_hover_text("Favoritos e chaves de API / IA local")
-                                            .clicked()
-                                        {
-                                            self.picker_provider = "__other".into();
-                                            self.picker_search.clear();
-                                        }
-                                    }
-
-                                    // `+` button at bottom of rail -> opens Settings
-                                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::click());
-                                    let painter = ui.painter();
-                                    if resp.hovered() {
-                                        painter.rect_filled(rect, CornerRadius::same(10), p.subtle.gamma_multiply(0.7));
-                                    }
-                                    let c = rect.center();
-                                    let st_col = if resp.hovered() { p.text } else { p.muted };
-                                    painter.line_segment([c - Vec2::new(5.5, 0.0), c + Vec2::new(5.5, 0.0)], Stroke::new(1.6_f32, st_col));
-                                    painter.line_segment([c - Vec2::new(0.0, 5.5), c + Vec2::new(0.0, 5.5)], Stroke::new(1.6_f32, st_col));
-                                    if resp
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text("Conectar ou gerenciar provedores")
-                                        .clicked()
-                                    {
-                                        go_settings = true;
-                                        close_now = true;
-                                    }
-                                });
-                            });
-
-                        // Hairline vertical divider between rail and panel
-                        let div_h = 398.0;
-                        let (div_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, div_h), egui::Sense::hover());
-                        ui.painter().line_segment(
-                            [egui::pos2(div_rect.min.x, div_rect.min.y), egui::pos2(div_rect.min.x, div_rect.max.y)],
-                            Stroke::new(1.0_f32, p.border),
-                        );
-
-                        // ---------- Right panel (Header + Search + Models + Effort footer) ----------
-                        let panel_w = 310.0;
-                        ui.vertical(|ui| {
-                            ui.set_width(panel_w);
-                            ui.spacing_mut().item_spacing.y = 0.0;
-
-                            let pid = self.picker_provider.clone();
-                            if pid == "__other" {
-                                // Favorites & API / Local providers panel
-                                egui::Frame::new()
-                                    .inner_margin(egui::Margin::symmetric(14, 12))
-                                    .show(ui, |ui| {
-                                        ui.set_width(panel_w - 28.0);
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new("Favoritos e API").strong().size(15.5));
-                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                if ui.small_button("×").clicked() {
-                                                    close_now = true;
-                                                }
-                                            });
-                                        });
-                                        ui.label(RichText::new("Chaves de API, IA local e atalhos salvos").size(12.0).color(p.muted));
-                                        ui.add_space(10.0);
-                                        let cur_prov = self.settings.provider.clone();
-                                        let cur_model = self.settings.current().model.trim().to_string();
-                                        let favs = self.settings.favorites.clone();
-                                        let ready_api = self.settings.ready_providers();
-                                        let mut picked_fav: Option<storage::AiFavorite> = None;
-                                        let mut picked_api: Option<String> = None;
-                                        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                                            if !favs.is_empty() {
-                                                ui.label(RichText::new("FAVORITOS").size(10.5).color(p.muted));
-                                                ui.add_space(4.0);
-                                                for fav in &favs {
-                                                    let active = fav.provider == cur_prov && fav.model == cur_model;
-                                                    if draw_model_radio_row(ui, p, &fav.name, active, self.settings.dark) {
-                                                        picked_fav = Some(fav.clone());
-                                                    }
-                                                }
-                                                ui.add_space(8.0);
-                                            }
-                                            if !ready_api.is_empty() {
-                                                ui.label(RichText::new("API / IA LOCAL").size(10.5).color(p.muted));
-                                                ui.add_space(4.0);
-                                                for (apid, albl, amodel) in &ready_api {
-                                                    let active = *apid == cur_prov;
-                                                    let txt = format!("{albl} · {amodel}");
-                                                    if draw_model_radio_row(ui, p, &txt, active, self.settings.dark) {
-                                                        picked_api = Some(apid.clone());
-                                                    }
-                                                }
-                                            }
-                                        });
-                                        if let Some(f) = picked_fav {
-                                            self.settings.apply_favorite(&f);
-                                            close_now = true;
-                                        }
-                                        if let Some(apid) = picked_api {
-                                            self.settings.provider = apid;
-                                            close_now = true;
-                                        }
-                                    });
-                            } else {
-                                // CLI provider panel (exact OpenBots layout)
-                                let st = self.cli_statuses.iter().find(|s| s.id == pid).cloned();
-                                let installed = st.as_ref().map(|s| s.installed).unwrap_or(true);
-                                let title = match pid.as_str() {
-                                    "cli_gemini" => "Gemini",
-                                    "cli_claude" => "Claude",
-                                    "cli_chatgpt" => "ChatGPT",
-                                    "cli_opencode" => "OpenCode",
-                                    _ => "IA",
-                                };
-                                let subtitle = match &st {
-                                    Some(s) if s.installed => {
-                                        let ver = s.version.trim_start_matches('v');
-                                        if ver.is_empty() {
-                                            crate::cli::cli_runtime_name(&pid).to_string()
-                                        } else {
-                                            format!("{ver} ({})", crate::cli::cli_runtime_name(&pid))
-                                        }
-                                    }
-                                    Some(_) => format!("Não instalado ({})", crate::cli::cli_runtime_name(&pid)),
-                                    None => crate::cli::cli_runtime_name(&pid).to_string(),
-                                };
-
-                                // Top header + search + scrollable models
-                                egui::Frame::new()
-                                    .inner_margin(egui::Margin { left: 14, right: 14, top: 12, bottom: 8 })
-                                    .show(ui, |ui| {
-                                        ui.set_width(panel_w - 28.0);
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new(title).strong().size(15.5));
-                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                if ui.add(egui::Button::new(RichText::new("×").size(15.0).color(p.muted)).frame(false)).clicked() {
-                                                    close_now = true;
-                                                }
-                                                let loading_models = self.cli_models_rx.is_some();
-                                                if !loading_models && installed {
-                                                    ui.add_space(8.0);
-                                                    if ui
-                                                        .add(egui::Button::new(RichText::new("⟳").size(13.5).color(p.muted)).frame(false))
-                                                        .on_hover_text("Recarregar modelos disponíveis")
-                                                        .clicked()
-                                                    {
-                                                        self.cli_models_rx = Some(crate::cli::fetch_live_models_stream());
-                                                    }
-                                                }
-                                                if !installed {
-                                                    if ui.small_button("Instalar").clicked() {
-                                                        self.cli_selected = pid.clone();
-                                                        go_settings = true;
-                                                        close_now = true;
-                                                    }
-                                                }
-                                            });
-                                        });
-                                        ui.add_space(1.0);
-                                        ui.label(RichText::new(subtitle).size(12.0).color(p.muted));
-                                        ui.add_space(9.0);
-
-                                        // Search input ("Buscar modelos")
-                                        egui::Frame::new()
-                                            .fill(p.subtle)
-                                            .stroke(Stroke::new(1.0_f32, p.border))
-                                            .corner_radius(CornerRadius::same(8))
-                                            .inner_margin(egui::Margin::symmetric(10, 6))
-                                            .show(ui, |ui| {
-                                                ui.add(
-                                                    egui::TextEdit::singleline(&mut self.picker_search)
-                                                        .frame(false)
-                                                        .hint_text("Buscar modelos")
-                                                        .desired_width(panel_w - 50.0),
-                                                );
-                                            });
-                                        ui.add_space(8.0);
-
-                                        // Live models list (no fake hardcoded placeholders)
-                                        let catalog = self.cli_models_for(&pid);
-                                        let loading_now = catalog.is_empty() && self.cli_models_rx.is_some() && installed;
-                                        let q = self.picker_search.trim().to_lowercase();
-                                        let active_prov = self.settings.provider == pid;
-                                        let saved_model = self
-                                            .settings
-                                            .providers
-                                            .get(&pid)
-                                            .map(|c| c.model.trim().to_string())
-                                            .unwrap_or_default();
-
-                                        let matches_q = |m: &crate::cli::CliModelOption| -> bool {
-                                            q.is_empty()
-                                                || m.label.to_lowercase().contains(&q)
-                                                || m.id.to_lowercase().contains(&q)
-                                        };
-                                        let primary: Vec<&crate::cli::CliModelOption> =
-                                            catalog.iter().filter(|m| !m.legacy && matches_q(m)).collect();
-                                        let legacy: Vec<&crate::cli::CliModelOption> =
-                                            catalog.iter().filter(|m| m.legacy && matches_q(m)).collect();
-
-                                        let mut chosen_model: Option<String> = None;
-                                        let is_model_selected = |m: &crate::cli::CliModelOption| -> bool {
-                                            if !active_prov {
-                                                return false;
-                                            }
-                                            if saved_model == m.id {
-                                                return true;
-                                            }
-                                            if m.effort_variants.iter().any(|(_, v)| v == &saved_model) {
-                                                return true;
-                                            }
-                                            if saved_model.is_empty() && primary.first().map(|f| f.id == m.id).unwrap_or(false) {
-                                                return true;
-                                            }
-                                            false
-                                        };
-
-                                        egui::ScrollArea::vertical()
-                                            .id_salt(("picker_models_scroll", &pid))
-                                            .max_height(236.0)
-                                            .auto_shrink([false, false])
-                                            .show(ui, |ui| {
-                                                ui.spacing_mut().item_spacing.y = 2.0;
-                                                if loading_now {
-                                                    ui.add_space(16.0);
-                                                    ui.horizontal(|ui| {
-                                                        ui.add(egui::Spinner::new().size(15.0).color(p.accent));
-                                                        ui.add_space(6.0);
-                                                        ui.label(RichText::new("Carregando modelos disponíveis…").size(13.0).color(p.muted));
-                                                    });
-                                                } else if !installed {
-                                                    ui.add_space(10.0);
-                                                    ui.label(
-                                                        RichText::new(format!("Instale o CLI de {title} nas Configurações para ver os modelos reais."))
-                                                            .size(13.0)
-                                                            .color(p.muted),
-                                                    );
-                                                } else if primary.is_empty() && legacy.is_empty() {
-                                                    ui.add_space(6.0);
-                                                    ui.label(
-                                                        RichText::new(if q.is_empty() {
-                                                            "Nenhum modelo retornado pelo CLI."
-                                                        } else {
-                                                            "Nenhum modelo encontrado para essa busca."
-                                                        })
-                                                        .size(13.0)
-                                                        .color(p.muted),
-                                                    );
-                                                }
-                                                for m in &primary {
-                                                    if draw_model_radio_row(ui, p, &m.label, is_model_selected(m), self.settings.dark) {
-                                                        chosen_model = Some(m.id.clone());
-                                                    }
-                                                }
-                                                if !legacy.is_empty() {
-                                                    if !q.is_empty() {
-                                                        for m in &legacy {
-                                                            if draw_model_radio_row(ui, p, &m.label, is_model_selected(m), self.settings.dark) {
-                                                                chosen_model = Some(m.id.clone());
-                                                            }
-                                                        }
-                                                    } else {
-                                                        ui.add_space(4.0);
-                                                        let (lrect, lresp) = ui.allocate_exact_size(
-                                                            Vec2::new(ui.available_width(), 28.0),
-                                                            egui::Sense::click(),
-                                                        );
-                                                        let lp = ui.painter();
-                                                        if lresp.hovered() {
-                                                            lp.rect_filled(lrect, CornerRadius::same(7), p.subtle.gamma_multiply(0.7));
-                                                        }
-                                                        let lbl = lp.layout_no_wrap(
-                                                            "Modelos anteriores".into(),
-                                                            FontId::proportional(13.0),
-                                                            p.muted,
-                                                        );
-                                                        let tx = lrect.min.x + 28.0;
-                                                        lp.galley(egui::pos2(tx, lrect.center().y - lbl.size().y / 2.0), lbl.clone(), p.muted);
-                                                        // Count pill
-                                                        let cnt_txt = lp.layout_no_wrap(
-                                                            legacy.len().to_string(),
-                                                            FontId::proportional(11.0),
-                                                            p.muted,
-                                                        );
-                                                        let pr = egui::Rect::from_min_size(
-                                                            egui::pos2(tx + lbl.size().x + 8.0, lrect.center().y - 9.0),
-                                                            Vec2::new((cnt_txt.size().x + 12.0).max(20.0), 18.0),
-                                                        );
-                                                        lp.rect_filled(pr, CornerRadius::same(9), p.subtle);
-                                                        lp.galley(
-                                                            egui::pos2(pr.center().x - cnt_txt.size().x / 2.0, pr.center().y - cnt_txt.size().y / 2.0),
-                                                            cnt_txt,
-                                                            p.muted,
-                                                        );
-                                                        // Painted chevron (v or ^) — crisp at every DPI, zero missing glyphs
-                                                        let cc = egui::pos2(lrect.max.x - 14.0, lrect.center().y);
-                                                        let cs = Stroke::new(1.5_f32, p.muted);
-                                                        if self.picker_show_legacy {
-                                                            lp.line_segment([cc + Vec2::new(-4.0, 2.0), cc + Vec2::new(0.0, -2.0)], cs);
-                                                            lp.line_segment([cc + Vec2::new(0.0, -2.0), cc + Vec2::new(4.0, 2.0)], cs);
-                                                        } else {
-                                                            lp.line_segment([cc + Vec2::new(-4.0, -2.0), cc + Vec2::new(0.0, 2.0)], cs);
-                                                            lp.line_segment([cc + Vec2::new(0.0, 2.0), cc + Vec2::new(4.0, -2.0)], cs);
-                                                        }
-                                                        if lresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                                            self.picker_show_legacy = !self.picker_show_legacy;
-                                                        }
-                                                        if self.picker_show_legacy {
-                                                            for m in &legacy {
-                                                                if draw_model_radio_row(ui, p, &m.label, is_model_selected(m), self.settings.dark) {
-                                                                    chosen_model = Some(m.id.clone());
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            });
-
-                                        if let Some(mid) = chosen_model {
-                                            self.settings.provider = pid.clone();
-                                            self.cli_selected = pid.clone();
-                                            self.settings.providers.entry(pid.clone()).or_default().model = mid;
-                                        }
-                                    });
-
-                                // Hairline horizontal divider before Esforço footer
-                                let (hrect, _) = ui.allocate_exact_size(Vec2::new(panel_w, 1.0), egui::Sense::hover());
-                                ui.painter().line_segment(
-                                    [egui::pos2(hrect.min.x, hrect.min.y), egui::pos2(hrect.max.x, hrect.min.y)],
-                                    Stroke::new(1.0_f32, p.border),
-                                );
-
-                                // Bottom Effort bar ("Esforço" + per-model real supported effort options)
-                                egui::Frame::new()
-                                    .inner_margin(egui::Margin::symmetric(14, 9))
-                                    .show(ui, |ui| {
-                                        ui.set_width(panel_w - 28.0);
-                                        let catalog_for_eff = self.cli_models_for(&pid);
-                                        let entry = self.settings.providers.entry(pid.clone()).or_default();
-                                        let active_opt = catalog_for_eff
-                                            .iter()
-                                            .find(|m| {
-                                                m.id == entry.model.trim()
-                                                    || m.effort_variants.iter().any(|(_, v)| v == entry.model.trim())
-                                            })
-                                            .or_else(|| catalog_for_eff.first());
-                                        let eff_opts = crate::cli::model_effort_options(&pid, active_opt);
-                                        let before_eff = entry.effort.clone();
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new("Esforço").size(13.0).color(p.muted));
-                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                if eff_opts.is_empty() {
-                                                    ui.label(RichText::new("Não se aplica").size(12.5).color(p.muted));
-                                                } else {
-                                                    let cur_eff_lbl = eff_opts
-                                                        .iter()
-                                                        .find(|(k, _)| k == entry.effort.trim())
-                                                        .map(|(_, v)| v.as_str())
-                                                        .unwrap_or("Padrão");
-                                                    egui::ComboBox::from_id_salt(("picker_effort", &pid))
-                                                        .width(128.0)
-                                                        .selected_text(RichText::new(cur_eff_lbl).strong().size(13.0))
-                                                        .show_ui(ui, |ui| {
-                                                            for (val, lbl) in &eff_opts {
-                                                                ui.selectable_value(&mut entry.effort, val.clone(), lbl);
-                                                            }
-                                                        });
-                                                }
-                                            });
-                                        });
-                                        if before_eff != entry.effort && installed {
-                                            self.settings.provider = pid.clone();
-                                            self.cli_selected = pid.clone();
-                                        }
-                                    });
-                            }
-                        });
-                    });
-                });
-            });
-
-        // Close popup when clicking outside (unless a ComboBox dropdown inside it is currently open)
-        let clicked_outside = ctx.input(|i| {
-            if !i.pointer.primary_clicked() {
-                return false;
-            }
-            if let Some(pos) = i.pointer.interact_pos() {
-                !area_resp.response.rect.contains(pos) && !pill_rect.contains(pos)
-            } else {
-                false
-            }
-        });
-        if clicked_outside && !ctx.memory(|m| m.any_popup_open()) {
-            close_now = true;
-        }
-        if close_now {
-            self.show_ai_switcher = false;
-        }
-        go_settings
-    }
-
     // ---------- installed ----------
+
+    fn invalidate_pack_checks(&mut self) {
+        self.health_rx = None;
+        self.health_report = None;
+        self.update_check_rx = None;
+        self.update_plan = None;
+        self.selected_updates.clear();
+        self.pending_restore = None;
+        self.pending_remove = None;
+        self.libfix_msg = None;
+    }
 
     fn installed_view(&mut self, ui: &mut egui::Ui) {
         let p = self.pal();
@@ -2501,7 +1362,8 @@ impl App {
             let mods = minecraft::list_files(&mods_dir, ".jar").1;
             let shaders = minecraft::list_files(&sh_dir, ".zip").1;
             let packs = minecraft::list_files(&rp_dir, ".zip").1;
-            let snaps_count = crate::backup::list_snapshots(std::path::Path::new(&cur_game_dir)).len();
+            let snapshots = crate::backup::list_snapshots(std::path::Path::new(&cur_game_dir));
+            let snaps_count = snapshots.len();
             let (detected_mc, detected_loader) = if cur_mc.is_none() || cur_loader.is_none() {
                 if let Ok((src, _, _)) = crate::port::local_info(&minecraft::resolve_env(&self.prefs()), &cur_game_dir, false) {
                     (cur_mc.clone().or(src.mc), cur_loader.clone().or(src.loader))
@@ -2568,6 +1430,7 @@ impl App {
                 shaders,
                 packs,
                 snaps_count,
+                snapshots,
                 removals: crate::backup::list_removals(std::path::Path::new(&cur_game_dir)),
                 detected_mc,
                 detected_loader,
@@ -2581,103 +1444,63 @@ impl App {
                 cur_loader = c.detected_loader.clone();
             }
         }
-        if let Some(rx) = &self.libfix_rx {
-            if let Ok(res) = rx.try_recv() {
-                self.libfix_rx = None;
-                self.libfix_msg = Some(match res {
-                    Ok(v) => {
-                        let added: Vec<String> = v["installed"]
-                            .as_array()
-                            .map(|a| a.iter().filter_map(|x| x["file"].as_str().map(String::from)).collect())
-                            .unwrap_or_default();
-                        let left: Vec<String> = v["stillMissing"]
-                            .as_array()
-                            .map(|a| a.iter().filter_map(|x| x["modId"].as_str().map(String::from)).collect())
-                            .unwrap_or_default();
-                        if left.is_empty() {
-                            (format!("Pronto! Adicionei {} biblioteca(s) que faltavam: {}. Nenhum mod foi removido. Pode abrir o jogo.", added.len(), added.join(", ")), true)
-                        } else {
-                            (format!("Adicionei {}, mas ainda faltam: {}. Essas não estão no Modrinth nem no servidor da FTB.", if added.is_empty() { "nada".to_string() } else { added.join(", ") }, left.join(", ")), false)
-                        }
+        if let Some(res) = PackTask::poll(&mut self.libfix_rx, &cur_game_dir, ui.ctx()) {
+            self.update_check_rx = None;
+            self.update_plan = None;
+            self.libfix_msg = Some(match res {
+                Ok(v) => {
+                    let added: Vec<String> = v["installed"]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|x| x["file"].as_str().map(String::from)).collect())
+                        .unwrap_or_default();
+                    let left: Vec<String> = v["stillMissing"]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|x| x["modId"].as_str().map(String::from)).collect())
+                        .unwrap_or_default();
+                    if left.is_empty() {
+                        (format!("Pronto! Adicionei {} biblioteca(s) que faltavam: {}. Nenhum mod foi removido. Pode abrir o jogo.", added.len(), added.join(", ")), true)
+                    } else {
+                        (format!("Adicionei {}, mas ainda faltam: {}. Essas não estão no Modrinth nem no servidor da FTB.", if added.is_empty() { "nada".to_string() } else { added.join(", ") }, left.join(", ")), false)
                     }
-                    Err(e) => (e, false),
-                });
-                self.installed = None;
-                // Check again so the card shows the pack as it is now.
-                let gd = std::path::PathBuf::from(&cur_game_dir);
-                let ld = cur_loader.clone();
-                let (tx, rx) = channel();
-                std::thread::spawn(move || {
-                    let _ = tx.send(crate::health::check_modpack_health(&gd, ld.as_deref()));
-                });
-                self.health_rx = Some(rx);
-            } else {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
-            }
-        }
-        if let Some(rx) = &self.health_rx {
-            if let Ok(rep) = rx.try_recv() {
-                self.health_report = Some((cur_game_dir.clone(), rep));
-                self.health_rx = None;
-            } else {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
-            }
-        }
-        if let Some(rx) = &self.update_check_rx {
-            if let Ok(res) = rx.try_recv() {
-                match res {
-                    Ok(plan) => {
-                        if plan.available.is_empty() {
-                            self.installed_notice = Some((
-                                true,
-                                format!("Tudo atualizado! {} mod(s) verificados para {} {}.", plan.checked_count, plan.loader, plan.mc_version),
-                            ));
-                        } else {
-                            self.installed_notice = None;
-                        }
-                        self.update_plan = Some((cur_game_dir.clone(), plan));
-                    }
-                    Err(e) => self.installed_notice = Some((false, e)),
                 }
-                self.update_check_rx = None;
-            } else {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+                Err(e) => (e, false),
+            });
+            self.installed = None;
+            // Check again so the card shows the pack as it is now.
+            let gd = std::path::PathBuf::from(&cur_game_dir);
+            let ld = cur_loader.clone();
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::health::check_modpack_health(&gd, ld.as_deref()));
+            });
+            self.health_rx = Some(PackTask::new(&cur_game_dir, rx));
+        }
+        if let Some(rep) = PackTask::poll(&mut self.health_rx, &cur_game_dir, ui.ctx()) {
+            self.health_report = Some((cur_game_dir.clone(), rep));
+        }
+        if let Some(res) = PackTask::poll(&mut self.update_check_rx, &cur_game_dir, ui.ctx()) {
+            match res {
+                Ok(plan) => {
+                    self.installed_notice = plan.notice();
+                    self.selected_updates = plan.available.iter().map(|u| u.old_filename.clone()).collect();
+                    self.update_plan = Some((cur_game_dir.clone(), plan));
+                }
+                Err(e) => self.installed_notice = Some((false, e)),
             }
         }
-        if let Some(rx) = &self.update_apply_rx {
-            if let Ok(res) = rx.try_recv() {
-                match res {
-                    Ok(r) => {
-                        let bak_note = if r.backup_label.is_some() { " (backup automático salvo antes)" } else { "" };
-                        let msg = if r.failed.is_empty() {
-                            format!("Pronto! {} mod(s) atualizados com sucesso{bak_note}.", r.updated_count)
-                        } else {
-                            format!("{} mod(s) atualizados e {} falharam{bak_note}.", r.updated_count, r.failed.len())
-                        };
-                        self.installed_notice = Some((r.failed.is_empty(), msg));
-                        self.update_plan = None;
-                        self.installed = None;
-                    }
-                    Err(e) => self.installed_notice = Some((false, e)),
-                }
-                self.update_apply_rx = None;
-            } else {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(140));
-            }
-        }
-        if let Some(rx) = &self.backup_busy_rx {
-            if let Ok(res) = rx.try_recv() {
-                match res {
-                    Ok(msg) => {
-                        self.installed_notice = Some((true, msg));
-                        self.installed = None;
-                    }
-                    Err(e) => self.installed_notice = Some((false, e)),
-                }
-                self.backup_busy_rx = None;
-            } else {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(140));
-            }
+        let applied = PackTask::poll(&mut self.update_apply_rx, &cur_game_dir, ui.ctx())
+            .map(|result| result.map(|r| format!("{} mod(s) atualizados. Backup automático salvo.", r.updated_count)));
+        let backup = PackTask::poll(&mut self.backup_busy_rx, &cur_game_dir, ui.ctx());
+        for res in applied.into_iter().chain(backup) {
+            self.installed_notice = Some(match res {
+                Ok(msg) => (true, msg),
+                Err(e) => (false, e),
+            });
+            self.update_plan = None;
+            self.update_check_rx = None;
+            self.health_rx = None;
+            self.health_report = None;
+            self.installed = None;
         }
         if let Some(prx) = &self.launch_progress_rx {
             while let Ok(msg) = prx.try_recv() {
@@ -2688,6 +1511,7 @@ impl App {
             if let Ok(res) = rx.try_recv() {
                 match res {
                     Ok(v) => {
+                        if let Some(path)=self.desk.launch_target.take(){self.settings.last_pack=path;}
                         let msg = v["message"].as_str().unwrap_or("Launcher aberto!").to_string();
                         let provisioned = v["provisioned"].as_bool() == Some(true);
                         let loader_fixed = v["loaderFixed"].as_bool() == Some(true);
@@ -2888,7 +1712,7 @@ impl App {
                 let _ = tx.send(crate::libfix::complete_pack(&gd, mc.as_deref(), ld.as_deref(), &|_| {}));
                 repaint.request_repaint();
             });
-            self.libfix_rx = Some(rx);
+            self.libfix_rx = Some(PackTask::new(&cur_game_dir, rx));
             self.libfix_msg = None;
         }
         if let Some(msg) = ask_ai_health {
@@ -2919,6 +1743,7 @@ impl App {
             }
         } else if ask_ai_new_pack {
             self.view = View::Chat;
+            self.main_draft();
             self.input = "Quero montar um modpack novo para o meu Minecraft — me sugira algumas ideias legais!".into();
         }
     }
@@ -2951,6 +1776,21 @@ impl App {
         }
         let answer = match &pending.request {
             crate::tools::Confirmation::DeleteModpack(survey) => Self::delete_pack_window(ctx, p, survey, true),
+            crate::tools::Confirmation::Edit { destination, action, details } => {
+                let mut decision=None;
+                egui::Window::new("Revisar pedido da IA").anchor(egui::Align2::CENTER_CENTER,Vec2::ZERO)
+                    .collapsible(false).default_width(460.0).show(ctx,|ui|{
+                        ui.heading(action);
+                        ui.label(destination);
+                        ui.separator();
+                        egui::ScrollArea::vertical().max_height(260.0).show(ui,|ui|{ui.monospace(details);});
+                        ui.horizontal(|ui|{
+                            if ui.button("Cancelar").clicked(){decision=Some(false);}
+                            if ui.add(egui::Button::new(RichText::new("Permitir alteração").color(p.on_accent)).fill(p.accent)).clicked(){decision=Some(true);}
+                        });
+                    });
+                decision
+            }
         };
         if let Some(yes) = answer {
             if let Some(pending) = self.pending_ai_confirm.take() {
@@ -3075,20 +1915,20 @@ impl App {
                     if ui.button("Cancelar").clicked() {
                         close = true;
                     }
-                    if ui.add(egui::Button::new(RichText::new("Restaurar agora").color(Color32::WHITE)).fill(p.accent)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("Restaurar agora").color(p.on_accent)).fill(p.accent)).clicked() {
                         confirm = true;
                     }
                 });
             });
         if confirm {
-            let g_path = std::path::PathBuf::from(gd);
+            let g_path = std::path::PathBuf::from(&gd);
             let (tx, rx) = channel();
             std::thread::spawn(move || {
                 let r = crate::backup::restore_snapshot(&g_path, &snap_id)
                     .map(|res| format!("Backup \"{}\" restaurado ({} mod(s) e {} arquivo(s)).", res.label, res.restored_mods, res.restored_files));
                 let _ = tx.send(r);
             });
-            self.backup_busy_rx = Some(rx);
+            self.backup_busy_rx = Some(PackTask::new(&gd, rx));
             self.pending_restore = None;
         } else if close {
             self.pending_restore = None;
@@ -3153,6 +1993,7 @@ impl App {
                 Some(e) => (false, format!("Não consegui remover \"{}\": {e}. Se o jogo estiver aberto, feche e tente de novo.", pend.file)),
             });
             self.installed = None;
+            self.invalidate_pack_checks();
             close = true;
         }
         if close {
@@ -3257,8 +2098,8 @@ impl App {
                                         ("Portar versão", PortTab::Port),
                                     ] {
                                         let sel = self.port.tab == tab;
-                                        let b = egui::Button::new(RichText::new(label).size(13.0).color(if sel { p.text } else { p.muted }))
-                                            .fill(if sel { p.border } else { Color32::TRANSPARENT })
+                                        let b = egui::Button::new(RichText::new(label).size(13.0).color(if sel { p.accent } else { p.secondary }))
+                                            .fill(if sel { p.accent_bg } else { Color32::TRANSPARENT })
                                             .stroke(Stroke::NONE)
                                             .corner_radius(15)
                                             .min_size(Vec2::new(0.0, 28.0));
@@ -3393,7 +2234,7 @@ impl App {
                     ui.add_space(14.0);
                     let ready = matches!(self.port.info, Some(Ok(_))) && !self.port.target.is_empty() && self.running.is_none();
                     ui.horizontal(|ui| {
-                        let b = egui::Button::new(RichText::new("Conferir e portar").color(Color32::WHITE).strong()).fill(p.accent).min_size(Vec2::new(180.0, 36.0)).corner_radius(18);
+                        let b = egui::Button::new(RichText::new("Conferir e portar").color(p.on_accent).strong()).fill(p.accent).min_size(Vec2::new(180.0, 36.0)).corner_radius(18);
                         if ui.add_enabled(ready, b).clicked() {
                             go = true;
                         }
@@ -3475,7 +2316,7 @@ impl App {
             ui.add_space(4.0);
             let busy = self.port.share_rx.is_some();
             ui.horizontal(|ui| {
-                let b = egui::Button::new(RichText::new("Criar arquivo para mandar").color(Color32::WHITE).strong()).fill(p.accent).min_size(Vec2::new(200.0, 34.0)).corner_radius(17);
+                let b = egui::Button::new(RichText::new("Criar arquivo para mandar").color(p.on_accent).strong()).fill(p.accent).min_size(Vec2::new(200.0, 34.0)).corner_radius(17);
                 if ui.add_enabled(!busy && !self.port.share_world.is_empty(), b).clicked() {
                     let env = minecraft::resolve_env(&self.prefs());
                     let args = serde_json::json!({"source_dir": source_dir, "world": self.port.share_world, "include_mods": has_mods && self.port.share_mods});
@@ -3542,7 +2383,7 @@ impl App {
             ui.add_space(6.0);
             let busy = self.port.export_rx.is_some();
             ui.horizontal(|ui| {
-                let b = egui::Button::new(RichText::new("Exportar modpack (.mrpack)").color(Color32::WHITE).strong()).fill(p.accent).min_size(Vec2::new(220.0, 34.0)).corner_radius(17);
+                let b = egui::Button::new(RichText::new("Exportar modpack (.mrpack)").color(p.on_accent).strong()).fill(p.accent).min_size(Vec2::new(220.0, 34.0)).corner_radius(17);
                 if ui.add_enabled(!busy, b).clicked() {
                     let env = minecraft::resolve_env(&self.prefs());
                     let args = serde_json::json!({
@@ -3629,7 +2470,7 @@ impl App {
             ui.add_space(6.0);
             let busy = self.port.server_rx.is_some();
             ui.horizontal(|ui| {
-                let b = egui::Button::new(RichText::new("Criar pasta do servidor").color(Color32::WHITE).strong()).fill(p.accent).min_size(Vec2::new(210.0, 34.0)).corner_radius(17);
+                let b = egui::Button::new(RichText::new("Criar pasta do servidor").color(p.on_accent).strong()).fill(p.accent).min_size(Vec2::new(210.0, 34.0)).corner_radius(17);
                 if ui.add_enabled(!busy, b).clicked() {
                     let env = minecraft::resolve_env(&self.prefs());
                     let args = serde_json::json!({
@@ -3787,7 +2628,7 @@ impl App {
                 if ui.button("⟳  Atualizar").clicked() {
                     self.quests.scanned.clear();
                 }
-                if !chosen_dir.is_empty() && ui.add(egui::Button::new(RichText::new("+ Adicionar capítulo…").color(Color32::WHITE)).fill(p.accent)).clicked() {
+                if !chosen_dir.is_empty() && ui.add(egui::Button::new(RichText::new("+ Adicionar capítulo…").color(p.on_accent)).fill(p.accent)).clicked() {
                     self.quests.add_chapter_open = true;
                 }
             });
@@ -3821,7 +2662,7 @@ impl App {
                                         self.quests.other = d.to_string_lossy().to_string();
                                     }
                                 }
-                                if ui.add(egui::Button::new(RichText::new("Criar modpack com missões no Chat").color(Color32::WHITE).strong()).fill(p.accent)).clicked() {
+                                if ui.add(egui::Button::new(RichText::new("Criar modpack com missões no Chat").color(p.on_accent).strong()).fill(p.accent)).clicked() {
                                     ask_ai = Some("Quero montar um modpack com uma árvore de missões divertida — me sugira um tema e os mods!".into());
                                 }
                             });
@@ -3861,7 +2702,7 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add(egui::Button::new(RichText::new("★ Pedir à IA para criar missões").color(Color32::WHITE).strong()).fill(p.accent)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("★ Pedir à IA para criar missões").color(p.on_accent).strong()).fill(p.accent)).clicked() {
                         *ask_ai = Some(format!("Crie uma linha de missões completa para o meu modpack na pasta {chosen_dir}. Veja os mods instalados primeiro."));
                     }
                     if ui.button("+ Adicionar capítulo…").clicked() {
@@ -4180,7 +3021,7 @@ impl App {
                                 if !quests.search.is_empty() && ui.add(egui::Button::new(RichText::new("×").color(p.muted)).frame(false)).clicked() {
                                     quests.search.clear();
                                 }
-                                ui.add(egui::TextEdit::singleline(&mut quests.search).hint_text("procurar missão…").desired_width(165.0));
+                                ui.add(egui::TextEdit::singleline(&mut quests.search).hint_text(RichText::new("Buscar missão…").color(p.muted)).desired_width(165.0));
                             });
                         });
                         ui.add_space(6.0);
@@ -4402,7 +3243,7 @@ impl App {
                                             ai_note: String::new(),
                                         });
                                     }
-                                    if ui.add(egui::Button::new(RichText::new("★ Melhorar com IA").color(Color32::WHITE)).fill(p.accent)).clicked() {
+                                    if ui.add(egui::Button::new(RichText::new("★ Melhorar com IA").color(p.on_accent)).fill(p.accent)).clicked() {
                                         *ask_ai = Some(format!(
                                             "No capítulo \"{}\" do modpack em {chosen_dir}, quero melhorar/ajustar a missão \"{}\" (id {}). O que você sugere mudar nas tarefas ou recompensas?",
                                             ch.name, q.title, q.id
@@ -4487,7 +3328,7 @@ impl App {
                     ui.add_space(10.0);
                     ui.horizontal_wrapped(|ui| {
                         let name_clean = self.quests.add_chapter_name.trim().to_string();
-                        if ui.add_enabled(!name_clean.is_empty(), egui::Button::new(RichText::new("★ Criar com a IA").color(Color32::WHITE)).fill(p.accent)).clicked() {
+                        if ui.add_enabled(!name_clean.is_empty(), egui::Button::new(RichText::new("★ Criar com a IA").color(p.on_accent)).fill(p.accent)).clicked() {
                             let extra = self.quests.add_chapter_prompt.trim();
                             let detail = if extra.is_empty() { String::new() } else { format!(" Detalhes: {extra}.") };
                             *ask_ai = Some(format!("Crie um novo capítulo de missões chamado \"{name_clean}\" para o modpack na pasta {game_dir}.{detail} Use itens e mods reais já instalados."));
@@ -4538,7 +3379,7 @@ impl App {
                     ui.add(egui::TextEdit::singleline(&mut eq.ai_note).hint_text("ex.: trocar recompensa para diamante, traduzir…").desired_width(400.0));
                     ui.add_space(10.0);
                     ui.horizontal_wrapped(|ui| {
-                        if ui.add(egui::Button::new(RichText::new("Salvar alterações").color(Color32::WHITE)).fill(p.accent)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("Salvar alterações").color(p.on_accent)).fill(p.accent)).clicked() {
                             match crate::quests::update_quest_text(
                                 std::path::Path::new(game_dir),
                                 &eq.system,
@@ -4593,7 +3434,7 @@ impl App {
                     ui.add(egui::TextEdit::singleline(&mut ec.ai_note).hint_text("ex.: adicionar mais 5 missões de chefes…").desired_width(380.0));
                     ui.add_space(10.0);
                     ui.horizontal_wrapped(|ui| {
-                        if ec.system == "FTB Quests" && ui.add(egui::Button::new(RichText::new("Salvar nome").color(Color32::WHITE)).fill(p.accent)).clicked() {
+                        if ec.system == "FTB Quests" && ui.add(egui::Button::new(RichText::new("Salvar nome").color(p.on_accent)).fill(p.accent)).clicked() {
                             match crate::quests::rename_chapter(std::path::Path::new(game_dir), &ec.system, &ec.source_file, &ec.new_name) {
                                 Ok(()) => {
                                     self.quests.notice = Some((true, format!("Capítulo renomeado para \"{}\"!", ec.new_name.trim())));
@@ -4645,7 +3486,7 @@ impl App {
                         ui.label(RichText::new("Sua IA").strong().size(17.0));
                         ui.label(
                             RichText::new(
-                                "Conecte suas contas de IA pelo CLI (sem chave de API e sem créditos extras) ou use uma chave / IA local.",
+                                "Escolha um provedor instalado no computador, uma chave de API ou um modelo local.",
                             )
                             .color(p.muted),
                         );
@@ -4660,10 +3501,10 @@ impl App {
                                 ui.horizontal(|ui| {
                                     let cli_active = !self.settings_api_tab;
                                     let b1 = egui::Button::new(
-                                        RichText::new("Provedores via CLI (sem chave)")
+                                        RichText::new("Provedores via CLI")
                                             .size(13.5)
                                             .strong()
-                                            .color(if cli_active { Color32::WHITE } else { p.text }),
+                                            .color(if cli_active { p.on_accent } else { p.text }),
                                     )
                                     .fill(if cli_active { p.accent } else { Color32::TRANSPARENT })
                                     .stroke(Stroke::NONE)
@@ -4676,7 +3517,7 @@ impl App {
                                         RichText::new("Chave de API / IA local")
                                             .size(13.5)
                                             .strong()
-                                            .color(if api_active { Color32::WHITE } else { p.text }),
+                                            .color(if api_active { p.on_accent } else { p.text }),
                                     )
                                     .fill(if api_active { p.accent } else { Color32::TRANSPARENT })
                                     .stroke(Stroke::NONE)
@@ -4815,7 +3656,7 @@ impl App {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.cli_search)
                         .frame(false)
-                        .hint_text("Buscar provedores (ChatGPT, Claude, Gemini / Antigravity, OpenCode…)")
+                        .hint_text(RichText::new("Buscar provedor…").color(p.muted))
                         .desired_width((search_w - 24.0).max(160.0)),
                 );
             });
@@ -4884,18 +3725,18 @@ impl App {
                     shell::bold(painter, title_pos, title_galley.clone(), p.text);
 
                     if is_active {
-                        let tag = painter.layout_no_wrap("Em uso".into(), FontId::proportional(10.0), Color32::WHITE);
+                        let tag = painter.layout_no_wrap("Em uso".into(), medium_font(ui.ctx(), 11.0), p.on_accent);
                         let tr = egui::Rect::from_min_size(
                             egui::pos2(title_pos.x + title_galley.size().x + 8.0, rect.min.y + 5.0),
                             Vec2::new(tag.size().x + 12.0, 16.0),
                         );
                         painter.rect_filled(tr, CornerRadius::same(8), p.accent);
-                        painter.galley(egui::pos2(tr.min.x + 6.0, tr.center().y - tag.size().y / 2.0), tag, Color32::WHITE);
+                        painter.galley(egui::pos2(tr.min.x + 6.0, tr.center().y - tag.size().y / 2.0), tag, p.on_accent);
                     }
 
                     // Subtitle (email or availability)
                     let sub_max_w = (rect.width() - 98.0).max(120.0);
-                    let sub_galley = painter.layout(subtitle, FontId::proportional(11.5), p.muted, sub_max_w);
+                    let sub_galley = clipped(ui, &subtitle, 11.5, p.muted, sub_max_w, 1, false);
                     painter.galley(egui::pos2(tx, rect.min.y + 23.0), sub_galley, p.muted);
 
                     // Right status dot + chevron
@@ -4967,7 +3808,7 @@ impl App {
                                         ui.label(RichText::new("✔  Em uso nas conversas").size(12.0).strong().color(p.accent));
                                     });
                             } else {
-                                let use_btn = egui::Button::new(RichText::new("Usar nas conversas").color(Color32::WHITE).strong())
+                                let use_btn = egui::Button::new(RichText::new("Usar nas conversas").color(p.on_accent).strong())
                                     .fill(p.accent);
                                 if ui.add_enabled(installed, use_btn).on_disabled_hover_text("Instale o CLI abaixo antes de usar.").clicked() {
                                     self.settings.provider = spec.id.to_string();
@@ -5052,7 +3893,7 @@ impl App {
                             }
                         }
 
-                        let test_btn = egui::Button::new(RichText::new("Testar conexão").color(Color32::WHITE)).fill(p.accent);
+                        let test_btn = egui::Button::new(RichText::new("Testar conexão").color(p.on_accent)).fill(p.accent);
                         if ui.add_enabled(installed && !busy, test_btn).clicked() {
                             let saved = self.settings.providers.get(spec.id);
                             let cfg = AiConfig {
@@ -5118,7 +3959,7 @@ impl App {
                             let btn = if installed {
                                 egui::Button::new(btn_txt)
                             } else {
-                                egui::Button::new(RichText::new(btn_txt).color(Color32::WHITE)).fill(p.accent)
+                                egui::Button::new(RichText::new(btn_txt).color(p.on_accent)).fill(p.accent)
                             };
                             if ui.add_enabled(!updating, btn).clicked() {
                                 let id_owned = spec.id.to_string();
@@ -5253,7 +4094,7 @@ impl App {
                 self.models_rx = Some(rx);
                 self.status = Some((true, "Buscando os modelos…".into()));
             }
-            let test = egui::Button::new(RichText::new("Testar conexão").color(Color32::WHITE)).fill(p.accent);
+            let test = egui::Button::new(RichText::new("Testar conexão").color(p.on_accent)).fill(p.accent);
             if ui.add_enabled(!busy && self.settings.ai_ready(), test).clicked() {
                 let cfg = self.ai_config();
                 let (tx, rx) = channel();
@@ -5285,6 +4126,13 @@ impl App {
     fn handle_screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = self.screenshot.clone() else { return };
         ctx.style_mut(|style| style.interaction.tooltip_delay = 3600.0);
+        // The animated spinner can repaint hundreds of times before a large pack is scanned.
+        let busy = (self.view == View::Desk && self.desk.is_busy())
+            || (self.view == View::Catalog && self.catalog.loading());
+        if !self.shot_requested && busy && ctx.input(|i| i.time < 45.0) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
         self.frame += 1;
         ctx.request_repaint();
         let mut saved = false;
@@ -5540,8 +4388,11 @@ impl App {
                 let body_w = width - 36.0;
                 ui.horizontal_top(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::hover());
-                    ui.painter().rect_filled(r, CornerRadius::same(6), p.accent);
-                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "M", FontId::proportional(13.0), Color32::WHITE);
+                    if let Some(tex) = &self.brand_tex {
+                        ui.painter().image(tex.id(), r, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+                    } else {
+                        shell::draw_icon(ui.painter(), r.center(), shell::Icon::Cube, p.accent);
+                    }
                     ui.vertical(|ui| {
                         ui.set_max_width(body_w);
                         self.markdown_with_images(ui, t, p);
@@ -5864,7 +4715,7 @@ impl App {
                                 }
                             }
                             if preview.source == "Instalado" {
-                                let play_btn = egui::Button::new(RichText::new("▶ Jogar").strong().size(12.0).color(Color32::WHITE))
+                                let play_btn = egui::Button::new(RichText::new("▶ Jogar").strong().size(12.0).color(p.on_accent))
                                     .fill(p.accent)
                                     .corner_radius(7);
                                 if ui.add_enabled(idle, play_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -5940,12 +4791,26 @@ impl App {
                             });
                             ui.add_space(4.0);
                             let filter = self.pack_card_filters.entry(card_key.clone()).or_default();
-                            ui.add(
-                                egui::TextEdit::singleline(filter)
-                                    .hint_text("Filtrar mods, shaders ou texturas…")
-                                    .desired_width(280.0),
-                            );
-                            let query_low = filter.trim().to_ascii_lowercase();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(filter)
+                                        .hint_text("Filtrar mods, shaders ou texturas…")
+                                        .desired_width(280.0),
+                                );
+                                if !filter.is_empty() && ui.button("Limpar busca").clicked() {
+                                    filter.clear();
+                                }
+                            });
+                            let normalize = |s: &str| s.to_lowercase().chars().map(|c| match c {
+                                'á' | 'à' | 'ã' | 'â' => 'a',
+                                'é' | 'ê' => 'e',
+                                'í' => 'i',
+                                'ó' | 'ô' | 'õ' => 'o',
+                                'ú' | 'ü' => 'u',
+                                'ç' => 'c',
+                                _ => c,
+                            }).collect::<String>();
+                            let query_low = normalize(filter.trim());
                             let tab_now = self.pack_card_tabs.get(&card_key).cloned().unwrap_or_default();
                             ui.add_space(4.0);
                             egui::Frame::new()
@@ -5964,11 +4829,11 @@ impl App {
                                                 if !tab_now.is_empty() && entry.kind != tab_now {
                                                     continue;
                                                 }
-                                                if !query_low.is_empty()
-                                                    && !entry.name.to_ascii_lowercase().contains(&query_low)
-                                                    && !entry.summary.to_ascii_lowercase().contains(&query_low)
-                                                {
-                                                    continue;
+                                                if !query_low.is_empty() {
+                                                    let searchable = normalize(&format!("{} {}", entry.name, entry.summary));
+                                                    if !query_low.split_whitespace().all(|word| searchable.contains(word)) {
+                                                        continue;
+                                                    }
                                                 }
                                                 shown += 1;
                                                 ui.horizontal_top(|ui| {
@@ -6281,7 +5146,7 @@ fn push(job: &mut egui::text::LayoutJob, s: &str, fmt: &TextFormat, bold: bool, 
 }
 
 /// Draws a crisp OpenBots-style model radio row (checked circle with painted checkmark or empty ring + label).
-fn draw_model_radio_row(ui: &mut egui::Ui, p: &Palette, label: &str, selected: bool, dark: bool) -> bool {
+fn draw_model_radio_row(ui: &mut egui::Ui, p: &Palette, label: &str, selected: bool) -> bool {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), egui::Sense::click());
     let painter = ui.painter();
@@ -6290,19 +5155,18 @@ fn draw_model_radio_row(ui: &mut egui::Ui, p: &Palette, label: &str, selected: b
     }
     let cc = egui::pos2(rect.min.x + 12.0, rect.center().y);
     if selected {
-        let fill = if dark { Color32::WHITE } else { p.accent };
-        let fg = if dark { p.bg } else { Color32::WHITE };
-        painter.circle_filled(cc, 7.5, fill);
-        let s = Stroke::new(1.8_f32, fg);
+        painter.circle_filled(cc, 7.5, p.accent);
+        let s = Stroke::new(1.8_f32, p.on_accent);
         painter.line_segment([cc + Vec2::new(-3.2, 0.2), cc + Vec2::new(-0.8, 2.8)], s);
         painter.line_segment([cc + Vec2::new(-0.8, 2.8), cc + Vec2::new(3.6, -2.6)], s);
     } else {
         painter.circle_stroke(cc, 7.2, Stroke::new(1.2_f32, p.muted.gamma_multiply(0.65)));
     }
     let max_text_w = (rect.width() - 34.0).max(80.0);
-    let galley = clipped(ui, label, 13.8, p.text, max_text_w, 1, selected);
+    let color = if selected { p.accent } else { p.text };
+    let galley = clipped(ui, label, 13.8, color, max_text_w, 1, false);
     let ty = rect.center().y - galley.size().y / 2.0;
-    painter.galley(egui::pos2(rect.min.x + 28.0, ty), galley, p.text);
+    painter.galley(egui::pos2(rect.min.x + 28.0, ty), galley, color);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
@@ -6408,10 +5272,13 @@ fn clipped(ui: &egui::Ui, text: &str, size: f32, color: Color32, max_w: f32, row
     ui.fonts(|f| f.layout_job(job))
 }
 
-/// The wordmark: the product name in the interface family, medium weight, one color.
+fn medium_font(ctx: &egui::Context, size: f32) -> FontId {
+    let family = if has_medium(ctx) { egui::FontFamily::Name(MEDIUM.into()) } else { egui::FontFamily::Proportional };
+    FontId::new(size, family)
+}
+
 fn brand_galley(ui: &egui::Ui, color: Color32) -> std::sync::Arc<egui::Galley> {
-    let family = if has_medium(ui.ctx()) { egui::FontFamily::Name(MEDIUM.into()) } else { egui::FontFamily::Proportional };
-    ui.fonts(|fo| fo.layout_no_wrap("Packpilot".to_string(), FontId::new(17.0, family), color))
+    ui.painter().layout_no_wrap("Packpilot".to_owned(), medium_font(ui.ctx(), 19.0), color)
 }
 
 /// Width of the icon and wordmark drawn by `draw_brand`.
@@ -6495,54 +5362,6 @@ fn format_downloads(n: u64) -> String {
     }
 }
 
-/// One card of the "Populares" row. Returns true when clicked.
-fn popular_card(ui: &mut egui::Ui, m: &PopularMod, tex: Option<&egui::TextureHandle>, size: Vec2, p: &Palette) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    let hovered = resp.hovered();
-    let painter = ui.painter();
-    painter.rect(
-        rect,
-        CornerRadius::same(12),
-        if hovered { p.subtle } else { p.soft },
-        Stroke::new(1.0_f32, if hovered { p.border_focus } else { p.border }),
-        egui::StrokeKind::Inside,
-    );
-
-    let icon = egui::Rect::from_min_size(rect.min + Vec2::splat(16.0), Vec2::splat(40.0));
-    match tex {
-        Some(t) => {
-            painter.rect_filled(icon, CornerRadius::same(6), p.subtle);
-            painter.image(t.id(), icon, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-        }
-        None => {
-            painter.rect_filled(icon, CornerRadius::same(6), p.subtle);
-            let letter: String = m.title.chars().take(1).collect();
-            painter.text(icon.center(), egui::Align2::CENTER_CENTER, letter, FontId::proportional(20.0), p.secondary);
-        }
-    }
-
-    // Text column starts at 16 (padding) + 40 (icon) + 12 (gap) = 68.
-    let title = clipped(ui, &m.title, 14.5, p.text, (size.x - 84.0).max(60.0), 1, false);
-    let dl = clipped(ui, &format_downloads(m.downloads), 12.0, p.muted, size.x - 84.0, 1, false);
-    let desc = clipped(ui, &m.description, 12.5, p.secondary, size.x - 32.0, 2, false);
-    let text_x = rect.min.x + 68.0;
-    shell::bold(painter, egui::pos2(text_x, rect.min.y + 16.0), title, p.text);
-    painter.galley(egui::pos2(text_x, rect.min.y + 36.0), dl, p.muted);
-    painter.galley(egui::pos2(rect.min.x + 16.0, icon.max.y + 12.0), desc, p.secondary);
-
-    let mut x = rect.min.x + 16.0;
-    let y = rect.max.y - 16.0 - 18.0;
-    for loader in &m.loaders {
-        let galley = clipped(ui, loader, 11.0, p.muted, size.x, 1, false);
-        let chip_w = galley.size().x + 16.0;
-        if x + chip_w > rect.max.x - 16.0 { break; }
-        let chip = egui::Rect::from_min_size(egui::pos2(x, y), Vec2::new(chip_w, 18.0));
-        painter.rect(chip, CornerRadius::same(6), p.bg, Stroke::new(1.0_f32, p.border_soft), egui::StrokeKind::Inside);
-        painter.galley(egui::pos2(chip.min.x + 8.0, chip.center().y - galley.size().y / 2.0), galley, p.muted);
-        x += chip_w + 8.0;
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("Pedir para instalar {}", m.title)).clicked()
-}
 /// The most downloaded mods on Modrinth, like the original's "Popular" row (project_type:mod, index=downloads).
 fn fetch_popular() -> Vec<PopularMod> {
     let url = "https://api.modrinth.com/v2/search?limit=4&index=downloads&facets=%5B%5B%22project_type%3Amod%22%5D%5D";
@@ -6578,10 +5397,8 @@ fn fetch_game_versions() -> Vec<String> {
         if e["version_type"].as_str() != Some("release") {
             continue;
         }
-        let ver = e["version"].as_str().unwrap_or("").to_string();
-        out.push(ver.clone());
-        if ver == "1.16.5" || out.len() >= 45 {
-            break;
+        if let Some(version) = e["version"].as_str().filter(|v| !v.is_empty()) {
+            out.push(version.to_owned());
         }
     }
     out
@@ -6591,6 +5408,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.apply_style(ctx);
         self.poll(ctx);
+        self.desk_poll(ctx);
         self.cal_poll(ctx);
         self.extras_poll(ctx);
         let p = self.pal();
@@ -6648,6 +5466,16 @@ impl eframe::App for App {
             self.handle_screenshot(ctx);
             return;
         }
+        if let Some(error) = self.settings_error.clone() {
+            egui::TopBottomPanel::top("settings_error").show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                    if !self.settings_readonly && ui.button("Tentar salvar novamente").clicked() {
+                        self.settings_error = None;
+                    }
+                });
+            });
+        }
         self.sidebar(ctx, &p);
         self.update_banner(ctx, &p);
         if self.view == View::Chat {
@@ -6659,12 +5487,14 @@ impl eframe::App for App {
                 egui::TopBottomPanel::bottom("composer_panel")
                     .show_separator_line(false)
                     .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin { left: 24, right: 24, top: 8, bottom: 10 }))
-                    .show(ctx, |ui| self.composer(ui, &p));
+                    .show(ctx, |ui| self.composer(ui, &p, false));
             }
         }
         self.history_window(ctx);
         self.ai_confirm_dialog(ctx, &p);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(24, 6))).show(ctx, |ui| match self.view {
+            View::Desk => self.desk_view(ui),
+            View::Catalog => self.catalog_view(ui),
             View::Chat => self.chat_view(ui),
             View::Installed => self.installed_view(ui),
             View::Calendar => self.calendar_view(ui),
@@ -6676,14 +5506,17 @@ impl eframe::App for App {
         self.srv_close_guard(ctx);
         self.draw_lightbox(ctx, &p);
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        let dropped:Vec<_> = dropped.into_iter().filter(|f|!self.route_drop(f)).collect();
         if !dropped.is_empty() {
-            for p_file in dropped {
-                self.attach_path(&p_file);
-            }
-            if self.view == View::Installed && self.shell.pack.current.is_some() {
+            if let Some(pk) = self.shell.pack.current.clone().filter(|_| self.view == View::Installed) {
+                self.pack_draft(&pk);
                 self.shell.pack.open = Some(true);
             } else {
+                self.main_draft();
                 self.view = View::Chat;
+            }
+            for p_file in dropped {
+                self.attach_path(&p_file);
             }
         }
         let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
@@ -6696,31 +5529,32 @@ impl eframe::App for App {
             painter.text(
                 box_rect.center() - Vec2::new(0.0, 10.0),
                 egui::Align2::CENTER_CENTER,
-                "Solte o arquivo aqui para anexar ao chat",
+                "Solte o arquivo aqui",
                 FontId::proportional(16.0),
                 p.text,
             );
             painter.text(
                 box_rect.center() + Vec2::new(0.0, 14.0),
                 egui::Align2::CENTER_CENTER,
-                "Prints de erro (PNG/JPG/WEBP), logs de crash, configs ou modpacks (.mrpack / .zip)",
+                "Modpack para importar, log para diagnosticar ou anexo para a IA",
                 FontId::proportional(12.5),
                 p.muted,
             );
         }
-        if self.settings_changed() {
-            if self.screenshot.is_none() {
-                storage::save_settings(&self.settings);
+        if self.screenshot.is_none() && self.settings_error.is_none()
+            && (self.migrate_settings || self.settings != self.saved_settings) {
+            match storage::save_settings(&self.settings) {
+                Ok(()) => {
+                    self.saved_settings = self.settings.clone();
+                    self.migrate_settings = false;
+                }
+                Err(e) => {
+                    self.settings_error = Some(e);
+                    ctx.request_repaint();
+                }
             }
-            self.saved_settings = self.settings.clone();
         }
         self.handle_screenshot(ctx);
-    }
-}
-
-impl App {
-    fn settings_changed(&self) -> bool {
-        serde_json::to_string(&self.settings).ok() != serde_json::to_string(&self.saved_settings).ok()
     }
 }
 
@@ -6871,18 +5705,39 @@ fn grab_clipboard_images() -> Vec<storage::ImageAttachment> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn checks_never_follow_the_selected_profile() {
+        let ctx = egui::Context::default();
+        let (tx, rx) = channel();
+        let mut task = Some(PackTask::new("pack A", rx));
+        tx.send(42).unwrap();
+        assert_eq!(PackTask::poll(&mut task, "pack B", &ctx), None);
+        assert!(task.is_none());
+        let (tx, rx) = channel();
+        let mut task = Some(PackTask::new("pack B", rx));
+        tx.send(99).unwrap();
+        assert_eq!(PackTask::poll(&mut task, "pack B", &ctx), Some(99));
+        assert!(task.is_none());
+    }
+
     fn test_app() -> App {
         let settings = Settings::default();
         let chats = vec![Chat::new()];
         let (chat_image_tx, chat_image_rx) = channel();
         App {
+            desk: Default::default(),
             saved_settings: settings.clone(),
+            settings_readonly: false,
+            settings_error: None,
+            migrate_settings: false,
             settings,
             chats,
             current: 0,
             view: View::Chat,
             input: String::new(),
             attachments: vec![],
+            draft_key: String::new(),
+            drafts: Default::default(),
             running: None,
             progress: None,
             scroll_to_bottom: false,
@@ -6897,6 +5752,7 @@ mod tests {
             new_mods_rx: None,
             new_mods_tex: vec![],
             cal: calendar_page::CalendarPage::for_test(),
+            catalog: catalog::Catalog::default(),
             port: PortForm::default(),
             quests: QuestViewer::default(),
             show_ai_switcher: false,
@@ -6929,6 +5785,7 @@ mod tests {
             libfix_msg: None,
             update_check_rx: None,
             update_plan: None,
+            selected_updates: Default::default(),
             update_apply_rx: None,
             backup_busy_rx: None,
             pending_restore: None,
@@ -7041,6 +5898,54 @@ mod tests {
     }
 
     #[test]
+    fn home_fits_long_model_names_and_keeps_shortcut_targets() {
+        let mut app = test_app();
+        app.settings.provider = "cli_chatgpt".into();
+        app.settings.current_mut().model = "test-with-a-very-long-model-name".repeat(4);
+        app.settings.loader = "neoforge".into();
+        app.settings.mc_version = "1.21.1".into();
+        app.mode = "custom_pack".into();
+        app.popular = fallback_popular();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+
+        for (width, height, dark) in [(616.0, 520.0, true), (695.0, 662.0, false), (1100.0, 900.0, true)] {
+            app.settings.dark = dark;
+            let mut render = |events| {
+                let mut prompt = None;
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, height))),
+                    events, ..Default::default()
+                };
+                let output = ctx.run(raw, |ctx| {
+                    app.apply_style(ctx);
+                    egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
+                        prompt = app.home(ui, width, height);
+                        assert!(ui.min_rect().right() <= width + 1.0, "layout exceeded {width} points");
+                    });
+                });
+                (output, prompt)
+            };
+            let (output, _) = render(vec![]);
+            let label_center = |label: &str| output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() / 2.0),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing label: {label}"));
+            assert!(label_center("Entity Culling").x < width);
+            for (label, target) in [("Mudar versão", PORT_CHIP), ("Enviar mundo", SHARE_CHIP)] {
+                let pos = label_center(label);
+                assert!(pos.y < height);
+                let click = |pressed| egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                };
+                render(vec![egui::Event::PointerMoved(pos), click(true)]);
+                let (_, prompt) = render(vec![click(false)]);
+                assert_eq!(prompt.as_deref(), Some(target));
+            }
+        }
+    }
+
+    #[test]
     fn composer_focus_and_typing_work_in_home_and_active_chat() {
         let ctx = egui::Context::default();
         let mut app = test_app();
@@ -7064,7 +5969,7 @@ mod tests {
                         egui::TopBottomPanel::bottom("composer_panel")
                             .show_separator_line(false)
                             .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin { left: 24, right: 24, top: 8, bottom: 10 }))
-                            .show(ctx, |ui| app.composer(ui, &p));
+                            .show(ctx, |ui| app.composer(ui, &p, false));
                     }
                     egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(24, 6))).show(ctx, |ui| {
                         app.chat_view(ui);
@@ -7204,6 +6109,37 @@ mod tests {
     }
 
     #[test]
+    fn separate_drafts_survive_switches_paste_and_missing_provider() {
+        let mut app = test_app();
+        app.settings = Settings::default();
+        app.main_draft();
+        app.input = "home".into();
+        let origin = app.draft_key.clone();
+        let (tx, rx) = channel();
+        app.paste_img_rx = Some(rx);
+        let pk = pack_chat::PackInfo { game_dir: "C:/pack".into(), ..Default::default() };
+        app.pack_draft(&pk);
+        assert!(app.input.is_empty());
+        app.input = "draft".into();
+        tx.send((origin, true, vec![storage::ImageAttachment {
+            name: "test.png".into(), path: "missing.png".into(), media_type: "image/png".into(),
+        }])).unwrap();
+        app.poll(&egui::Context::default());
+        assert!(app.attachments.is_empty());
+        app.send_pack_message(app.input.clone(), &pk, true);
+        assert_eq!(app.input, "draft");
+        app.main_draft();
+        assert_eq!(app.input, "home");
+        assert_eq!(app.attachments.len(), 1);
+        app.send_with(app.input.clone(), None, true);
+        assert_eq!(app.input, "home");
+        assert_eq!(app.attachments.len(), 1);
+        app.pack_draft(&pk);
+        assert_eq!(app.input, "draft");
+        assert!(app.attachments.is_empty());
+    }
+
+    #[test]
     fn pack_chat_binds_to_modpack_renders_and_preserves_home_chat() {
         let ctx = egui::Context::default();
         let mut app = test_app();
@@ -7271,7 +6207,7 @@ mod tests {
         assert!(ctx.memory(|m| m.has_focus(input_id)), "pack chat input should gain focus on click");
 
         run_frame(&mut app, vec![egui::Event::Text("adicione um minimapa".into())], &mut te_rect);
-        assert_eq!(app.shell.pack.input, "adicione um minimapa");
+        assert_eq!(app.input, "adicione um minimapa");
 
         // Fresh empty state renders cleanly too.
         app.shell.pack.fresh = true;

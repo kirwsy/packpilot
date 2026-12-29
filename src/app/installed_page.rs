@@ -2,6 +2,7 @@
 //! clean pack header + segmented tabs with live counts (Mods · Shaders · Texturas · Missões · Mapa · Saúde & RAM),
 //! virtualized O(visible) mod/resourcepack lists for 144Hz smoothness even with 465+ mods, and full responsiveness.
 
+use super::PackTask;
 use super::pack_chat;
 use super::shell::{self, bold, fmt_int};
 use super::{
@@ -9,7 +10,6 @@ use super::{
     PortTab, View,
 };
 use crate::minecraft::{self, FileEntry};
-use crate::storage;
 use egui::{Align, Color32, CornerRadius, FontId, Layout, RichText, Sense, Stroke, TextFormat, Vec2};
 use std::sync::mpsc::channel;
 
@@ -40,7 +40,32 @@ pub(super) struct InstalledOutcome {
     pub ask_ai_prompt: Option<String>,
 }
 
+pub(super) enum PackSource {
+    Local(std::path::PathBuf),
+    Modrinth(String),
+}
+
 impl App {
+    pub(super) fn start_pack_import(&mut self, source: PackSource) {
+        if self.import_pack_rx.is_some() { return; }
+        let prefs = self.prefs();
+        let launcher = self.settings.play_launcher.clone();
+        let (tx, rx) = channel();
+        let (ptx, prx) = channel();
+        self.import_pack_rx = Some(rx);
+        self.import_pack_progress_rx = Some(prx);
+        self.import_pack_status = Some("Preparando o modpack…".into());
+        self.installed_notice = None;
+        std::thread::spawn(move || {
+            let progress = |s: String| { let _ = ptx.send(s); };
+            let res = match source {
+                PackSource::Local(file) => crate::modrinth::import_local_modpack_archive(&prefs, &launcher, &file, &progress),
+                PackSource::Modrinth(version) => crate::modrinth::import_catalog_pack(&prefs, &launcher, &version, &progress),
+            };
+            let _ = tx.send(res);
+        });
+    }
+
     pub(super) fn installed_central_ui(&mut self, ui: &mut egui::Ui, ic: InstalledCtx<'_>) -> InstalledOutcome {
         let p = ic.p;
         self.ex.show_map = self.installed_tab == InstalledTab::Map;
@@ -68,9 +93,10 @@ impl App {
         let play_busy = self.launch_rx.is_some() || self.delete_pack_rx.is_some() || self.import_pack_rx.is_some();
 
         let mut changed = false;
-        let mut start_play = false;
+        let approved_play = self.desk.play.take().as_deref() == Some(ic.cur_game_dir.as_str());
+        let mut start_play = approved_play;
         let mut start_import = false;
-        let mut pick_folder = false;
+        let mut pick_folder = std::mem::take(&mut self.desk.pick_folder);
         let mut do_refresh = false;
         let mut start_delete_survey = false;
         let mut start_health_check = false;
@@ -122,7 +148,8 @@ impl App {
         if let Some(mc) = ic.cur_mc.as_deref().filter(|s| !s.trim().is_empty()) {
             subtitle_parts.push(format!("Minecraft {mc}"));
         }
-        subtitle_parts.push(if mods_n == 1 { "1 mod".into() } else { format!("{} mods", fmt_int(mods_n)) });
+        let active = self.installed.as_ref().map_or(0,|c|c.mods.iter().filter(|m|!m.name.to_lowercase().ends_with(".disabled")).count());
+        subtitle_parts.push(format!("{active} ativos de {mods_n} mods"));
         if self.settings.play_launcher != "auto" {
             subtitle_parts.push(minecraft::launcher_display_name(&self.settings.play_launcher).to_string());
         }
@@ -155,7 +182,8 @@ impl App {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             let tw = (max_title_w - 56.0).max(120.0);
                             let g = clipped(ui, &ic.pack_name, 20.5, p.text, tw, 1, false);
-                            let (tr, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                            let (tr, resp) = ui.allocate_exact_size(g.size(), Sense::hover());
+                            resp.on_hover_text(format!("{}\n{subtitle_line}", ic.pack_name));
                             bold(ui.painter(), tr.min, g, p.text);
                             let sg = clipped(ui, &subtitle_line, 12.5, p.muted, tw, 1, false);
                             let (sr, _) = ui.allocate_exact_size(sg.size(), Sense::hover());
@@ -172,7 +200,6 @@ impl App {
                                            pick_folder: &mut bool,
                                            start_delete_survey: &mut bool,
                                            settings: &mut crate::storage::Settings,
-                                           saved_settings: &mut crate::storage::Settings,
                                            pack_open: &mut Option<bool>,
                                            out: &mut InstalledOutcome,
                                            port_preselect: &mut Option<String>,
@@ -183,7 +210,7 @@ impl App {
 
                     // Primary green Play CTA
                     let play_lbl = if self.launch_rx.is_some() { "Preparando…" } else { "▶ Jogar" };
-                    let play_btn = egui::Button::new(RichText::new(play_lbl).strong().size(13.0).color(Color32::WHITE))
+                    let play_btn = egui::Button::new(RichText::new(play_lbl).strong().size(13.0).color(p.on_accent))
                         .fill(p.accent)
                         .corner_radius(14)
                         .min_size(Vec2::new(82.0, 29.0));
@@ -234,8 +261,6 @@ impl App {
                                     });
                                 }
                                 if settings.play_launcher != prev {
-                                    let _ = storage::save_settings(settings);
-                                    *saved_settings = settings.clone();
                                     ui.close_menu();
                                 }
                             },
@@ -305,7 +330,6 @@ impl App {
                             &mut pick_folder,
                             &mut start_delete_survey,
                             &mut self.settings,
-                            &mut self.saved_settings,
                             &mut self.shell.pack.open,
                             &mut out,
                             &mut self.port.preselect,
@@ -317,7 +341,7 @@ impl App {
                 } else {
                     ui.horizontal(|ui| {
                         ui.set_width(width);
-                        let actions_reserve = if ic.pack_chat_shown { 275.0 } else { 365.0 };
+                        let actions_reserve = if ic.has_pack_info { 298.0 } else { 175.0 };
                         draw_title_block(ui, (width - actions_reserve).max(180.0));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             draw_header_actions(
@@ -329,7 +353,6 @@ impl App {
                                 &mut pick_folder,
                                 &mut start_delete_survey,
                                 &mut self.settings,
-                                &mut self.saved_settings,
                                 &mut self.shell.pack.open,
                                 &mut out,
                                 &mut self.port.preselect,
@@ -379,7 +402,7 @@ impl App {
                                         0.0,
                                         TextFormat {
                                             font_id: FontId::proportional(12.5),
-                                            color: if sel { p.text } else { p.secondary },
+                                            color: if sel { p.accent } else { p.secondary },
                                             ..Default::default()
                                         },
                                     );
@@ -389,18 +412,15 @@ impl App {
                                             0.0,
                                             TextFormat {
                                                 font_id: FontId::proportional(11.0),
-                                                color: if sel { p.secondary } else { p.muted },
+                                                color: if sel { p.accent } else { p.muted },
                                                 ..Default::default()
                                             },
                                         );
                                     }
                                     let b = egui::Button::new(job)
-                                        .fill(if sel { p.subtle } else { Color32::TRANSPARENT })
-                                        .stroke(Stroke::new(
-                                            1.0_f32,
-                                            if sel { p.border_focus } else { Color32::TRANSPARENT },
-                                        ))
-                                        .corner_radius(12)
+                                        .fill(if sel { p.accent_bg } else { Color32::TRANSPARENT })
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(9)
                                         .min_size(Vec2::new(0.0, 26.0));
                                     if ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                         *current_tab = *tab;
@@ -411,7 +431,7 @@ impl App {
                 };
 
                 let draw_refresh_btn = |ui: &mut egui::Ui, do_refresh: &mut bool| {
-                    let ref_btn = egui::Button::new(RichText::new("Atualizar").size(12.0).color(p.secondary))
+                    let ref_btn = egui::Button::new(RichText::new("Recarregar").size(12.0).color(p.secondary))
                         .fill(p.soft)
                         .stroke(Stroke::new(1.0_f32, p.border))
                         .corner_radius(12)
@@ -575,6 +595,7 @@ impl App {
                     match minecraft::toggle_mod_file(&dir, &file) {
                         Ok(new_name) => {
                             let state = if new_name.ends_with(".disabled") { "desativado" } else { "ativado" };
+                            self.invalidate_pack_checks();
                             self.installed_notice = Some((true, format!("Mod {state} sem apagar nada.")));
                             self.installed = None;
                         }
@@ -588,7 +609,10 @@ impl App {
         });
 
         // ---- Deferred actions ----
-        if start_play {
+        if start_play && !approved_play {
+            self.desk_from_pack(&ic, super::desk::Tab::Diagnose);
+        } else if start_play && !play_busy {
+            self.desk.launch_target=Some(ic.cur_game_dir.clone());
             let env = minecraft::resolve_env(&self.prefs());
             let gd = std::path::PathBuf::from(&ic.cur_game_dir);
             let chosen = self.settings.play_launcher.clone();
@@ -618,27 +642,13 @@ impl App {
             });
         }
         #[cfg(any(windows, target_os = "macos"))]
-        if start_import {
-            if let Some(file) = rfd::FileDialog::new()
+        if start_import || self.desk.import.is_some() {
+            if let Some(file) = self.desk.import.take().or_else(||rfd::FileDialog::new()
                 .set_title("Escolha o modpack baixado (.mrpack ou .zip do CurseForge)")
                 .add_filter("Modpacks (.mrpack, .zip)", &["mrpack", "zip"])
-                .pick_file()
+                .pick_file())
             {
-                let prefs = self.prefs();
-                let play_l = self.settings.play_launcher.clone();
-                let (tx, rx) = channel();
-                let (ptx, prx) = channel();
-                self.import_pack_rx = Some(rx);
-                self.import_pack_progress_rx = Some(prx);
-                self.import_pack_status = Some("Lendo o arquivo do modpack…".into());
-                self.installed_notice = None;
-                std::thread::spawn(move || {
-                    let progress = |s: String| {
-                        let _ = ptx.send(s);
-                    };
-                    let res = crate::modrinth::import_local_modpack_archive(&prefs, &play_l, &file, &progress);
-                    let _ = tx.send(res);
-                });
+                self.start_pack_import(PackSource::Local(file));
             }
         }
         #[cfg(any(windows, target_os = "macos"))]
@@ -668,7 +678,7 @@ impl App {
             std::thread::spawn(move || {
                 let _ = tx.send(crate::health::check_modpack_health(&gd, ld.as_deref()));
             });
-            self.health_rx = Some(rx);
+            self.health_rx = Some(PackTask::new(&ic.cur_game_dir, rx));
         }
         if start_update_check && self.update_check_rx.is_none() && self.update_apply_rx.is_none() {
             let md = std::path::PathBuf::from(&ic.mods_dir);
@@ -678,7 +688,8 @@ impl App {
             std::thread::spawn(move || {
                 let _ = tx.send(crate::updater::check_updates(&md, &mc, &ld));
             });
-            self.update_check_rx = Some(rx);
+            self.update_check_rx = Some(PackTask::new(&ic.cur_game_dir, rx));
+            self.update_plan = None;
             self.installed_notice = None;
         }
         if start_security_scan && !self.security_scan_busy() {
@@ -699,8 +710,7 @@ impl App {
         }
         if changed {
             self.installed = None;
-            self.health_report = None;
-            self.update_plan = None;
+            self.invalidate_pack_checks();
             self.installed_notice = None;
             self.ram_cached = None;
             self.ram_selected_gb = 0;
@@ -741,7 +751,7 @@ impl App {
                 );
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add(egui::Button::new(RichText::new("Criar meu primeiro pack no Chat").color(Color32::WHITE).strong()).fill(p.accent)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("Criar meu primeiro pack no Chat").color(p.on_accent).strong()).fill(p.accent)).clicked() {
                         out.ask_ai_new_pack = true;
                     }
                     #[cfg(any(windows, target_os = "macos"))]
@@ -757,6 +767,12 @@ impl App {
             return;
         }
 
+        ui.horizontal_wrapped(|ui|{
+            for (label,tab) in [("+ Adicionar mods",super::desk::Tab::Explore),("Diagnóstico",super::desk::Tab::Diagnose),("Mundos",super::desk::Tab::Worlds),("Memória e ajustes",super::desk::Tab::Memory)] {
+                if ui.button(label).clicked(){self.desk_from_pack(ic,tab);}
+            }
+        });
+        ui.add_space(6.0);
         let disabled_cnt = mods_all.iter().filter(|f| f.name.to_lowercase().ends_with(".disabled")).count();
         let enabled_cnt = mods_all.len().saturating_sub(disabled_cnt);
 
@@ -774,7 +790,7 @@ impl App {
             ui.add_sized(
                 [search_w, 28.0],
                 egui::TextEdit::singleline(filter)
-                    .hint_text(search_hint)
+                    .hint_text(RichText::new(search_hint).color(p.muted))
                     .margin(egui::Margin::symmetric(10, 5)),
             );
             if !filter.is_empty() {
@@ -862,8 +878,11 @@ impl App {
         }
 
         // Inline update banner when updates are ready
-        if let Some((gd, plan)) = self.update_plan.clone() {
-            if gd == ic.cur_game_dir && !plan.available.is_empty() {
+        let mut review=None;
+        if let Some((gd, plan)) = self.update_plan.as_ref() {
+            if gd == &ic.cur_game_dir && !plan.available.is_empty()
+                && ic.cur_mc.as_deref().map(str::trim) == Some(plan.mc_version.as_str())
+                && ic.cur_loader.as_deref().is_some_and(|l| l.trim().eq_ignore_ascii_case(&plan.loader)) {
                 ui.add_space(8.0);
                 card(ui, p, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -874,24 +893,18 @@ impl App {
                                 .color(p.accent),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let applying = self.update_apply_rx.is_some();
+                            let applying = upd_busy || self.backup_busy_rx.is_some() || self.libfix_rx.is_some();
+                            let count = self.selected_updates.len();
                             let btn = egui::Button::new(
-                                RichText::new(format!("Atualizar todos ({})", plan.available.len()))
-                                    .color(Color32::WHITE)
+                                RichText::new(format!("Atualizar ({count})"))
+                                    .color(p.on_accent)
                                     .strong()
                                     .size(12.0),
                             )
                             .fill(p.accent)
                             .corner_radius(9);
-                            if ui.add_enabled(!applying, btn).clicked() {
-                                let g_path = std::path::PathBuf::from(&ic.cur_game_dir);
-                                let m_path = std::path::PathBuf::from(&ic.mods_dir);
-                                let list = plan.available.clone();
-                                let (tx, rx) = channel();
-                                std::thread::spawn(move || {
-                                    let _ = tx.send(crate::updater::apply_updates(&g_path, &m_path, &list));
-                                });
-                                self.update_apply_rx = Some(rx);
+                            if ui.add_enabled(!applying && count > 0, btn).clicked() {
+                                review=Some(plan.available.iter().filter(|u|self.selected_updates.contains(&u.old_filename)).cloned().collect());
                             }
                         });
                     });
@@ -900,18 +913,24 @@ impl App {
                             .size(11.5)
                             .color(p.muted),
                     );
-                    for u in plan.available.iter().take(6) {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&u.old_filename).size(12.5));
-                            ui.label(RichText::new(format!("{} › {}", u.old_version, u.new_version)).size(12.0).color(p.accent));
-                        });
-                    }
-                    if plan.available.len() > 6 {
-                        ui.label(RichText::new(format!("… e mais {} mod(s).", plan.available.len() - 6)).size(11.5).color(p.muted));
-                    }
+                    egui::ScrollArea::vertical().id_salt("available_updates").max_height(160.0).show(ui, |ui| {
+                        for u in &plan.available {
+                            let mut checked = self.selected_updates.contains(&u.old_filename);
+                            let label = format!("{}  ·  {} → {}  ·  {}", u.old_filename, u.old_version, u.new_version, format_size(u.size_bytes));
+                            if ui.add_enabled(!upd_busy, egui::Checkbox::new(&mut checked, RichText::new(label).size(12.5))).changed() {
+                                if checked {
+                                    self.selected_updates.insert(u.old_filename.clone());
+                                } else {
+                                    self.selected_updates.remove(&u.old_filename);
+                                }
+                            }
+                        }
+                    });
                 });
             }
         }
+
+        if let Some(list)=review{ self.review_updates(ic,list); }
 
         // Inline security report if the user just ran it from the Mods tab
         if self.has_security_report(&ic.mods_dir) {
@@ -926,7 +945,7 @@ impl App {
                 ui.add_space(4.0);
                 ui.label(RichText::new("Descreva os mods que você quer no chat e a sua IA procura no Modrinth ou CurseForge (sem chave de API) e instala com todas as dependências.").size(12.5).color(p.muted));
                 ui.add_space(8.0);
-                let btn = egui::Button::new(RichText::new("Pedir mods para minha IA").color(Color32::WHITE).strong())
+                let btn = egui::Button::new(RichText::new("Pedir mods para minha IA").color(p.on_accent).strong())
                     .fill(p.accent)
                     .corner_radius(10);
                 if ui.add(btn).clicked() {
@@ -1209,8 +1228,9 @@ impl App {
                     self.installed_scroll_top = false;
                 }
 
+                // Match the virtual scroll stride to the actual spacing between rows.
+                ui.spacing_mut().item_spacing.y = 0.0;
                 scroll.show_rows(ui, ROW_H, total, |ui, row_range| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
                     let row_w = (ui.available_width() - 4.0).max(200.0);
                     for row_idx in row_range {
                         let f = filtered[row_idx];
@@ -1247,11 +1267,14 @@ impl App {
                         );
                         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(right_rect), |ui| {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add(egui::Button::new(RichText::new("Remover").size(12.0).color(p.danger)).frame(false))
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                {
+                                let (trash, response) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+                                let hot = response.hovered() || response.has_focus();
+                                if hot {
+                                    ui.painter().rect_filled(trash, 7, p.danger.gamma_multiply(0.12));
+                                }
+                                shell::draw_icon(ui.painter(), trash.center(), shell::Icon::Trash, if hot { p.danger } else { p.muted });
+                                if response.on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(format!("Remover {shown_name}")).clicked() {
                                     *remove = Some(Pending { dir: dir.to_string(), file: f.name.clone() });
                                 }
                                 ui.add_space(6.0);
@@ -1262,8 +1285,8 @@ impl App {
                                     let pill_lbl = if disabled { "Desligado" } else { "Ativo" };
                                     let pill_fill = if disabled { p.subtle } else { p.accent_bg };
                                     let pill_fg = if disabled { p.muted } else { p.accent };
-                                    let pill_stroke = if disabled { p.border } else { p.accent.gamma_multiply(0.55) };
-                                    let btn = egui::Button::new(RichText::new(pill_lbl).size(11.5).color(pill_fg))
+                                    let pill_stroke = if disabled { p.border } else { p.accent_bg };
+                                    let btn = egui::Button::new(RichText::new(pill_lbl).size(12.0).color(pill_fg))
                                         .fill(pill_fill)
                                         .stroke(Stroke::new(1.0_f32, pill_stroke))
                                         .corner_radius(CornerRadius::same(10))
@@ -1307,12 +1330,8 @@ impl App {
                         if let Some(t) = tex {
                             painter.rect(icon_rect, CornerRadius::same(7), p.bg, Stroke::new(1.0_f32, p.border_soft), egui::StrokeKind::Inside);
                             let tint = if disabled { Color32::from_white_alpha(125) } else { Color32::WHITE };
-                            painter.image(
-                                t.id(),
-                                icon_rect.shrink(1.0),
-                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                                tint,
-                            );
+                            egui::Image::new(egui::load::SizedTexture::new(t.id(), icon_rect.size()))
+                                .corner_radius(6).tint(tint).paint_at(ui, icon_rect.shrink(1.0));
                         } else {
                             let accent_col = fallback_mod_color(title_text);
                             let fill = if disabled { p.subtle } else { accent_col.gamma_multiply(0.22) };
@@ -1495,7 +1514,7 @@ impl App {
                             let btn = egui::Button::new(
                                 RichText::new(btn_lbl)
                                     .size(12.5)
-                                    .color(if can_save && !already_set { Color32::WHITE } else { p.secondary }),
+                                    .color(if can_save && !already_set { p.on_accent } else { p.secondary }),
                             )
                             .fill(if can_save && !already_set { p.accent } else { p.subtle })
                             .corner_radius(7);
@@ -1583,7 +1602,7 @@ impl App {
                         }
                         if (!rep.issues.is_empty() || !rep.warnings.is_empty() || !rep.fps_suggestions.is_empty())
                             && ui
-                                .add(egui::Button::new(RichText::new("★ Pedir à IA para corrigir / otimizar").color(Color32::WHITE)).fill(p.accent))
+                                .add(egui::Button::new(RichText::new("★ Pedir à IA para corrigir / otimizar").color(p.on_accent)).fill(p.accent))
                                 .clicked()
                         {
                             out.ask_ai_health = Some(format!(
@@ -1600,7 +1619,7 @@ impl App {
                         let busy = self.libfix_rx.is_some();
                         let label = if busy { "Instalando o que falta…" } else { "Completar sozinho (sem chave)" };
                         if ui
-                            .add_enabled(!busy, egui::Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(p.accent))
+                            .add_enabled(!busy, egui::Button::new(RichText::new(label).color(p.on_accent).strong()).fill(p.accent))
                             .on_hover_text("Baixa as bibliotecas que faltam (FTB, Modrinth ou CurseForge sem chave). Não remove nada.")
                             .clicked()
                         {
@@ -1638,7 +1657,7 @@ impl App {
                         ui.label(RichText::new("Procura bibliotecas faltando, mods duplicados, conflitos de loader e sugestões para ganhar FPS.").size(12.5).color(p.muted));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let btn = egui::Button::new(RichText::new("Verificar saúde e FPS").color(Color32::WHITE).strong())
+                        let btn = egui::Button::new(RichText::new("Verificar saúde e FPS").color(p.on_accent).strong())
                             .fill(p.accent)
                             .corner_radius(9);
                         if ui.add_enabled(self.health_rx.is_none() && !ic.cur_game_dir.is_empty(), btn).clicked() {
@@ -1680,7 +1699,7 @@ impl App {
                 ui.label(RichText::new("Backups e restauração rápida").strong().size(14.5));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let busy = self.backup_busy_rx.is_some();
-                    let btn = egui::Button::new(RichText::new("+ Criar ponto de restauração").color(Color32::WHITE).size(12.5))
+                    let btn = egui::Button::new(RichText::new("+ Criar ponto de restauração").color(p.on_accent).size(12.5))
                         .fill(p.accent)
                         .corner_radius(9);
                     if ui.add_enabled(!busy && !ic.cur_game_dir.is_empty(), btn).clicked() {
@@ -1691,7 +1710,7 @@ impl App {
                                 .map(|s| format!("Backup salvo ({} mod(s)). Você pode restaurar quando quiser.", s.mod_count));
                             let _ = tx.send(r);
                         });
-                        self.backup_busy_rx = Some(rx);
+                        self.backup_busy_rx = Some(PackTask::new(&ic.cur_game_dir, rx));
                     }
                 });
             });
@@ -1701,12 +1720,12 @@ impl App {
                     .color(p.muted),
             );
             ui.add_space(6.0);
-            let snaps = crate::backup::list_snapshots(std::path::Path::new(&ic.cur_game_dir));
+            let snaps = self.installed.as_ref().map(|c|c.snapshots.as_slice()).unwrap_or_default();
             if snaps.is_empty() {
                 ui.label(RichText::new("Nenhum ponto de restauração salvo para este perfil ainda.").size(12.5).color(p.muted));
             } else {
                 let mut del_id: Option<String> = None;
-                for s in &snaps {
+                for s in snaps {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&s.label).strong().size(13.0));
                         ui.label(
@@ -1730,7 +1749,7 @@ impl App {
                     });
                 }
                 if let Some(id) = del_id {
-                    let _ = crate::backup::delete_snapshot(std::path::Path::new(&ic.cur_game_dir), &id);
+                    if let Err(e)=crate::backup::delete_snapshot(std::path::Path::new(&ic.cur_game_dir), &id){self.installed_notice=Some((false,e));}
                     self.installed = None;
                 }
             }
@@ -1781,7 +1800,7 @@ impl App {
             std::thread::spawn(move || {
                 let _ = tx.send(crate::backup::restore_removal(&gd, &id, &[]).and_then(|r| r.message()));
             });
-            self.backup_busy_rx = Some(rx);
+            self.backup_busy_rx = Some(PackTask::new(game_dir, rx));
         }
     }
 }

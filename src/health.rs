@@ -40,6 +40,8 @@ impl HealthReport {
 
 #[derive(Clone, Debug, Default)]
 pub struct JarMeta {
+    pub version: String,
+    pub ranges: Vec<(String,String,bool)>,
     pub file: String,
     pub mod_ids: Vec<String>,
     pub provides: Vec<String>,
@@ -50,12 +52,46 @@ pub struct JarMeta {
     /// Required ids from mods.toml / neoforge.mods.toml only.
     pub forge_depends: Vec<String>,
     pub breaks: Vec<String>,
+    /// Fabric "conflicts" is advisory, unlike "breaks".
+    pub conflicts: Vec<String>,
     pub has_fabric: bool,
     pub has_forge: bool,
     pub has_neoforge: bool,
     pub client_only: bool,
     /// Lowest NeoForge version this jar asks for (from its `neoforge` dependency range).
     pub neoforge_min: Option<String>,
+}
+
+// Only report a mismatch for simple, fully numeric predicates we understand.
+fn accepts_version(version:&str, rule:&str)->Option<bool>{
+    let parse=|s:&str|->Option<Vec<u64>>{
+        let mut parts=s.trim().split('.').map(|n|n.parse::<u64>().ok()).collect::<Option<Vec<_>>>()?;
+        while parts.last()==Some(&0){parts.pop();}
+        Some(parts)
+    };
+    let actual=parse(version)?;
+    let r=rule.trim();
+    if (r.starts_with('[')||r.starts_with('(')) && (r.ends_with(']')||r.ends_with(')')){
+        let (lo,hi)=r[1..r.len()-1].split_once(',')?;
+        let low=lo.is_empty() || if r.starts_with('['){actual>=parse(lo)?}else{actual>parse(lo)?};
+        let high=hi.is_empty() || if r.ends_with(']'){actual<=parse(hi)?}else{actual<parse(hi)?};
+        return Some(low && high);
+    }
+    for op in [">=","<=",">","<","="]{
+        if let Some(n)=r.strip_prefix(op){
+            let wanted=parse(n)?;
+            return Some(match op{">="=>actual>=wanted,"<="=>actual<=wanted,">"=>actual>wanted,"<"=>actual<wanted,_=>actual==wanted});
+        }
+    }
+    None
+}
+
+#[test]
+fn handles_simple_required_library_versions_conservatively(){
+    assert_eq!(accepts_version("1.2.0",">=1.2"),Some(true));
+    assert_eq!(accepts_version("1.9","[1.10,2)"),Some(false));
+    assert_eq!(accepts_version("2.0","[1.10,2)"),Some(false));
+    assert_eq!(accepts_version("2.0-beta","[1.10,2)"),None);
 }
 
 fn ver_key(v: &str) -> Vec<u32> {
@@ -191,6 +227,9 @@ fn apply_fabric_dependency_overrides(game_dir: &Path, jars: &mut [JarMeta]) -> u
                 }
                 changed += 1;
             }
+            for d in keys("-conflicts") {
+                j.conflicts.retain(|x| x != &d);
+            }
             for d in keys("-breaks") {
                 j.breaks.retain(|x| x != &d);
             }
@@ -202,6 +241,7 @@ fn apply_fabric_dependency_overrides(game_dir: &Path, jars: &mut [JarMeta]) -> u
 fn parse_fabric_json(text: &str, meta: &mut JarMeta) {
     let Some(v) = lenient_json(text) else { return };
     meta.has_fabric = true;
+    meta.version = v["version"].as_str().unwrap_or_default().to_string();
     if let Some(id) = v["id"].as_str().filter(|s| !s.is_empty()) {
         meta.mod_ids.push(id.to_lowercase());
     }
@@ -216,7 +256,8 @@ fn parse_fabric_json(text: &str, meta: &mut JarMeta) {
         meta.client_only = true;
     }
     if let Some(deps) = v["depends"].as_object() {
-        for (k, _) in deps {
+        for (k, rule) in deps {
+            if let Some(range)=rule.as_str(){meta.ranges.push((k.to_lowercase(),range.into(),true));}
             meta.depends.push(k.to_lowercase());
             meta.fabric_depends.push(k.to_lowercase());
         }
@@ -232,7 +273,11 @@ fn parse_fabric_json(text: &str, meta: &mut JarMeta) {
         if let Some(brk) = v[key].as_object() {
             for (k, range) in brk {
                 if any_version(range) {
-                    meta.breaks.push(k.to_lowercase());
+                    if key == "conflicts" {
+                        meta.conflicts.push(k.to_lowercase());
+                    } else {
+                        meta.breaks.push(k.to_lowercase());
+                    }
                 }
             }
         }
@@ -249,6 +294,7 @@ fn parse_forge_toml(text: &str, is_neoforge: bool, meta: &mut JarMeta) {
     let mut kv: HashMap<String, String> = HashMap::new();
     let flush = |sec: &str, kv: &mut HashMap<String, String>, meta: &mut JarMeta| {
         if sec == "mods" {
+            if meta.version.is_empty() { meta.version = kv.get("version").cloned().unwrap_or_default(); }
             if let Some(id) = kv.get("modId").filter(|s| !s.is_empty() && !s.contains("${")) {
                 let id = id.to_lowercase();
                 if !meta.mod_ids.contains(&id) {
@@ -275,6 +321,7 @@ fn parse_forge_toml(text: &str, is_neoforge: bool, meta: &mut JarMeta) {
                     }
                 } else if mandatory {
                     meta.depends.push(id.clone());
+                    if let Some(range)=kv.get("versionRange"){meta.ranges.push((id.clone(),range.clone(),false));}
                     meta.forge_depends.push(id);
                 }
             }
@@ -339,16 +386,15 @@ pub fn read_jar_meta(path: &Path) -> Option<JarMeta> {
     }
 
     // Collect nested jar mod IDs so jar-in-jar dependencies aren't flagged as missing
-    let mut nested_indices = vec![];
-    for i in 0..za.len() {
-        let Ok(e) = za.by_index(i) else { continue };
-        let name = e.name().replace('\\', "/");
-        if (name.starts_with("META-INF/jars/") || name.starts_with("META-INF/jarjar/")) && name.to_lowercase().ends_with(".jar") {
-            nested_indices.push(i);
-        }
-    }
-    for idx in nested_indices {
-        let Ok(mut e) = za.by_index(idx) else { continue };
+    // Read the central directory once. Opening every texture/class entry to read its
+    // name adds hundreds of thousands of disk seeks on large packs.
+    let nested: Vec<String> = za.file_names().filter(|raw| {
+        if !raw.ends_with(".jar") { return false; }
+        let name = raw.replace('\\', "/");
+        name.starts_with("META-INF/jars/") || name.starts_with("META-INF/jarjar/")
+    }).map(str::to_owned).collect();
+    for name in nested {
+        let Ok(mut e) = za.by_name(&name) else { continue };
         if e.size() > 32 * 1024 * 1024 {
             continue;
         }
@@ -380,6 +426,11 @@ pub fn read_jar_meta(path: &Path) -> Option<JarMeta> {
 
 /// Inspect a modpack folder and produce a plain-language health & FPS report.
 pub fn check_modpack_health(game_dir: &Path, loader_hint: Option<&str>) -> HealthReport {
+    inspect_pack(game_dir,loader_hint,&mut Vec::new())
+}
+
+/// Reuse the parsed metadata when the caller also needs a dependency graph.
+pub fn inspect_pack(game_dir:&Path,loader_hint:Option<&str>,parsed:&mut Vec<JarMeta>)->HealthReport {
     let mods_dir = game_dir.join("mods");
     let mut jars: Vec<JarMeta> = vec![];
     let mut disabled_count = 0usize;
@@ -444,6 +495,16 @@ pub fn check_modpack_health(game_dir: &Path, loader_hint: Option<&str>) -> Healt
     let mut issues: Vec<String> = vec![];
     let mut warnings: Vec<String> = vec![];
 
+    for jar in &jars {
+        for (id,range,fabric) in &jar.ranges {
+            if *fabric != matches!(loader.as_str(),"fabric"|"quilt") || !jar.depends_for(&loader).contains(id){continue;}
+            if let Some(lib)=jars.iter().find(|j|j.mod_ids.len()==1 && j.mod_ids.contains(id)) {
+                if accepts_version(&lib.version,range)==Some(false){
+                    issues.push(format!("{} requer {id} {range}. Versão instalada: {}.",jar.file,lib.version));
+                }
+            }
+        }
+    }
     // 1. Duplicate mod IDs
     for (id, files) in &id_to_files {
         if files.len() > 1 && !BUILTIN_IDS.contains(&id.as_str()) {
@@ -478,6 +539,13 @@ pub fn check_modpack_health(game_dir: &Path, loader_hint: Option<&str>) -> Healt
     let mut conflict_seen: BTreeSet<(String, String)> = BTreeSet::new();
     for j in &jars {
         let owner = j.mod_ids.first().cloned().unwrap_or_else(|| j.file.clone());
+        if matches!(loader.as_str(), "fabric" | "quilt") {
+            for other in &j.conflicts {
+                if other != &owner && all_present.contains(other) && !j.breaks.contains(other) {
+                    warnings.push(format!("{owner} declara possível incompatibilidade com {other}. É um aviso do Fabric."));
+                }
+            }
+        }
         for brk in &j.breaks {
             if brk != &owner && all_present.contains(brk) && !BUILTIN_IDS.contains(&brk.as_str()) {
                 let pair = if owner < *brk { (owner.clone(), brk.clone()) } else { (brk.clone(), owner.clone()) };
@@ -597,9 +665,10 @@ pub fn check_modpack_health(game_dir: &Path, loader_hint: Option<&str>) -> Healt
         format!("Encontrados {} problema(s) em {} mod(s) que podem causar crash.", issues.len(), jars.len())
     };
 
+    *parsed=jars;
     HealthReport {
         score,
-        mod_count: jars.len(),
+        mod_count: parsed.len(),
         disabled_count,
         loader,
         issues,
@@ -621,6 +690,19 @@ mod tests {
         zw.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
         zw.write_all(json_val.to_string().as_bytes()).unwrap();
         zw.finish().unwrap();
+    }
+
+    #[test]
+    fn fabric_advisory_is_not_a_launch_blocker() {
+        let root=std::env::temp_dir().join(format!("packpilot-advisory-{}-{}", std::process::id(),crate::storage::now_secs()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(root.join("mods")).unwrap();
+        make_fabric_jar(&root.join("mods/a.jar"),json!({"id":"first","conflicts":{"other":"*"}}));
+        make_fabric_jar(&root.join("mods/b.jar"),json!({"id":"other"}));
+        let report=check_modpack_health(&root,Some("fabric"));
+        assert!(report.issues.is_empty());
+        assert!(report.warnings.iter().any(|m|m.contains("first") && m.contains("other")));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

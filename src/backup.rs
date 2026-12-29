@@ -9,7 +9,10 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::io::{Read, Write};
+#[cfg(test)]
+use std::io::Write;
+mod staging;
+pub(crate) use staging::{lock as lock_profile, Stage};
 use std::path::{Path, PathBuf};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -57,9 +60,37 @@ fn safe_slug(label: &str) -> String {
 
 /// Create a snapshot zip of mods + configs for `game_dir`. Leaves `saves/` completely untouched.
 pub fn create_snapshot(game_dir: &Path, label: &str) -> Result<SnapshotInfo, String> {
-    if !game_dir.is_dir() {
-        return Err("Pasta do perfil não encontrada.".into());
+    let _lock = staging::lock(game_dir)?;
+    create_locked(game_dir, label)
+}
+
+fn paths(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut paths = std::fs::read_dir(dir)
+        .and_then(|rd| rd.map(|e| e.map(|entry| entry.path())).collect::<std::io::Result<Vec<_>>>())
+        .map_err(|e| format!("Não consegui listar {}: {e}", dir.display()))?;
+    paths.sort();
+    Ok(paths)
+}
+
+fn mods(game_dir: &Path) -> Result<Vec<String>, String> {
+    let dir = game_dir.join("mods");
+    let mut out = Vec::new();
+    if dir.try_exists().map_err(|e| e.to_string())? {
+        for p in paths(&dir)? {
+            let name = p.file_name().and_then(|n| n.to_str()).ok_or("Nome de mod inválido.")?;
+            let low = name.to_lowercase();
+            if low.ends_with(".jar") || low.ends_with(".jar.disabled") {
+                if !p.is_file() {
+                    return Err(format!("Não consegui ler {name}."));
+                }
+                out.push(format!("mods/{name}"));
+            }
+        }
     }
+    Ok(out)
+}
+
+fn create_locked(game_dir: &Path, label: &str) -> Result<SnapshotInfo, String> {
     let dir = backups_dir(game_dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Não consegui criar a pasta de backups: {e}"))?;
 
@@ -69,37 +100,29 @@ pub fn create_snapshot(game_dir: &Path, label: &str) -> Result<SnapshotInfo, Str
     } else {
         label.trim().to_string()
     };
-    let mut id = format!("{now}-{}", safe_slug(&label_clean));
-    if dir.join(format!("{id}.zip")).exists() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_millis())
-            .unwrap_or(0);
-        id = format!("{id}-{nanos}");
+    let base = format!("{now}-{}", safe_slug(&label_clean));
+    let mut id = base.clone();
+    let mut suffix = 0;
+    while ["zip", "zip.tmp", "json"].iter().any(|ext| dir.join(format!("{id}.{ext}")).exists()) {
+        suffix += 1;
+        id = format!("{base}-{suffix}");
     }
     let zip_path = dir.join(format!("{id}.zip"));
     let tmp_path = dir.join(format!("{id}.zip.tmp"));
-
-    let file = File::create(&tmp_path).map_err(|e| format!("Não consegui criar o arquivo de backup: {e}"))?;
+    let file = File::create_new(&tmp_path).map_err(|e| format!("Não consegui criar o arquivo de backup: {e}"))?;
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+    }
+    let _temp = Temp(tmp_path.clone());
     let mut zip = ZipWriter::new(file);
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
-    let mut mod_count = 0usize;
-    let mods_dir = game_dir.join("mods");
-    if mods_dir.is_dir() {
-        if let Ok(rd) = std::fs::read_dir(&mods_dir) {
-            let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
-            entries.sort();
-            for p in entries {
-                let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue };
-                let low = name.to_lowercase();
-                if low.ends_with(".jar") || low.ends_with(".jar.disabled") {
-                    add_file_to_zip(&mut zip, &p, &format!("mods/{name}"), stored)?;
-                    mod_count += 1;
-                }
-            }
-        }
+    let files = mods(game_dir)?;
+    let mod_count = files.len();
+    for rel in files {
+        add_file_to_zip(&mut zip, &game_dir.join(&rel), &rel, stored)?;
     }
 
     for sub in ["config", "defaultconfigs"] {
@@ -115,25 +138,21 @@ pub fn create_snapshot(game_dir: &Path, label: &str) -> Result<SnapshotInfo, Str
     }
 
     let sp_dir = game_dir.join("shaderpacks");
-    if sp_dir.is_dir() {
-        if let Ok(rd) = std::fs::read_dir(&sp_dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_file() {
-                    if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                        if name.to_lowercase().ends_with(".txt") && !name.ends_with(".modbot-backup") {
-                            add_file_to_zip(&mut zip, &p, &format!("shaderpacks/{name}"), deflated)?;
-                        }
-                    }
+    if sp_dir.try_exists().map_err(|e| e.to_string())? {
+        for p in paths(&sp_dir)? {
+            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                if name.to_lowercase().ends_with(".txt") && p.is_file() {
+                    add_file_to_zip(&mut zip, &p, &format!("shaderpacks/{name}"), deflated)?;
                 }
             }
         }
     }
 
-    zip.finish().map_err(|e| format!("Erro ao finalizar o backup: {e}"))?;
+    zip.finish().map_err(|e| format!("Erro ao finalizar o backup: {e}"))?
+        .sync_all().map_err(|e| format!("Erro ao gravar o backup: {e}"))?;
     std::fs::rename(&tmp_path, &zip_path).map_err(|e| format!("Não consegui salvar o backup: {e}"))?;
 
-    let size_bytes = std::fs::metadata(&zip_path).map(|m| m.len()).unwrap_or(0);
+    let size_bytes = std::fs::metadata(&zip_path).map_err(|e| format!("Erro conferindo backup: {e}"))?.len();
     let info = SnapshotInfo {
         id: id.clone(),
         label: label_clean,
@@ -141,9 +160,9 @@ pub fn create_snapshot(game_dir: &Path, label: &str) -> Result<SnapshotInfo, Str
         mod_count,
         size_bytes,
     };
-    if let Ok(meta_txt) = serde_json::to_string_pretty(&info) {
-        let _ = std::fs::write(dir.join(format!("{id}.json")), meta_txt);
-    }
+    let meta_txt = serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?;
+    crate::storage::atomic_write(&dir.join(format!("{id}.json")), meta_txt.as_bytes())
+        .map_err(|e| format!("Não consegui registrar o backup: {e}"))?;
 
     prune_old_snapshots(game_dir);
     Ok(info)
@@ -151,18 +170,15 @@ pub fn create_snapshot(game_dir: &Path, label: &str) -> Result<SnapshotInfo, Str
 
 fn add_file_to_zip(zip: &mut ZipWriter<File>, src: &Path, zip_name: &str, opts: SimpleFileOptions) -> Result<(), String> {
     let mut f = File::open(src).map_err(|e| format!("Erro lendo {}: {e}", src.display()))?;
-    let mut buf = Vec::new();
-    f.read_to_end(&mut buf).map_err(|e| format!("Erro lendo {}: {e}", src.display()))?;
     zip.start_file(zip_name, opts).map_err(|e| format!("Erro gravando {zip_name} no backup: {e}"))?;
-    zip.write_all(&buf).map_err(|e| format!("Erro gravando {zip_name} no backup: {e}"))?;
+    std::io::copy(&mut f, zip).map_err(|e| format!("Erro copiando {zip_name}: {e}"))?;
     Ok(())
 }
 
 fn add_tree_to_zip(zip: &mut ZipWriter<File>, dir: &Path, prefix: &str, opts: SimpleFileOptions) -> Result<(), String> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Ok(()) };
-    for entry in rd.flatten() {
-        let p = entry.path();
-        let Some(name) = entry.file_name().to_str().map(|s| s.to_string()) else { continue };
+    for p in paths(dir)? {
+        if p.is_symlink() { continue; }
+        let name = p.file_name().and_then(|n| n.to_str()).ok_or("Nome de configuração inválido.")?;
         if name.ends_with(".modbot-tmp") {
             continue;
         }
@@ -201,19 +217,27 @@ pub fn list_snapshots(game_dir: &Path) -> Vec<SnapshotInfo> {
 
 fn prune_old_snapshots(game_dir: &Path) {
     let snaps = list_snapshots(game_dir);
-    for old in snaps.into_iter().skip(MAX_SNAPSHOTS) {
-        let _ = delete_snapshot(game_dir, &old.id);
+    let Ok(notes) = crate::packs::load(game_dir) else { return };
+    for old in snaps.into_iter().skip(MAX_SNAPSHOTS).filter(|s| s.id != notes.good) {
+        let _ = delete_locked(game_dir, &old.id);
     }
 }
 
 pub fn delete_snapshot(game_dir: &Path, snapshot_id: &str) -> Result<(), String> {
+    let _lock = lock_profile(game_dir)?;
+    if crate::packs::load(game_dir)?.good == snapshot_id {
+        return Err("Marque outra sessão funcional antes de apagar esta.".into());
+    }
+    delete_locked(game_dir, snapshot_id)
+}
+
+fn delete_locked(game_dir: &Path, snapshot_id: &str) -> Result<(), String> {
     if !crate::minecraft::safe_basename(snapshot_id) {
         return Err("ID de backup inválido.".into());
     }
     let dir = backups_dir(game_dir);
-    let _ = std::fs::remove_file(dir.join(format!("{snapshot_id}.zip")));
-    let _ = std::fs::remove_file(dir.join(format!("{snapshot_id}.json")));
-    Ok(())
+    std::fs::remove_file(dir.join(format!("{snapshot_id}.zip"))).map_err(|e| format!("Erro excluindo backup: {e}"))?;
+    std::fs::remove_file(dir.join(format!("{snapshot_id}.json"))).map_err(|e| format!("Erro excluindo registro: {e}"))
 }
 
 /// Restore a saved snapshot (`mods/` + `config/` + `options.txt`), leaving `saves/` worlds completely untouched.
@@ -226,62 +250,45 @@ pub fn restore_snapshot(game_dir: &Path, snapshot_id: &str) -> Result<RestoreRes
     if !zip_path.is_file() {
         return Err("Arquivo do backup não foi encontrado.".into());
     }
-    let label = std::fs::read_to_string(dir.join(format!("{snapshot_id}.json")))
-        .ok()
-        .and_then(|t| serde_json::from_str::<SnapshotInfo>(&t).ok())
-        .map(|s| s.label)
-        .unwrap_or_else(|| snapshot_id.to_string());
-
+    let stage = Stage::new(game_dir)?;
+    let meta = std::fs::read(dir.join(format!("{snapshot_id}.json")))
+        .map_err(|e| format!("Registro do backup indisponível: {e}"))?;
+    let info: SnapshotInfo = serde_json::from_slice(&meta).map_err(|e| format!("Registro inválido: {e}"))?;
+    if info.id != snapshot_id || zip_path.metadata().map_err(|e| e.to_string())?.len() != info.size_bytes {
+        return Err("O arquivo não corresponde ao registro do backup.".into());
+    }
+    let label = info.label;
     let file = File::open(&zip_path).map_err(|e| format!("Não consegui abrir o backup: {e}"))?;
     let mut archive = ZipArchive::new(file).map_err(|e| format!("Backup corrompido: {e}"))?;
 
-    // Clear existing mods (.jar / .jar.disabled) before restoring the snapshot's exact mod set
-    let mods_dir = game_dir.join("mods");
-    if mods_dir.is_dir() {
-        if let Ok(rd) = std::fs::read_dir(&mods_dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_file() {
-                    if let Some(n) = p.file_name().and_then(|x| x.to_str()) {
-                        let low = n.to_lowercase();
-                        if low.ends_with(".jar") || low.ends_with(".jar.disabled") {
-                            let _ = std::fs::remove_file(&p);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let mut restored_mods = 0usize;
-    let mut restored_files = 0usize;
+    let mut restored_mods = 0;
+    let mut files = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| format!("Erro lendo entrada do backup: {e}"))?;
-        if entry.is_dir() {
-            continue;
-        }
+        if entry.is_dir() { continue; }
         let rel = entry.name().replace('\\', "/");
-        // Strictly allow only safe relative paths under mods/, config/, defaultconfigs/, shaderpacks/, or options.txt
-        let allowed = rel == "options.txt"
-            || rel.starts_with("mods/")
-            || rel.starts_with("config/")
-            || rel.starts_with("defaultconfigs/")
-            || rel.starts_with("shaderpacks/");
-        if !allowed || rel.contains("..") || rel.starts_with('/') {
-            continue;
-        }
-        let dst = game_dir.join(&rel);
-        if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("Erro criando pasta: {e}"))?;
-        }
-        let mut buf = Vec::new();
-        entry.read_to_end(&mut buf).map_err(|e| format!("Erro extraindo {rel}: {e}"))?;
-        std::fs::write(&dst, &buf).map_err(|e| format!("Erro gravando {rel}: {e}"))?;
-        if rel.starts_with("mods/") {
+        let low = rel.to_lowercase();
+        if let Some(name) = rel.strip_prefix("mods/") {
+            if name.contains('/') || !(low.ends_with(".jar") || low.ends_with(".jar.disabled")) {
+                return Err(format!("Mod inválido no backup: {rel}"));
+            }
             restored_mods += 1;
+        } else if rel != "options.txt" && !rel.starts_with("config/") && !rel.starts_with("defaultconfigs/")
+            && !(rel.starts_with("shaderpacks/") && low.ends_with(".txt")) {
+            return Err(format!("Arquivo inesperado no backup: {rel}"));
         }
-        restored_files += 1;
+        let mut dst = File::create_new(stage.prepare(&rel)?).map_err(|e| format!("Erro preparando {rel}: {e}"))?;
+        let bytes = std::io::copy(&mut entry, &mut dst).map_err(|e| format!("Erro extraindo {rel}: {e}"))?;
+        if bytes != entry.size() { return Err(format!("Arquivo incompleto: {rel}")); }
+        dst.sync_all().map_err(|e| format!("Erro gravando {rel}: {e}"))?;
+        files.push(rel);
     }
+    if restored_mods != info.mod_count || files.is_empty() {
+        return Err("Backup vazio ou com quantidade de mods incorreta.".into());
+    }
+    let restored_files = files.len();
+    stage.commit(&mods(game_dir)?, &files, true)?;
+    crate::packs::note(game_dir, format!("Restaurou {label}"))?;
 
     Ok(RestoreResult {
         label,
@@ -389,6 +396,8 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
 /// can always be undone. Nothing is deleted here except removals past the retention limit.
 pub fn set_aside(game_dir: &Path, folder: &str, files: &[String]) -> Result<RemovalOutcome, String> {
     let ext = removable_ext(folder).ok_or("Só dá para remover arquivos das pastas mods, shaderpacks e resourcepacks.")?;
+    let _lock = lock_profile(game_dir)?;
+    let pins=crate::packs::load(game_dir)?.pins;
     let root = removed_dir(game_dir);
     std::fs::create_dir_all(&root).map_err(|e| format!("Não consegui criar a pasta de arquivos removidos, então nada foi removido: {e}"))?;
 
@@ -404,6 +413,10 @@ pub fn set_aside(game_dir: &Path, folder: &str, files: &[String]) -> Result<Remo
 
     let mut out = RemovalOutcome::default();
     for name in files {
+        if folder=="mods" && pins.contains(name) {
+            out.errors.push((name.clone(),"Mod fixado. Desfixe em Memória e ajustes.".into()));
+            continue;
+        }
         if !is_removable_file(name, ext) {
             out.errors.push((name.clone(), format!("not a plain {ext} file name")));
             continue;
@@ -417,6 +430,7 @@ pub fn set_aside(game_dir: &Path, folder: &str, files: &[String]) -> Result<Remo
         let _ = std::fs::remove_dir_all(&dir);
     } else {
         out.id = Some(id);
+        crate::packs::note(game_dir,format!("Removeu de {folder} · {}",out.removed.join(", ")))?;
         prune_old_removals(game_dir);
     }
     Ok(out)
@@ -494,6 +508,7 @@ fn removal_path(game_dir: &Path, id: &str) -> Result<PathBuf, String> {
 /// Put a removal's files back where they were (all of them, or only `only`). Never overwrites a
 /// file, never brings back a second copy of a mod the pack has now, nor a jar with malware signs.
 pub fn restore_removal(game_dir: &Path, id: &str, only: &[String]) -> Result<RemovalRestore, String> {
+    let _lock = lock_profile(game_dir)?;
     let dir = removal_path(game_dir, id)?;
     let info = read_removal(&dir).ok_or("Não há mais arquivos guardados nessa remoção.")?;
     let target_dir = game_dir.join(&info.folder);
@@ -514,6 +529,7 @@ pub fn restore_removal(game_dir: &Path, id: &str, only: &[String]) -> Result<Rem
             Err(e) => out.skipped.push((name.clone(), e.to_string())),
         }
     }
+    if !out.restored.is_empty(){crate::packs::note(game_dir,format!("Recuperou · {}",out.restored.join(", ")))?;}
     if read_removal(&dir).is_none() {
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -587,6 +603,38 @@ mod tests {
         assert_eq!(std::fs::read(root.join("saves").join("MeuMundo").join("level.dat")).unwrap(), b"world-progress-newer");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn corrupt_entry_leaves_live_mods_intact() {
+        let root = test_pack("corrupt");
+        let path = root.join("mods/live.jar");
+        std::fs::write(&path, b"stored-damaged").unwrap();
+        let info = create_snapshot(&root, "corrupt").unwrap();
+        let zip = backups_dir(&root).join(format!("{}.zip", info.id));
+        let mut data = std::fs::read(&zip).unwrap();
+        let offset = data.windows(14).position(|w| w == b"stored-damaged").unwrap();
+        data[offset] ^= 1;
+        std::fs::write(&zip, data).unwrap();
+        std::fs::write(&path, b"live").unwrap();
+        assert!(restore_snapshot(&root, &info.id).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"live");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn rollback_restores_mods_after_a_late_install_error() {
+        let root = test_pack("rollback");
+        let path = root.join("mods/a.jar");
+        std::fs::write(&path, b"live").unwrap();
+        let stage = Stage::new(&root).unwrap();
+        assert!(create_snapshot(&root, "concurrent").is_err());
+        std::fs::write(stage.prepare("mods/a.jar").unwrap(), b"new").unwrap();
+        assert!(stage.prepare("config/../saves/level.dat").is_err());
+        let err = stage.commit(&names(&["mods/a.jar"]), &names(&["mods/a.jar", "mods/missing.jar"]), true);
+        assert!(err.is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"live");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     fn names(v: &[&str]) -> Vec<String> {

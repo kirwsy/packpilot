@@ -35,7 +35,7 @@ pub const CLI_PROVIDERS: &[CliProviderSpec] = &[
         npm_pkg: "@openai/codex",
         login_cmd: "codex login",
         model_hint: "padrão da conta (ou ex.: gpt-5.4, o3)",
-        suggested_models: &["", "gpt-5.4", "gpt-5.3-codex", "o3", "o4-mini"],
+        suggested_models: &["", "gpt-6.3-astra", "gpt-5.4", "gpt-5.3-codex", "o3", "o4-mini"],
         subtitle_help: "Usa a sua assinatura do ChatGPT via Codex CLI",
     },
     CliProviderSpec {
@@ -277,6 +277,7 @@ pub fn parse_codex_models_cache(raw: &str) -> Vec<CliModelOption> {
             .unwrap_or(slug)
             .trim()
             .to_string();
+        let label = if slug == "gpt-6.3-astra" { "Astra 6.3".to_owned() } else { label };
         let visibility = m["visibility"].as_str().unwrap_or("list");
         let legacy = visibility != "list";
         let supported_efforts: Vec<String> = m["supported_reasoning_levels"]

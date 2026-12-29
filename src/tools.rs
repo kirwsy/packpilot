@@ -370,11 +370,11 @@ pub fn definitions() -> Vec<ToolDef> {
             "mcVersion": {"type": "string", "description": "Optional; read from the pack when omitted."},
             "loader": {"type": "string", "enum": LOADER_ENUM, "description": "Optional; read from the pack when omitted."}
         }), &["game_dir"])),
-        d("update_mods", "Update mods of a pack to their newest build for the SAME Minecraft version and loader (Modrinth), safely: a backup of mods and configs is taken first, every download is checked, the old file is replaced (never two copies), then the pack's health is checked. First call confirmed:false to see which mods have updates; then confirmed:true (optionally only:[names] to update just some). Use this for any 'atualizar mod(s)' request instead of downloading by hand.", obj(json!({
+        d("update_mods", "Update mods of a pack to their newest build for the SAME Minecraft version and loader (Modrinth), safely: a backup of mods and configs is taken first, every download is checked, the old file is replaced (never two copies), then the pack's health is checked. First call confirmed:false to see which mods have updates; then confirmed:true (optionally only:[exact installed filenames from the preview] to update just some). Use this for any 'atualizar mod(s)' request instead of downloading by hand.", obj(json!({
             "game_dir": {"type": "string", "description": "The pack's gameDir (folder with mods/)."},
             "mcVersion": {"type": "string", "description": "Optional; read from the pack when omitted."},
             "loader": {"type": "string", "enum": LOADER_ENUM, "description": "Optional; read from the pack when omitted."},
-            "only": {"type": "array", "items": {"type": "string"}, "description": "Optional: update only mods whose file name contains one of these words."},
+            "only": {"type": "array", "items": {"type": "string"}, "description": "Optional: exact installed filenames from the preview (file field). Omit to update all."},
             "confirmed": {"type": "boolean"}
         }), &["game_dir", "confirmed"])),
         d("get_system_specs", "The computer's OS, CPU, RAM and graphics card(s). Use before recommending shaders or big modpacks.", obj(json!({}), &[])),
@@ -432,6 +432,30 @@ fn list_arg(args: &Value, key: &str) -> Vec<String> {
     }
 }
 
+fn update_selection<'a>(args: &Value, available: impl Iterator<Item = &'a str>) -> Result<Vec<String>, String> {
+    let Some(requested) = args.get("only") else { return Ok(vec![]) };
+    let names = requested.as_array().filter(|a| !a.is_empty())
+        .ok_or("Informe os nomes exatos da prévia ou omita only para atualizar todos.")?;
+    let files: std::collections::HashSet<_> = available.collect();
+    names.iter().map(|n| {
+        let file = n.as_str().ok_or("Nome de mod inválido.")?;
+        if !files.contains(file) {
+            return Err(format!("O arquivo {file} não consta na lista atual. Consulte a prévia novamente."));
+        }
+        Ok(file.to_owned())
+    }).collect()
+}
+
+#[test]
+fn selecting_mods_never_expands_partial_or_empty_names() {
+    let files = ["sodium.jar", "sodium-extra.jar"];
+    let select = |args| update_selection(&args, files.into_iter());
+    assert!(select(json!({"only": ["sodium"]})).is_err());
+    assert!(select(json!({"only": []})).is_err());
+    assert!(select(json!({"only": ["sodium.jar", "missing.jar"]})).is_err());
+    assert_eq!(select(json!({"only": ["sodium.jar"]})).unwrap(), ["sodium.jar"]);
+}
+
 fn port_arg(args: &Value) -> u16 {
     args["port"].as_u64().map(|p| p.clamp(1, 65535) as u16).unwrap_or(crate::hosting::DEFAULT_PORT)
 }
@@ -451,6 +475,7 @@ fn need_dir(args: &Value, key: &str) -> Result<String, String> {
 /// tool only after the person says yes there (the AI's word alone is not enough).
 #[derive(Clone, Debug)]
 pub enum Confirmation {
+    Edit { destination:String, action:String, details:String },
     DeleteModpack(minecraft::DeleteModpackSurvey),
 }
 
@@ -458,6 +483,7 @@ impl Confirmation {
     /// One line for the developer `--ask` check.
     pub fn summary(&self) -> String {
         match self {
+            Confirmation::Edit { destination,action,.. } => format!("{action} · {destination}"),
             Confirmation::DeleteModpack(s) => {
                 format!("excluir \"{}\" em {} ({:.0} MB, {} mundo(s))", s.name, s.delete_root, s.size_mb(), s.worlds.len())
             }
@@ -474,8 +500,36 @@ pub fn confirmation_for(name: &str, args: &Value, ctx: &ToolCtx) -> Option<Confi
             let survey = minecraft::survey_delete_modpack(&ctx.env(), Path::new(&gd));
             survey.can_delete.then_some(Confirmation::DeleteModpack(survey))
         }
+        _ if name!="update_mods" && changes_pack(name,args) => {
+            let destination=pack_root(args).map(|p|p.display().to_string()).unwrap_or_else(||"Instalação do Minecraft".into());
+            let details=serde_json::to_string_pretty(args).unwrap_or_default();
+            Some(Confirmation::Edit { destination, action:label(name,args), details })
+        }
         _ => None,
     }
+}
+
+pub fn changes_pack(name:&str,args:&Value)->bool {
+    match name {
+        "update_mods" => args["confirmed"]==true,
+        "restore_removed_files"=>!arg(args,"removal_id").is_empty(),
+        "remove_mods"|"remove_shaderpack"|"remove_resourcepack"|"download_mod"|"download_shaderpack"|
+        "download_resourcepack"|"edit_game_config"|"set_shader_options"|"set_minecraft_ram"|"set_neoforge_version"|
+        "write_quests"|"write_ftb_quests"|"edit_quest"|"complete_modpack"|"install_curseforge_mod"|"install_lan_mod"|
+        "import_mrpack"|"install_curseforge_modpack"|"install_fabric_loader"|"install_forge_loader"|"install_neoforge_loader"=>true,
+        _=>false,
+    }
+}
+
+pub fn pack_root(args:&Value)->Option<std::path::PathBuf>{
+    for key in ["game_dir","gameDir","destinationDir","destination_dir","modsDir","shaderpacks_dir","resourcepacks_dir"]{
+        let raw=arg(args,key);
+        if raw.is_empty(){continue;}
+        let p=Path::new(raw);
+        if matches!(key,"game_dir"|"gameDir"){return Some(p.to_owned());}
+        if matches!(p.file_name()?.to_str()?,"mods"|"shaderpacks"|"resourcepacks"){return p.parent().map(Path::to_owned);}
+    }
+    None
 }
 
 /// The tool result when the person says no on the confirmation screen.
@@ -521,7 +575,7 @@ fn restore_tool(args: &Value, ctx: &ToolCtx) -> Result<Value, String> {
 }
 
 pub fn call(name: &str, args: &Value, ctx: &ToolCtx, progress: &dyn Fn(String)) -> Result<Value, String> {
-    call_with_preview(name, args, ctx, progress, &|_| {})
+    call_with_preview(name, args, ctx, progress, &|_| {}, &|_|true)
 }
 
 pub fn call_with_preview(
@@ -530,6 +584,7 @@ pub fn call_with_preview(
     ctx: &ToolCtx,
     progress: &dyn Fn(String),
     on_preview: &dyn Fn(crate::storage::ModpackPreview),
+    review_update: &dyn Fn(Confirmation)->bool,
 ) -> Result<Value, String> {
     match name {
         "detect_minecraft_path" => Ok(minecraft::detect_minecraft_path(&ctx.env())),
@@ -736,11 +791,9 @@ pub fn call_with_preview(
             let mods_dir = game_dir.join("mods");
             progress("Procurando atualizações dos mods…".into());
             let plan = crate::updater::check_updates(&mods_dir, &mc, &loader)?;
-            let only: Vec<String> = list_arg(args, "only").into_iter().map(|s| s.to_lowercase()).filter(|s| !s.is_empty()).collect();
-            let chosen: Vec<crate::updater::ModUpdate> = plan
-                .available
-                .iter()
-                .filter(|u| only.is_empty() || only.iter().any(|o| u.old_filename.to_lowercase().contains(o.as_str()) || u.new_filename.to_lowercase().contains(o.as_str())))
+            let only = update_selection(args, plan.available.iter().map(|u| u.old_filename.as_str()))?;
+            let chosen: Vec<_> = plan.available.iter()
+                .filter(|u| only.is_empty() || only.contains(&u.old_filename))
                 .cloned()
                 .collect();
             let list: Vec<Value> = chosen
@@ -750,22 +803,26 @@ pub fn call_with_preview(
             if args["confirmed"].as_bool() != Some(true) {
                 return Ok(json!({
                     "mcVersion": mc, "loader": loader,
-                    "checked": plan.checked_count, "upToDate": plan.up_to_date_count, "notOnModrinth": plan.unrecognized_count,
+                    "checked": plan.checked_count, "upToDate": plan.up_to_date_count, "unverified": plan.unrecognized_count, "pinned":plan.fixed_count,
                     "updates": list,
-                    "next": if list.is_empty() { "Everything that is on Modrinth is already up to date for this version." } else { "Tell the user in plain words which mods can be updated and ask; then call again with confirmed:true (only:[...] to pick some). In a ready-made pack update only what the user asks for." },
+                    "next": if list.is_empty() { "No matching updates found. Report the unverified count separately. Do not claim unverified mods are up to date." } else { "Tell the user in plain words which mods can be updated and ask; then call again with confirmed:true (only:[...] to pick some). In a ready-made pack update only what the user asks for." },
                 }));
             }
             if chosen.is_empty() {
-                return Ok(json!({"success": true, "updated": 0, "note": "Nothing to update."}));
+                return Ok(json!({"success": true, "updated": 0, "unverified": plan.unrecognized_count, "note": "No matching updates found."}));
+            }
+            let details=chosen.iter().map(|u|format!("{} → {}",u.old_filename,u.new_filename)).collect::<Vec<_>>().join("\n");
+            if !review_update(Confirmation::Edit{destination:gd.clone(),action:format!("Atualizar {} mods com backup",chosen.len()),details}){
+                return Ok(declined_result(name));
             }
             progress(format!("Atualizando {} mod(s)…", chosen.len()));
             let res = crate::updater::apply_updates(game_dir, &mods_dir, &chosen)?;
             let health = crate::health::check_modpack_health(game_dir, Some(&loader));
             Ok(json!({
-                "success": res.failed.is_empty(),
+                "success": true, "unverified": plan.unrecognized_count,
                 "updated": res.updated_count,
                 "updatedMods": list,
-                "failed": res.failed.iter().map(|(f, e)| json!({"file": f, "error": e})).collect::<Vec<_>>(),
+                "failed": [],
                 "backup": res.backup_label,
                 "healthIssues": health.issues,
                 "next": if health.issues.is_empty() { "Updated and the pack looks healthy. Tell the user to open the game." } else { "Some health issues appeared: fix them (complete_modpack for missing libraries) before telling the user it's done; the backup can undo everything." },

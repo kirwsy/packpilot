@@ -56,15 +56,60 @@ pub fn get_text(url: &str) -> Result<String, HttpError> {
 }
 
 /// Download a URL into `dest` (written to a temporary name first). Returns bytes written.
+#[derive(Clone)]
+pub struct Transfer {
+    pub name:String, pub bytes:u64, pub total:u64, pub rate:u64, pub state:String, id:u64,
+}
+static DOWNLOADS:std::sync::Mutex<Vec<Transfer>>=std::sync::Mutex::new(Vec::new());
+pub fn transfers()->Vec<Transfer>{
+    DOWNLOADS.lock().map(|v|v.clone()).unwrap_or_default()
+}
+pub fn track<R:std::io::Read,W:std::io::Write>(name:&str,total:u64,mut reader:R,mut file:W)->Result<u64,String>{
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static ID:AtomicU64=AtomicU64::new(0);
+    let id=ID.fetch_add(1,Ordering::Relaxed);
+    if let Ok(mut all)=DOWNLOADS.lock(){
+        all.insert(0,Transfer{name:name.into(),bytes:0,total,rate:0,state:"Baixando".into(),id});
+        all.truncate(60);
+    }
+    let start=std::time::Instant::now();
+    let mut n=0u64;
+    let report=|n:u64,state:&str|{
+        if let Ok(mut all)=DOWNLOADS.lock(){
+            if let Some(row)=all.iter_mut().find(|x|x.id==id){
+                row.bytes=n;row.rate=(n as f64/start.elapsed().as_secs_f64().max(0.001)) as u64;
+                row.state=state.into();
+            }
+        }
+    };
+    let result=(||->std::io::Result<()>{
+        let mut buf=[0u8;65536];
+        loop{
+            let got=reader.read(&mut buf)?;
+            if got==0{break;}
+            file.write_all(&buf[..got])?;
+            n+=got as u64;
+            report(n,"Baixando");
+        }
+        file.flush()?;
+        if total!=0 && n!=total{return Err(std::io::Error::other("Download incompleto."));}
+        Ok(())
+    })();
+    report(n,if result.is_ok(){"Recebido"}else{"Falhou"});
+    result.map(|_|n).map_err(|e|e.to_string())
+}
+
 pub fn download_to(url: &str, dest: &Path) -> Result<u64, String> {
     let resp = agent(600).get(url).call().map_err(|e| from_ureq(e).to_string())?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let tmp = dest.with_extension("part");
+    let total=resp.header("Content-Length").and_then(|n|n.parse().ok()).unwrap_or(0);
     let mut reader = resp.into_reader().take(4 * 1024 * 1024 * 1024);
     let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    let n = std::io::copy(&mut reader, &mut file).map_err(|e| e.to_string())?;
+    let name=dest.file_name().unwrap_or_default().to_string_lossy();
+    let n = track(&name,total,&mut reader,&mut file)?;
     drop(file);
     if let Ok(meta) = std::fs::symlink_metadata(dest) {
         if meta.file_type().is_symlink() || meta.is_file() {

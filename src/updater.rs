@@ -8,7 +8,7 @@ use crate::http;
 use serde_json::{json, Value};
 use sha1_smol::Sha1;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MODRINTH_API: &str = "https://api.modrinth.com/v2";
 const ALLOWED_HOSTS: &[&str] = &["cdn.modrinth.com", "github.com", "raw.githubusercontent.com", "gitlab.com"];
@@ -16,6 +16,7 @@ const ALLOWED_HOSTS: &[&str] = &["cdn.modrinth.com", "github.com", "raw.githubus
 #[derive(Clone, Debug)]
 pub struct ModUpdate {
     pub old_filename: String,
+    old_hash: String,
     pub old_version: String,
     pub new_filename: String,
     pub new_version: String,
@@ -31,6 +32,7 @@ pub struct UpdatePlan {
     pub checked_count: usize,
     pub up_to_date_count: usize,
     pub unrecognized_count: usize,
+    pub fixed_count: usize,
     pub available: Vec<ModUpdate>,
 }
 
@@ -38,7 +40,7 @@ pub struct UpdatePlan {
 pub struct UpdateApplyResult {
     pub backup_label: Option<String>,
     pub updated_count: usize,
-    pub failed: Vec<(String, String)>,
+
 }
 
 fn sha1_file(path: &Path) -> Result<String, String> {
@@ -83,21 +85,15 @@ pub fn check_updates(mods_dir: &Path, mc_version: &str, loader: &str) -> Result<
     // Hash all active `.jar` files (skip `.jar.disabled`)
     let mut hash_to_file: HashMap<String, String> = HashMap::new();
     let mut hashes: Vec<String> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(mods_dir) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if !p.is_file() {
-                continue;
-            }
-            let Some(name) = p.file_name().and_then(|n| n.to_str()).map(|s| s.to_string()) else { continue };
-            if !name.to_lowercase().ends_with(".jar") {
-                continue;
-            }
-            if let Ok(h) = sha1_file(&p) {
-                hash_to_file.insert(h.clone(), name);
-                hashes.push(h);
-            }
+    for entry in std::fs::read_dir(mods_dir).map_err(|e| format!("Erro listando mods: {e}"))? {
+        let entry = entry.map_err(|e| format!("Erro lendo pasta de mods: {e}"))?;
+        let name = entry.file_name().into_string().map_err(|_| "Nome de mod inválido.")?;
+        if !name.to_lowercase().ends_with(".jar") { continue; }
+        let h = sha1_file(&entry.path())?;
+        if let Some(other) = hash_to_file.insert(h.clone(), name.clone()) {
+            return Err(format!("Mods idênticos: {other} e {name}. Resolva a duplicata antes de atualizar."));
         }
+        hashes.push(h);
     }
     if hashes.is_empty() {
         return Ok(UpdatePlan {
@@ -106,6 +102,7 @@ pub fn check_updates(mods_dir: &Path, mc_version: &str, loader: &str) -> Result<
             checked_count: 0,
             up_to_date_count: 0,
             unrecognized_count: 0,
+            fixed_count: 0,
             available: vec![],
         });
     }
@@ -114,12 +111,10 @@ pub fn check_updates(mods_dir: &Path, mc_version: &str, loader: &str) -> Result<
     let mut latest_map: HashMap<String, Value> = HashMap::new();
     for chunk in hashes.chunks(180) {
         let cur_body = json!({"hashes": chunk, "algorithm": "sha1"});
-        if let Ok(v) = post_json(&format!("{MODRINTH_API}/version_files"), &cur_body) {
-            if let Some(obj) = v.as_object() {
-                for (k, val) in obj {
-                    current_map.insert(k.to_lowercase(), val.clone());
-                }
-            }
+        let current = post_json(&format!("{MODRINTH_API}/version_files"), &cur_body)
+            .map_err(|e| format!("Não consegui identificar os mods no Modrinth: {e}"))?;
+        for (k, val) in current.as_object().ok_or("Resposta inválida ao identificar mods.")? {
+            current_map.insert(k.to_lowercase(), val.clone());
         }
         let upd_body = json!({
             "hashes": chunk,
@@ -129,14 +124,19 @@ pub fn check_updates(mods_dir: &Path, mc_version: &str, loader: &str) -> Result<
         });
         let latest = post_json(&format!("{MODRINTH_API}/version_files/update"), &upd_body)
             .map_err(|e| format!("Não consegui consultar atualizações no Modrinth: {e}"))?;
-        if let Some(obj) = latest.as_object() {
-            for (k, val) in obj {
-                latest_map.insert(k.to_lowercase(), val.clone());
-            }
+        for (k, val) in latest.as_object().ok_or("Resposta inválida ao verificar atualizações.")? {
+            latest_map.insert(k.to_lowercase(), val.clone());
         }
     }
 
-    Ok(build_update_plan(mc, &ld, &hash_to_file, &current_map, &latest_map))
+    let mut plan=build_update_plan(mc, &ld, &hash_to_file, &current_map, &latest_map);
+    if let Some(root)=mods_dir.parent(){
+        let notes=crate::packs::load(root)?;
+        let old=plan.available.len();
+        plan.available.retain(|u|!notes.pins.contains(&u.old_filename));
+        plan.fixed_count=old-plan.available.len();
+    }
+    Ok(plan)
 }
 
 /// The first run of digits and dots in a version label ("v4.0.8+mc1.20.1" -> [4, 0, 8]),
@@ -161,16 +161,12 @@ fn build_update_plan(
 
     for (old_hash, old_filename) in hash_to_file {
         let old_h_low = old_hash.to_lowercase();
-        let Some(latest_ver) = latest_map.get(&old_h_low) else {
-            if current_map.contains_key(&old_h_low) {
-                up_to_date_count += 1;
-            } else {
-                unrecognized_count += 1;
-            }
+        let (Some(current), Some(latest_ver)) = (current_map.get(&old_h_low), latest_map.get(&old_h_low)) else {
+            unrecognized_count += 1;
             continue;
         };
         let Some(pf) = primary_file(latest_ver) else {
-            up_to_date_count += 1;
+            unrecognized_count += 1;
             continue;
         };
         let new_sha1 = pf["hashes"]["sha1"].as_str().unwrap_or("").to_lowercase();
@@ -178,23 +174,28 @@ fn build_update_plan(
         let download_url = pf["url"].as_str().unwrap_or("").to_string();
         let size_bytes = pf["size"].as_u64().unwrap_or(0);
 
-        if new_sha1.is_empty() || new_sha1 == old_h_low || !crate::minecraft::safe_basename(&new_filename) || !allowed_url(&download_url) {
+        if new_sha1 == old_h_low {
             up_to_date_count += 1;
             continue;
         }
-        let current_ver = current_map.get(&old_h_low);
-        let old_version = current_ver
-            .and_then(|v| v["version_number"].as_str())
-            .unwrap_or("atual")
-            .to_string();
-        let new_version = latest_ver["version_number"].as_str().unwrap_or("nova").to_string();
+        let (Some(old_version), Some(new_version)) = (current["version_number"].as_str(), latest_ver["version_number"].as_str()) else {
+            unrecognized_count += 1;
+            continue;
+        };
+        if !valid_jar(&new_filename) || !allowed_url(&download_url)
+            || new_sha1.len() != 40 || !new_sha1.bytes().all(|c| c.is_ascii_hexdigit()) {
+            unrecognized_count += 1;
+            continue;
+        }
+        let old_version = old_version.to_string();
+        let new_version = new_version.to_string();
         // Modrinth's "latest" is the newest *published* file, which is sometimes an older
         // release line (e.g. 4.0.8 installed, 4.0.1 re-uploaded later). Never offer a downgrade.
         let older_number = matches!(
             (version_key(&old_version), version_key(&new_version)),
             (Some(o), Some(n)) if n < o
         );
-        let older_date = match (current_ver.and_then(|v| v["date_published"].as_str()), latest_ver["date_published"].as_str()) {
+        let older_date = match (current["date_published"].as_str(), latest_ver["date_published"].as_str()) {
             (Some(o), Some(n)) => n < o, // RFC 3339 timestamps sort as text
             _ => false,
         };
@@ -205,6 +206,7 @@ fn build_update_plan(
 
         available.push(ModUpdate {
             old_filename: old_filename.clone(),
+            old_hash: old_h_low,
             old_version,
             new_filename,
             new_version,
@@ -221,58 +223,91 @@ fn build_update_plan(
         checked_count: hash_to_file.len(),
         up_to_date_count,
         unrecognized_count,
+        fixed_count: 0,
         available,
     }
 }
 
-/// Create an automatic snapshot backup and safely apply every update in `updates`.
+fn valid_jar(name: &str) -> bool {
+    crate::minecraft::safe_basename(name) && !name.contains(':') && name.to_lowercase().ends_with(".jar")
+}
+
+impl UpdatePlan {
+    pub fn notice(&self) -> Option<(bool, String)> {
+        if self.checked_count == 0 {
+            Some((true, "Nenhum mod ativo para verificar.".into()))
+        } else if self.fixed_count>0 {
+            Some((true,format!("{} em dia, {} com atualização, {} fixados e {} sem confirmação.",self.up_to_date_count,self.available.len(),self.fixed_count,self.unrecognized_count)))
+        } else if self.unrecognized_count > 0 {
+            Some((false, format!("Verificação parcial. {} em dia, {} com atualização e {} sem confirmação no Modrinth.",
+                self.up_to_date_count, self.available.len(), self.unrecognized_count)))
+        } else if self.available.is_empty() {
+            Some((true, format!("Tudo atualizado! {} mod(s) verificados para {} {}.", self.checked_count, self.loader, self.mc_version)))
+        } else {
+            None
+        }
+    }
+}
+
 pub fn apply_updates(game_dir: &Path, mods_dir: &Path, updates: &[ModUpdate]) -> Result<UpdateApplyResult, String> {
+    apply_with(game_dir, mods_dir, updates, download_verified)
+}
+
+fn apply_with(game_dir: &Path, mods_dir: &Path, updates: &[ModUpdate],
+              download: impl Fn(&str, &Path, &str) -> Result<(), String>) -> Result<UpdateApplyResult, String> {
     if updates.is_empty() {
-        return Ok(UpdateApplyResult {
-            backup_label: None,
-            updated_count: 0,
-            failed: vec![],
+        return Ok(UpdateApplyResult { backup_label: None, updated_count: 0 });
+    }
+    let root = game_dir.canonicalize().map_err(|e| e.to_string())?;
+    if mods_dir.canonicalize().map_err(|e| e.to_string())? != root.join("mods") {
+        return Err("A pasta de mods não pertence ao perfil selecionado.".into());
+    }
+    let stage = crate::backup::Stage::new(game_dir)?;
+    let notes = crate::packs::load(game_dir)?;
+    if let Some(u) = updates.iter().find(|u| notes.pins.contains(&u.old_filename)) {
+        return Err(format!("{} está fixado. Desfixe antes de atualizar.", u.old_filename));
+    }
+    let mut remove = Vec::new();
+    let mut install = Vec::new();
+    let mut targets = std::collections::HashSet::new();
+    let validate = |u: &ModUpdate| -> Result<(), String> {
+        if !valid_jar(&u.old_filename) || !valid_jar(&u.new_filename) || !allowed_url(&u.download_url) {
+            return Err("Nome ou endereço de mod inválido.".into());
+        }
+        if sha1_file(&mods_dir.join(&u.old_filename))? != u.old_hash {
+            return Err(format!("{} mudou. Verifique as atualizações novamente.", u.old_filename));
+        }
+        if u.new_filename != u.old_filename && mods_dir.join(&u.new_filename).try_exists().map_err(|e| e.to_string())? {
+            return Err(format!("{} já existe. Atualização cancelada.", u.new_filename));
+        }
+        Ok(())
+    };
+    for u in updates {
+        validate(u)?;
+        if !targets.insert(u.new_filename.to_lowercase()) {
+            return Err(format!("Mais de uma atualização para {}.", u.new_filename));
+        }
+        remove.push(format!("mods/{}", u.old_filename));
+        install.push(format!("mods/{}", u.new_filename));
+    }
+    let snapshot = stage.snapshot("Antes de atualizar mods")
+        .map_err(|e| format!("Atualização cancelada. Falha no backup automático: {e}"))?;
+    for (u, rel) in updates.iter().zip(&install) {
+        download(&u.download_url, &stage.prepare(rel)?, &u.expected_sha1)
+            .map_err(|e| format!("Atualização cancelada em {}. {e}", u.old_filename))?;
+    }
+    // The user or the launcher might have changed the pack during the downloads.
+    for u in updates { validate(u)?; }
+    let mut actions = Vec::new();
+    for (old,new) in remove.iter().zip(&install) {
+        actions.push(crate::packs::Change {
+            title: format!("Atualizou {old} → {new}"), old: old.clone(), new:new.clone(),
+            snapshot: snapshot.id.clone(), hash: crate::packs::hash(&stage.prepare(new)?)?, ..Default::default()
         });
     }
-    let backup_label = crate::backup::create_snapshot(game_dir, "Antes de atualizar mods")
-        .ok()
-        .map(|s| s.label);
-
-    let mut updated_count = 0usize;
-    let mut failed = Vec::new();
-    for u in updates {
-        if !allowed_url(&u.download_url) || !crate::minecraft::safe_basename(&u.new_filename) {
-            failed.push((u.old_filename.clone(), "URL ou nome inválido.".into()));
-            continue;
-        }
-        let tmp_dst: PathBuf = mods_dir.join(format!("{}.modbot-tmp", u.new_filename));
-        let final_dst: PathBuf = mods_dir.join(&u.new_filename);
-        let old_path: PathBuf = mods_dir.join(&u.old_filename);
-
-        match download_verified(&u.download_url, &tmp_dst, &u.expected_sha1) {
-            Ok(()) => {
-                if let Err(e) = std::fs::rename(&tmp_dst, &final_dst) {
-                    let _ = std::fs::remove_file(&tmp_dst);
-                    failed.push((u.old_filename.clone(), format!("Erro ao salvar: {e}")));
-                    continue;
-                }
-                if u.old_filename.to_lowercase() != u.new_filename.to_lowercase() {
-                    let _ = std::fs::remove_file(&old_path);
-                }
-                updated_count += 1;
-            }
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp_dst);
-                failed.push((u.old_filename.clone(), e));
-            }
-        }
-    }
-
-    Ok(UpdateApplyResult {
-        backup_label,
-        updated_count,
-        failed,
-    })
+    stage.commit(&remove, &install, false)?;
+    crate::packs::record(game_dir, actions)?;
+    Ok(UpdateApplyResult { backup_label: Some(snapshot.label), updated_count: updates.len() })
 }
 
 fn download_verified(url: &str, dst: &Path, expected_sha1: &str) -> Result<(), String> {
@@ -282,10 +317,8 @@ fn download_verified(url: &str, dst: &Path, expected_sha1: &str) -> Result<(), S
         .call()
         .map_err(|e| format!("Falha ao baixar: {e}"))?;
     let mut bytes = Vec::new();
-    resp.into_reader()
-        .take(200 * 1024 * 1024)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("Erro lendo download: {e}"))?;
+    let total=resp.header("Content-Length").and_then(|n|n.parse().ok()).unwrap_or(0);
+    http::track(&dst.file_name().unwrap_or_default().to_string_lossy(),total,resp.into_reader().take(200*1024*1024),&mut bytes)?;
     let mut h = Sha1::new();
     h.update(&bytes);
     let actual = h.digest().to_string().to_lowercase();
@@ -301,6 +334,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bad_backup_stale_plan_and_failed_download_stop_the_batch() {
+        let root = std::env::temp_dir().join(format!("packpilot-update-{}-{}", std::process::id(), crate::storage::now_secs()));
+        std::fs::create_dir(&root).unwrap();
+        let dir = root.join("mods");
+        std::fs::create_dir(&dir).unwrap();
+        let mut list = vec![];
+        for name in ["a.jar", "b.jar"] {
+            std::fs::write(dir.join(name), name).unwrap();
+            list.push(ModUpdate {
+                old_filename: name.into(), old_hash: sha1_file(&dir.join(name)).unwrap(), old_version: "1".into(),
+                new_filename: format!("new-{name}"), new_version: "2".into(), size_bytes: 3,
+                expected_sha1: String::new(), download_url: "https://cdn.modrinth.com/test.jar".into(),
+            });
+        }
+        std::fs::create_dir(dir.join("bad.jar")).unwrap();
+        let err = apply_with(&root, &dir, &list, |_,_,_| panic!("unexpected download")).unwrap_err();
+        assert!(err.contains("backup automático"), "{err}");
+        std::fs::remove_dir(dir.join("bad.jar")).unwrap();
+        let err = apply_with(&root, &dir, &list, |_,dst,_| {
+            if dst.ends_with("new-b.jar") { return Err("offline".into()); }
+            std::fs::write(dst, b"new").map_err(|e| e.to_string())
+        }).unwrap_err();
+        assert!(err.contains("offline"), "{err}");
+        assert!(!dir.join("new-a.jar").exists());
+        assert_eq!(std::fs::read(dir.join("a.jar")).unwrap(), b"a.jar");
+        std::fs::write(dir.join("b.jar"), b"changed").unwrap();
+        assert!(apply_with(&root, &dir, &list, |_,_,_| panic!("unexpected download")).is_err());
+        std::fs::write(dir.join("b.jar"), "b.jar").unwrap();
+        let result = apply_with(&root, &dir, &list, |_,dst,_| std::fs::write(dst, b"new").map_err(|e| e.to_string())).unwrap();
+        assert_eq!(result.updated_count, 2);
+        assert!(!dir.join("a.jar").exists());
+        assert_eq!(std::fs::read(dir.join("new-a.jar")).unwrap(), b"new");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn incomplete_checks_do_not_claim_success() {
+        let files = HashMap::from([("abc".into(), "local.jar".into())]);
+        let plan = build_update_plan("1.21", "fabric", &files, &HashMap::new(), &HashMap::new());
+        assert_eq!(plan.up_to_date_count, 0);
+        assert!(!plan.notice().unwrap().0);
+    }
+
+    #[test]
     fn never_offers_a_downgrade() {
         assert_eq!(version_key("v4.0.8+mc1.20.1"), Some(vec![4, 0, 8]));
         assert_eq!(version_key("beta"), None);
@@ -314,7 +391,7 @@ mod tests {
             json!({
                 "version_number": "4.0.1+mc1.20.1",
                 "date_published": "2024-06-01T00:00:00Z",
-                "files": [{"primary": true, "filename": "bcc-4.0.1.jar", "url": "https://cdn.modrinth.com/data/x/versions/y/bcc-4.0.1.jar", "size": 1, "hashes": {"sha1": "new1"}}]
+                "files": [{"primary": true, "filename": "bcc-4.0.1.jar", "url": "https://cdn.modrinth.com/data/x/versions/y/bcc-4.0.1.jar", "size": 1, "hashes": {"sha1": "1111111111111111111111111111111111111111"}}]
             }),
         );
         let plan = build_update_plan("1.20.1", "fabric", &h2f, &cur, &latest);
@@ -343,7 +420,7 @@ mod tests {
                     "filename": "sodium-0.6.1.jar",
                     "url": "https://cdn.modrinth.com/data/AANobbMI/versions/1/sodium-0.6.1.jar",
                     "size": 123456,
-                    "hashes": {"sha1": "zzz999"}
+                    "hashes": {"sha1": "2222222222222222222222222222222222222222"}
                 }]
             }),
         );

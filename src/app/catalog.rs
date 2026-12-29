@@ -1,0 +1,726 @@
+//! Global Modrinth catalog. Each request owns a channel so stale pages never replace new results.
+use super::*;
+use crate::{http, modrinth, packs};
+use egui::{pos2, Align2, Rect, Sense, StrokeKind, Ui};
+use serde::Deserialize;
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+const PAGE: usize = 20;
+const ORDER: &[(&str, &str)] = &[
+    ("downloads", "Mais baixados"), ("relevance", "Relevância"),
+    ("updated", "Atualizados recentemente"), ("newest", "Mais recentes"),
+    ("follows", "Mais seguidos"),
+];
+const LOADERS: &[(&str, &str)] = &[
+    ("fabric", "Fabric"), ("forge", "Forge"), ("neoforge", "NeoForge"), ("quilt", "Quilt"),
+];
+// Names are shared between the filter list and the project tags.
+const MOD: u8 = 1;
+const PACK: u8 = 2;
+const BOTH: u8 = MOD | PACK;
+const CATEGORIES: &[(&str, &str, u8)] = &[
+    ("adventure", "Aventura", BOTH), ("optimization", "Otimização", BOTH),
+    ("technology", "Tecnologia", BOTH), ("magic", "Magia", BOTH),
+    ("worldgen", "Geração de mundo", MOD), ("decoration", "Decoração", MOD),
+    ("equipment", "Equipamentos", MOD), ("mobs", "Criaturas", MOD),
+    ("utility", "Utilidades", MOD), ("library", "Bibliotecas", MOD),
+    ("storage", "Armazenamento", MOD), ("transportation", "Transporte", MOD),
+    ("game-mechanics", "Mecânicas", MOD), ("economy", "Economia", MOD),
+    ("food", "Comida", MOD), ("management", "Gerenciamento", MOD),
+    ("minigame", "Minijogos", MOD), ("social", "Social", MOD), ("cursed", "Bizarros", MOD),
+    ("challenging", "Desafiadores", PACK), ("combat", "Combate", PACK),
+    ("kitchen-sink", "Variedades", PACK), ("lightweight", "Leves", PACK),
+    ("multiplayer", "Multijogador", PACK), ("quests", "Missões", PACK),
+];
+
+#[derive(Clone, Default, PartialEq)]
+struct Query {
+    pack: bool,
+    text: String,
+    mc: String,
+    loader: &'static str,
+    categories: BTreeSet<&'static str>,
+    order: usize,
+    page: usize,
+}
+impl Query {
+    fn kind(&self) -> &'static str { if self.pack { "modpack" } else { "mod" } }
+
+    fn switch(&mut self, pack: bool) {
+        self.pack = pack;
+        self.categories.retain(|id| CATEGORIES.iter().any(|(k, _, scope)| k == id && *scope == BOTH));
+        self.page = 0;
+    }
+
+    fn clear_filters(&mut self) {
+        self.mc.clear();
+        self.loader = "";
+        self.categories.clear();
+        self.page = 0;
+    }
+
+    fn facets(&self) -> Vec<Vec<String>> {
+        let mut all = vec![vec![format!("project_type:{}", self.kind())]];
+        if !self.mc.is_empty() { all.push(vec![format!("versions:{}", self.mc)]); }
+        if !self.loader.is_empty() { all.push(vec![format!("categories:{}", self.loader)]); }
+        for category in &self.categories {
+            all.push(vec![format!("categories:{category}")]);
+        }
+        all
+    }
+
+    fn url(&self) -> String {
+        let facets = serde_json::json!(self.facets()).to_string();
+        format!("{}/search?query={}&facets={}&index={}&offset={}&limit={PAGE}",
+            modrinth::API, http::url_encode(self.text.trim()), http::url_encode(&facets),
+            ORDER[self.order].0, self.page * PAGE)
+    }
+}
+
+#[derive(Deserialize, Default, Clone)]
+struct Project {
+    project_id: String, title: String, author: String, description: String,
+    downloads: u64, follows: u64, icon_url: Option<String>,
+    categories: Vec<String>, versions: Vec<String>,
+    #[serde(skip)]
+    texture: Option<egui::TextureHandle>,
+}
+#[derive(Deserialize, Default)]
+struct Page { total_hits: usize, hits: Vec<Project> }
+
+// Load a Windows fallback only if a project actually contains CJK text.
+#[cfg(windows)]
+fn ensure_catalog_font(ctx: &egui::Context, page: &Page) {
+    use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+    let key = egui::Id::new("catalog_cjk");
+    if ctx.data(|d| d.get_temp::<bool>(key).is_some()) { return; }
+    if !page.hits.iter().any(|p| p.title.chars().chain(p.description.chars()).chain(p.author.chars())
+        .any(|c| matches!(c as u32, 0x3000..=0x30ff | 0x3400..=0x9fff))) { return; }
+    ctx.data_mut(|d| d.insert_temp(key, true));
+    let Some(windows) = std::env::var_os("WINDIR") else { return; };
+    let dir = PathBuf::from(windows).join("Fonts");
+    let Some(data) = ["msyh.ttc", "msgothic.ttc"].iter()
+        .find_map(|f| std::fs::read(dir.join(f)).ok()) else { return; };
+    ctx.add_font(FontInsert::new("windows-cjk", egui::FontData::from_owned(data), vec![
+        InsertFontFamily { family: egui::FontFamily::Proportional, priority: FontPriority::Lowest },
+    ]));
+}
+
+fn search(q: &Query) -> Result<Page, String> {
+    let json = http::get_json(&q.url()).map_err(|e| match e.status {
+        429 => "Muitas buscas no Modrinth. Aguarde um pouco e tente novamente.".to_string(),
+        _ => format!("Não foi possível consultar o Modrinth. {e}"),
+    })?;
+    serde_json::from_value(json).map_err(|_| "O Modrinth retornou uma lista inválida.".into())
+}
+
+type IconPixels = (usize, usize, Vec<u8>);
+
+#[derive(Default)]
+pub(super) struct Catalog {
+    query: Query,
+    version_filter: String,
+    due: Option<Instant>,
+    pending: Option<Receiver<Result<Page, String>>>,
+    icons: Option<Receiver<(usize, IconPixels)>>,
+    results: Option<Page>,
+    error: Option<String>,
+    reset_scroll: bool,
+    detail: Option<Details>,
+}
+
+impl Catalog {
+    pub(super) fn new(pack: bool) -> Self {
+        Self { query: Query { pack, ..Default::default() }, ..Default::default() }
+    }
+
+    pub(super) fn loading(&self) -> bool {
+        self.icons.is_some() || self.pending.is_some() || self.due.is_some()
+            || (self.results.is_none() && self.error.is_none())
+    }
+
+    fn request(&mut self, ctx: &egui::Context, typing: bool) {
+        self.pending = None;
+        self.icons = None;
+        self.results = None;
+        self.error = None;
+        self.reset_scroll = true;
+        let delay = Duration::from_millis(if typing { 350 } else { 0 });
+        self.due = Some(Instant::now() + delay);
+        ctx.request_repaint_after(delay);
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        if self.pending.is_none() && self.results.is_none() && self.error.is_none() {
+            if let Some(remaining) = self.due.and_then(|at| at.checked_duration_since(Instant::now())) {
+                ctx.request_repaint_after(remaining);
+                return;
+            }
+            self.due = None;
+            let q = self.query.clone();
+            let (tx, rx) = channel();
+            self.pending = Some(rx);
+            let wake = ctx.clone();
+            std::thread::spawn(move || {
+                let reply = search(&q);
+                #[cfg(windows)]
+                if let Ok(page) = &reply { ensure_catalog_font(&wake, page); }
+                let _ = tx.send(reply);
+                wake.request_repaint();
+            });
+        }
+        if let Some(rx) = &self.pending {
+            let answer = match rx.try_recv() {
+                Ok(a) => a,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(_) => Err("Busca interrompida.".into()),
+            };
+            self.pending = None;
+            match answer {
+                Err(e) => self.error = Some(e),
+                Ok(page) => {
+                    self.load_icons(ctx, &page);
+                    self.results = Some(page);
+                }
+            }
+        }
+        if let (Some(rx), Some(page)) = (&self.icons, &mut self.results) {
+            loop {
+                match rx.try_recv() {
+                    Ok((i, (w, h, px))) => {
+                        let item = &mut page.hits[i];
+                        item.texture = Some(ctx.load_texture(&item.project_id,
+                            egui::ColorImage::from_rgba_unmultiplied([w, h], &px), egui::TextureOptions::LINEAR));
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(_) => { self.icons = None; break; }
+                }
+            }
+            if self.icons.is_some() { ctx.request_repaint_after(Duration::from_millis(120)); }
+        }
+    }
+
+    // Only keep this page in GPU memory. Limit concurrency and stop when its receiver is dropped.
+    fn load_icons(&mut self, ctx: &egui::Context, page: &Page) {
+        let (tx, rx) = channel();
+        self.icons = Some(rx);
+        for lane in 0..4 {
+            let urls: Vec<_> = page.hits.iter().enumerate().skip(lane).step_by(4)
+                .filter_map(|(i, p)| Some((i, p.icon_url.clone()?.trim().to_string())))
+                .filter(|(_, url)| url.starts_with("https://cdn.modrinth.com/")).collect();
+            if urls.is_empty() { continue; }
+            let tx = tx.clone();
+            let wake = ctx.clone();
+            std::thread::spawn(move || {
+                for (i, url) in urls {
+                    if let Some(px) = fetch_icon(&url) {
+                        if tx.send((i, px)).is_err() { break; }
+                        wake.request_repaint();
+                    }
+                }
+            });
+        }
+    }
+}
+
+fn tab(ui: &mut Ui, p: &Palette, name: &str, active: bool, width: f32) -> bool {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(width, 33.0), Sense::click());
+    let bg = if active { p.accent_bg } else if resp.hovered() { p.subtle } else { p.soft };
+    ui.painter().rect_filled(r, 8, bg);
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, name, medium_font(ui.ctx(), 14.5),
+        if active { p.accent } else { p.secondary });
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+fn filters(ui: &mut Ui, q: &mut Query, p: &Palette, versions: &[String], version_filter: &mut String) {
+    ui.spacing_mut().item_spacing.y = 6.0;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Filtros").font(medium_font(ui.ctx(), 17.0)));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.link(RichText::new("Limpar").color(p.accent).size(13.0)).clicked() {
+                q.clear_filters();
+            }
+        });
+    });
+    ui.add_space(4.0);
+    ui.label(RichText::new("Minecraft").color(p.secondary));
+    let menu = egui::ComboBox::from_id_salt("catalog_mc").width(ui.available_width())
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .selected_text(if q.mc.is_empty() { "Todas as versões" } else { &q.mc })
+        .show_ui(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(version_filter).hint_text("Ex. 1.20.1").desired_width(112.0));
+            let mut chosen = ui.selectable_value(&mut q.mc, String::new(), "Todas as versões").clicked();
+            for v in versions.iter().filter(|s| s.contains(version_filter.trim())) {
+                chosen |= ui.selectable_value(&mut q.mc, v.clone(), v).clicked();
+            }
+            if chosen { ui.memory_mut(|m| m.close_popup()); }
+        });
+    if menu.inner.is_none() { version_filter.clear(); }
+    ui.add_space(5.0);
+    ui.label(RichText::new("Loader").color(p.secondary));
+    let name = LOADERS.iter().find(|(k, _)| *k == q.loader).map_or("Todos", |(_, name)| *name);
+    egui::ComboBox::from_id_salt("catalog_loader").width(ui.available_width())
+        .selected_text(name).show_ui(ui, |ui| {
+            ui.selectable_value(&mut q.loader, "", "Todos");
+            for &(key, label) in LOADERS { ui.selectable_value(&mut q.loader, key, label); }
+        });
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(4.0);
+    ui.label(RichText::new("Categorias").font(medium_font(ui.ctx(), 15.0)))
+        .on_hover_text("O projeto precisa ter todas as categorias selecionadas.");
+    for &(key, label, scope) in CATEGORIES {
+        if scope & (if q.pack { PACK } else { MOD }) == 0 { continue; }
+        let mut checked = q.categories.contains(key);
+        let color = if checked { p.accent } else { p.secondary };
+        if ui.checkbox(&mut checked, RichText::new(label).size(14.0).color(color)).changed() {
+            if checked { q.categories.insert(key); } else { q.categories.remove(key); }
+        }
+    }
+}
+
+fn project_card(ui: &mut Ui, p: &Palette, item: &Project, width: f32, follows: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(width, 140.0), Sense::click());
+    if !ui.is_rect_visible(r) { return false; }
+    let hot = resp.hovered() || resp.has_focus();
+    let painter = ui.painter();
+    painter.rect(r, 12, if hot { p.subtle } else { p.soft },
+        Stroke::new(1.0_f32, if hot { p.border_focus } else { p.border }), StrokeKind::Inside);
+    let icon = Rect::from_min_size(r.min + Vec2::splat(15.0), Vec2::splat(58.0));
+    if let Some(t) = &item.texture {
+        egui::Image::new(egui::load::SizedTexture::new(t.id(), icon.size())).corner_radius(11).paint_at(ui, icon);
+    } else {
+        let color = fallback_mod_color(&item.title);
+        painter.rect_filled(icon, 10, color.gamma_multiply(0.18));
+        painter.text(icon.center(), Align2::CENTER_CENTER, shell::initials(&item.title), medium_font(ui.ctx(), 19.0), color);
+    }
+    let x = icon.right() + 14.0;
+    let available = r.right() - x - 15.0;
+    let y = r.top();
+    let metric = if follows { format!("{} seguidores", format_downloads(item.follows)) }
+        else { format!("{} downloads", format_downloads(item.downloads)) };
+    let stat = painter.text(pos2(r.right() - 15.0, y + 23.0), Align2::RIGHT_CENTER,
+        metric, medium_font(ui.ctx(), 13.0), p.accent);
+    let title = clipped(ui, &item.title, 17.5, p.text, (stat.left() - x - 8.0).max(24.0), 1, false);
+    shell::bold(painter, pos2(x, y + 11.0), title, p.text);
+    let by = clipped(ui, &format!("por {}", item.author), 13.0, p.muted, available, 1, false);
+    painter.galley(pos2(x, y + 35.0), by, p.muted);
+    let desc = clipped(ui, &item.description, 14.0, p.secondary, available, 2, false);
+    painter.galley(pos2(x, y + 58.0), desc, p.secondary);
+    let action = Rect::from_min_size(pos2(r.right() - 118.0, r.bottom() - 39.0), Vec2::new(103.0, 27.0));
+    painter.rect_filled(action, 7, if hot { p.accent } else { p.accent_bg });
+    painter.text(action.center(), Align2::CENTER_CENTER, "Ver versões", medium_font(ui.ctx(), 13.0),
+        if hot { p.on_accent } else { p.accent });
+    let mut left = x;
+    let tags = LOADERS.iter().copied().chain(CATEGORIES.iter().map(|&(k, title, _)| (k, title)));
+    for (_, name) in tags.filter(|(key, _)| item.categories.iter().any(|c| c == key)) {
+        let g = painter.layout_no_wrap(name.into(), FontId::proportional(12.0), p.secondary);
+        let tag = Rect::from_min_size(pos2(left, y + 103.0), Vec2::new(g.size().x + 16.0, 23.0));
+        if tag.right() > action.left() - 8.0 { break; }
+        painter.rect_filled(tag, 5, if hot { p.bar } else { p.subtle });
+        painter.galley(tag.center() - g.size() / 2.0, g, p.secondary);
+        left = tag.right() + 6.0;
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+impl Catalog {
+    fn draw(&mut self, ui: &mut Ui, p: &Palette, versions: &[String]) -> Option<Project> {
+        self.poll(ui.ctx());
+        let before = self.query.clone();
+        let q = &mut self.query;
+        let mut enter = false;
+        let mut picked = None;
+        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Buscar").font(medium_font(ui.ctx(), 26.0)));
+            ui.add_space(10.0);
+            if tab(ui, p, "Mods", !q.pack, 79.0) { q.switch(false); }
+            if tab(ui, p, "Modpacks", q.pack, 108.0) { q.switch(true); }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new("Catálogo do Modrinth").color(p.muted).size(13.0));
+            });
+        });
+        ui.add_space(5.0);
+        ui.horizontal(|ui| {
+            let width = ui.available_width() - 230.0;
+            egui::Frame::new().fill(p.soft).stroke(Stroke::new(1.0_f32, p.border)).corner_radius(9)
+                .inner_margin(egui::Margin::symmetric(11, 7)).show(ui, |ui| {
+                    ui.set_width(width - 24.0);
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(19.0), Sense::hover());
+                        shell::draw_icon(ui.painter(), r.center(), shell::Icon::Search, p.muted);
+                        let hint = if q.pack { "Buscar modpacks…" } else { "Buscar mods…" };
+                        let edit = ui.add(egui::TextEdit::singleline(&mut q.text).frame(false)
+                            .desired_width(ui.available_width() - 34.0).hint_text(hint).char_limit(150));
+                        enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if !q.text.is_empty() && ui.small_button("×").on_hover_text("Apagar busca").clicked() {
+                            q.text.clear();
+                            edit.request_focus();
+                            enter = true;
+                        }
+                    });
+                });
+            ui.spacing_mut().interact_size.y = 36.0;
+            egui::ComboBox::from_id_salt("catalog_order").width(ui.available_width() - 2.0)
+                .selected_text(ORDER[q.order].1).show_ui(ui, |ui| {
+                    for (i, (_, title)) in ORDER.iter().enumerate() {
+                        ui.selectable_value(&mut q.order, i, *title);
+                    }
+                }).response.on_hover_text("Ordenar por");
+        });
+        ui.add_space(6.0);
+        let fw = if ui.available_width() >= 850.0 { 207.0 } else { 179.0 };
+        let h = ui.available_height();
+        let mut retry = false;
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(Vec2::new(fw, h), Layout::top_down(Align::Min), |ui| {
+                egui::ScrollArea::vertical().id_salt(("catalog_filters", q.pack))
+                    .max_height(h).auto_shrink([false, false]).show(ui, |ui| {
+                        egui::Frame::new().fill(p.bar).corner_radius(12).inner_margin(12)
+                            .stroke(Stroke::new(1.0_f32, p.border_soft)).show(ui, |ui| {
+                                ui.set_width(fw - 29.0);
+                                filters(ui, q, p, versions, &mut self.version_filter);
+                            });
+                    });
+            });
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                let Some(page) = &self.results else {
+                    if let Some(e) = &self.error {
+                        ui.colored_label(p.danger, e);
+                        retry = ui.button("Tentar novamente").clicked();
+                    } else {
+                        ui.horizontal(|ui| { ui.spinner(); ui.label("Buscando no Modrinth…"); });
+                    }
+                    return;
+                };
+                let pages = page.total_hits.div_ceil(PAGE).max(1);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{} {}", shell::fmt_int(page.total_hits),
+                        if page.total_hits == 1 { "resultado" } else { "resultados" })).color(p.secondary));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add_enabled(q.page + 1 < pages, egui::Button::new("→")).on_hover_text("Próxima página").clicked() {
+                            q.page += 1;
+                        }
+                        ui.label(RichText::new(format!("{} de {}", q.page + 1, shell::fmt_int(pages))).color(p.muted));
+                        if ui.add_enabled(q.page > 0, egui::Button::new("←")).on_hover_text("Página anterior").clicked() {
+                            q.page -= 1;
+                        }
+                    });
+                });
+                if page.hits.is_empty() {
+                    ui.add_space(12.0);
+                    ui.strong("Nenhum projeto encontrado");
+                    ui.label("Tente outro nome ou remova alguns filtros.");
+                    if ui.button("Limpar busca e filtros").clicked() {
+                        q.text.clear();
+                        q.clear_filters();
+                    }
+                    return;
+                }
+                let mut scroll = egui::ScrollArea::vertical().id_salt("catalog_results").auto_shrink([false, false]);
+                if std::mem::take(&mut self.reset_scroll) { scroll = scroll.vertical_scroll_offset(0.0); }
+                scroll.show(ui, |ui| {
+                    let w = ui.available_width() - 5.0;
+                    let cols = if w >= 1520.0 { 3 } else if w >= 980.0 { 2 } else { 1 };
+                    let cw = (w + 10.0) / cols as f32 - 10.0;
+                    ui.spacing_mut().item_spacing = Vec2::splat(10.0);
+                    for row in page.hits.chunks(cols) {
+                        ui.horizontal(|ui| {
+                            for item in row {
+                                if project_card(ui, p, item, cw, q.order == 4) { picked = Some(item.clone()); }
+                            }
+                        });
+                    }
+                    if q.page + 1 < pages && ui.button("Próxima página →").clicked() { q.page += 1; }
+                });
+            });
+        });
+        if before != *q || retry || enter {
+            let typing = before.text != q.text && !enter;
+            if before.page == q.page || enter { q.page = 0; }
+            self.request(ui.ctx(), typing);
+            return None;
+        }
+        picked
+    }
+}
+
+enum Choice {
+    Mod(packs::Build),
+    Pack { id: String, label: String },
+}
+enum Action {
+    InstallMod(desk::Target, packs::Build),
+    InstallPack(String),
+    Close,
+}
+
+fn pack_versions(project: &str, q: &Query) -> Result<Vec<Choice>, String> {
+    let data = modrinth::versions(&serde_json::json!({
+        "projectType":"modpack", "slug":project, "loader":q.loader, "mcVersion":q.mc
+    }))?;
+    Ok(data["versions"].as_array().ok_or("Resposta inválida.")?.iter().filter_map(|v| {
+        if !v["filename"].as_str()?.ends_with(".mrpack") { return None; }
+        let loader = v["loaders"].as_array()?.iter().filter_map(|a| a.as_str())
+            .find(|l| matches!(*l, "forge" | "neoforge" | "fabric"))?;
+        let mc = v["gameVersions"].as_array()?.iter().filter_map(|a| a.as_str()).collect::<Vec<_>>().join(", ");
+        let name = v["versionNumber"].as_str()?;
+        let kind = v["versionType"].as_str().unwrap_or("");
+        Some(Choice::Pack { id: v["id"].as_str()?.to_owned(), label: format!("{name}  ·  {kind}  ·  {loader}  ·  {mc}") })
+    }).collect())
+}
+
+struct Details {
+    item: Project,
+    target: Option<desk::Target>,
+    versions: Option<Receiver<Result<Vec<Choice>, String>>>,
+    choices: Vec<Choice>,
+    selected: Option<usize>,
+    error: Option<String>,
+}
+impl Details {
+    fn load(&mut self, query: &Query, ctx: &egui::Context) {
+        self.error = None;
+        self.selected = None;
+        self.choices.clear();
+        let (tx, rx) = channel();
+        self.versions = Some(rx);
+        let query = query.clone();
+        let target = self.target.clone();
+        let hit = packs::Hit { id: self.item.project_id.clone(), title: self.item.title.clone(),
+            cf: false, description: self.item.description.clone() };
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let versions = if let Some(t) = target {
+                packs::builds(&hit, &t.mc, &t.loader).map(|v| v.into_iter().map(Choice::Mod).collect())
+            } else {
+                pack_versions(&hit.id, &query)
+            };
+            let _ = tx.send(versions);
+            wake.request_repaint();
+        });
+    }
+
+    fn show(&mut self, ctx: &egui::Context, p: &Palette, q: &Query, profiles: &[minecraft::Profile], busy: bool) -> Option<Action> {
+        if let Some(rx) = &self.versions {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.versions = None;
+                    match result {
+                        Ok(items) => self.choices = items,
+                        Err(msg) => self.error = Some(msg),
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.versions = None;
+                    self.error = Some("Consulta interrompida.".into());
+                }
+                Err(_) => {}
+            }
+        }
+        let mut action = None;
+        let dialog = egui::Modal::new(egui::Id::new("catalog_details")).show(ctx, |ui| {
+            ui.set_width(525.0);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.horizontal(|ui| {
+                if ui.button("← Voltar").clicked() { action = Some(Action::Close); }
+                ui.hyperlink_to("Abrir no Modrinth ↗", format!("https://modrinth.com/{}/{}", q.kind(), self.item.project_id));
+            });
+            ui.heading(&self.item.title);
+            ui.label(RichText::new(format!("{}  ·  {} downloads  ·  {} seguidores", self.item.author,
+                shell::fmt_int(self.item.downloads as usize), shell::fmt_int(self.item.follows as usize))).color(p.muted));
+            egui::ScrollArea::vertical().id_salt("catalog_dialog_scroll")
+                .max_height((ctx.screen_rect().height() - 215.0).clamp(180.0, 470.0)).show(ui, |ui| {
+                ui.label(&self.item.description);
+                ui.separator();
+                if !q.pack {
+                    ui.strong("Adicionar a um modpack");
+                    let mut count = 0;
+                    for pr in profiles {
+                        let t = desk::Target::from(pr);
+                        if !self.item.supports(&t, q) || !t.root.is_dir() { continue; }
+                        count += 1;
+                        let selected = self.target.as_ref().is_some_and(|a| a.root == t.root);
+                        let label = format!("{}  ·  {}  ·  {}", t.name, t.mc, t.loader);
+                        let path = t.root.display().to_string();
+                        if ui.selectable_label(selected, label).on_hover_text(&path).clicked() {
+                            self.target = Some(t);
+                            self.load(q, ctx);
+                        }
+                        ui.label(RichText::new(path).small().color(p.muted));
+                    }
+                    if count == 0 {
+                        ui.label("Nenhum perfil local corresponde à versão e ao loader deste projeto. Confira os filtros ou localize uma instalação em Meus modpacks.");
+                    }
+                    if self.target.is_none() { return; }
+                }
+                ui.strong("Escolha uma versão");
+                if self.versions.is_some() {
+                    ui.horizontal(|ui| { ui.spinner(); ui.label("Consultando arquivos…"); });
+                } else if let Some(msg) = &self.error {
+                    ui.colored_label(p.danger, msg);
+                    if ui.button("Tentar novamente").clicked() { self.load(q, ctx); }
+                } else if self.choices.is_empty() {
+                    ui.label("Nenhum arquivo compatível para instalação automática com essa combinação.");
+                }
+                for (i, choice) in self.choices.iter().enumerate() {
+                    let label = match choice { Choice::Mod(b) => &b.file, Choice::Pack { label, .. } => label };
+                    ui.radio_value(&mut self.selected, Some(i), label.as_str());
+                }
+            });
+            ui.separator();
+            if busy {
+                ui.label("Aguarde a operação em andamento antes de instalar.");
+            } else if let Some(v) = self.selected.and_then(|i| self.choices.get(i)) {
+                match v {
+                    Choice::Mod(b) => {
+                        if !b.deps.is_empty() { ui.label(format!("Dependências obrigatórias · {}", b.deps.join(", "))); }
+                        if ui.button("Revisar instalação").clicked() {
+                            if let Some(t) = self.target.clone() { action = Some(Action::InstallMod(t, b.clone())); }
+                        }
+                    }
+                    Choice::Pack { id, .. } => {
+                        ui.label("O launcher receberá o pack e o loader. Se já existir um perfil com o mesmo nome e versão, os arquivos dele poderão ser alterados.");
+                        if ui.button("Confirmar e instalar modpack").clicked() {
+                            action = Some(Action::InstallPack(id.clone()));
+                        }
+                    }
+                }
+            } else {
+                ui.label(RichText::new("Nenhuma versão selecionada").color(p.muted));
+            }
+        });
+        if dialog.should_close() { return Some(Action::Close); }
+        action
+    }
+}
+
+impl Project {
+    fn supports(&self, t: &desk::Target, q: &Query) -> bool {
+        !t.mc.is_empty() && !t.loader.is_empty() && (q.mc.is_empty() || t.mc == q.mc)
+            && (q.loader.is_empty() || t.loader.eq_ignore_ascii_case(q.loader))
+            && self.versions.contains(&t.mc)
+            && self.categories.iter().any(|s| s.eq_ignore_ascii_case(&t.loader))
+    }
+}
+
+impl App {
+    pub(super) fn catalog_view(&mut self, ui: &mut Ui) {
+        let p = self.pal();
+        if let Some(item) = self.catalog.draw(ui, &p, &self.versions) {
+            if !self.catalog.query.pack { self.ensure_detection(); }
+            let mut details = Details { item, target: None, versions: None, error: None, choices: vec![], selected: None };
+            if self.catalog.query.pack { details.load(&self.catalog.query, ui.ctx()); }
+            self.catalog.detail = Some(details);
+        }
+        if let Some(d) = &mut self.catalog.detail {
+            let busy = self.import_pack_rx.is_some() || self.launch_rx.is_some() || self.delete_pack_rx.is_some() || self.desk.is_busy();
+            let profiles = self.detection.as_ref().map_or(&[][..], |d| &d.profiles[..]);
+            if let Some(action) = d.show(ui.ctx(), &p, &self.catalog.query, profiles, busy) {
+                self.catalog.detail = None;
+                match action {
+                    Action::InstallPack(id) => {
+                        self.start_pack_import(installed_page::PackSource::Modrinth(id));
+                        self.installed_scroll_top = true;
+                        self.view = View::Installed;
+                    }
+                    Action::InstallMod(t, build) => {
+                        self.desk.review_catalog_mod(t, build);
+                        self.view = View::Desk;
+                    }
+                    Action::Close => {}
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_filters_are_combined_and_encoded() {
+        let mut q = Query { text: "a + b".into(), mc: "1.20.1".into(), loader: "fabric",
+            categories: BTreeSet::from(["library", "magic"]), page: 2, ..Default::default() };
+        assert!(q.url().contains("query=a%20%2B%20b"));
+        assert!(q.url().contains("index=downloads&offset=40"));
+        assert_eq!(q.facets(), vec![vec!["project_type:mod"], vec!["versions:1.20.1"],
+            vec!["categories:fabric"], vec!["categories:library"], vec!["categories:magic"]]);
+        q.switch(true);
+        assert_eq!(q.page, 0);
+        assert_eq!(q.facets(), vec![vec!["project_type:modpack"], vec!["versions:1.20.1"],
+            vec!["categories:fabric"], vec!["categories:magic"]]);
+        q.clear_filters();
+        assert_eq!(q.facets(), vec![vec!["project_type:modpack"]]);
+        assert_eq!(q.text, "a + b");
+    }
+
+    #[test]
+    fn catalog_drops_stale_pages_and_icons() {
+        let (pages, rx) = channel();
+        let (icons, irx) = channel();
+        let mut c = Catalog { pending: Some(rx), icons: Some(irx), ..Default::default() };
+        c.request(&egui::Context::default(), true);
+        assert!(pages.send(Ok(Page::default())).is_err());
+        assert!(icons.send((0, (1, 1, vec![0; 4]))).is_err());
+        assert!(c.loading());
+    }
+
+    #[test]
+    fn catalog_matches_profile_and_explicit_loader() {
+        let item = Project { categories: vec!["forge".into(), "fabric".into()],
+            versions: vec!["1.20.1".into()], ..Default::default() };
+        let mut t = desk::Target { mc: "1.20.1".into(), loader: "fabric".into(), ..Default::default() };
+        let q = Query { loader: "fabric", ..Default::default() };
+        assert!(item.supports(&t, &q));
+        t.loader = "forge".into();
+        assert!(!item.supports(&t, &q));
+        t.mc = "1.16.5".into();
+        assert!(!item.supports(&t, &Query::default()));
+    }
+
+    #[test]
+    fn catalog_layout_fits_small_and_wide_windows() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut c = Catalog { results: Some(Page { total_hits: 14500,
+            hits: vec![Project { title: "Long name ".repeat(15), description: "Description ".repeat(40),
+                categories: vec!["fabric".into(), "forge".into()], ..Default::default() }; PAGE] }),
+            ..Default::default() };
+        for width in [616.0, 695.0, 1396.0] {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO,
+                Vec2::new(width, 510.0))), ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
+                    c.draw(ui, &Palette::new(true), &[]);
+                    assert!(ui.min_rect().right() <= width + 1.0, "{width} -> {:?}", ui.min_rect());
+                });
+            });
+        }
+    }
+
+    #[test]
+    #[ignore = "read-only Modrinth network check"]
+    fn catalog_online() {
+        let mut q = Query::default();
+        for pack in [false, true] {
+            q.switch(pack);
+            let page = search(&q).unwrap();
+            assert_eq!(page.hits.len(), PAGE);
+            assert!(page.hits.windows(2).all(|w| w[0].downloads >= w[1].downloads));
+            println!("{} · {} · {}", q.kind(), page.total_hits, page.hits[0].title);
+            if pack { assert!(!pack_versions(&page.hits[0].project_id, &q).unwrap().is_empty()); }
+        }
+        let q = Query { text: "Sodium".into(), mc: "1.20.1".into(), loader: "fabric",
+            categories: BTreeSet::from(["optimization"]), ..Default::default() };
+        let page = search(&q).unwrap();
+        assert!(page.hits.iter().any(|p| p.title == "Sodium"));
+        assert!(page.hits.iter().all(|p| p.categories.iter().any(|s| s == "optimization")
+            && p.categories.iter().any(|s| s == "fabric") && p.versions.contains(&q.mc)));
+    }
+}

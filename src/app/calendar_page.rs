@@ -518,6 +518,7 @@ impl CalendarPage {
 enum CalAction {
     OpenDetail(CalendarProject),
     Install(CalendarProject),
+    Direct(CalendarProject),
     ToggleSave(String),
     LoadMore(String, String),
     OpenUrl(String),
@@ -538,6 +539,10 @@ impl App {
     }
 
     pub(super) fn calendar_view(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui|{
+            ui.heading("Descobrir");
+            if ui.button("Pesquisar e instalar mods").clicked(){self.desk_target(super::desk::Tab::Explore);}
+        });
         if !self.cal.initialized {
             self.cal.trigger_fetch(false);
         }
@@ -748,7 +753,7 @@ impl App {
                             let te = ui.add_sized(
                                 [search_w, 30.0],
                                 egui::TextEdit::singleline(&mut self.cal.search_input)
-                                    .hint_text("Buscar mod no Bearman…")
+                                    .hint_text(RichText::new("Buscar mod no Bearman…").color(p.muted))
                                     .margin(egui::Margin::symmetric(10, 6)),
                             );
                             if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -780,6 +785,8 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.set_width(w);
                             ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.spacing_mut().interact_size.y = 27.0;
+                            ui.spacing_mut().button_padding.x = if w < 650.0 { 6.0 } else { 9.0 };
 
                             // Kind filter combo
                             let kind_label = FEED_KINDS
@@ -866,10 +873,10 @@ impl App {
                                 for (lay, lbl) in [(CalLayout::Week, "Semana"), (CalLayout::Agenda, "Lista")] {
                                     let sel = self.cal.layout == lay;
                                     let btn = egui::Button::new(
-                                        RichText::new(lbl).size(12.0).color(if sel { p.text } else { p.muted }),
+                                        RichText::new(lbl).size(12.0).color(if sel { p.accent } else { p.secondary }),
                                     )
-                                    .fill(if sel { p.subtle } else { p.soft })
-                                    .stroke(Stroke::new(1.0_f32, if sel { p.border_focus } else { p.border }))
+                                    .fill(if sel { p.accent_bg } else { p.soft })
+                                    .stroke(Stroke::new(1.0_f32, if sel { p.accent_bg } else { p.border }))
                                     .corner_radius(8)
                                     .min_size(Vec2::new(58.0, 27.0));
                                     if ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -1379,12 +1386,18 @@ impl App {
         for act in actions {
             match act {
                 CalAction::OpenDetail(proj) => self.cal.open_detail(proj),
+                CalAction::Direct(proj) => {
+                    self.cal.detail_open_id=None;
+                    self.open_catalog_project(&proj);
+                }
                 CalAction::Install(proj) => {
                     let (mc, loader) = self.active_mc_and_loader();
                     let prompt = proj.install_prompt(&mc, &loader);
                     self.cal.detail_open_id = None;
                     self.go_home();
-                    self.send(prompt);
+                    self.main_draft();
+                    if !self.input.is_empty(){self.input.push('\n');}
+                    self.input.push_str(&prompt);
                 }
                 CalAction::ToggleSave(id) => self.cal.toggle_saved(&id),
                 CalAction::LoadMore(day, cursor) => self.cal.trigger_day_more(day, cursor),
@@ -1483,7 +1496,10 @@ impl App {
                 // Action buttons
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-                    let install_btn = egui::Button::new(RichText::new("Instalar com minha IA").size(13.0).strong().color(Color32::WHITE))
+                    if proj.kind_pt()=="Mod" && ui.button("Ver versões compatíveis").clicked(){
+                        actions.push(CalAction::Direct(proj.clone()));
+                    }
+                    let install_btn = egui::Button::new(RichText::new("Pedir à IA").size(13.0).strong().color(p.on_accent))
                         .fill(p.accent)
                         .stroke(Stroke::NONE)
                         .corner_radius(10)
@@ -1764,12 +1780,11 @@ impl App {
                 open_calendar = true;
             }
         } else {
-            let cols = if width >= 860.0 { 4 } else if width >= 600.0 { 3 } else { 2 };
+            let cols = if width >= 860.0 { 4 } else { 2 };
             let cw = (width - (cols - 1) as f32 * 12.0) / cols as f32;
-            let list = self.new_mods.clone();
-            let shown = if list.len() >= cols { list.len() / cols * cols } else { list.len() };
+            let list = &self.new_mods;
             let card_h = if compact { 152.0 } else { 160.0 };
-            for (r_idx, chunk) in list[..shown].chunks(cols).enumerate() {
+            for (r_idx, chunk) in list.chunks(cols).enumerate() {
                 if r_idx > 0 {
                     ui.add_space(12.0);
                 }
@@ -2002,14 +2017,14 @@ fn draw_project_card(
 
     // Quick "Instalar" button
     let inst_bg = if install_resp.hovered() { p.accent } else { p.accent_bg };
-    let inst_fg = if install_resp.hovered() { Color32::WHITE } else { p.accent };
+    let inst_fg = if install_resp.hovered() { p.on_accent } else { p.accent };
     painter.rect(install_r, CornerRadius::same(7), inst_bg, Stroke::new(1.0_f32, p.accent.gamma_multiply(0.55)), StrokeKind::Inside);
     painter.text(install_r.center(), Align2::CENTER_CENTER, "Instalar", FontId::proportional(11.0), inst_fg);
 
     if star_resp.on_hover_text(if saved { "Remover dos salvos" } else { "Salvar nos favoritos" }).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         act = Some(CalAction::ToggleSave(proj.id.clone()));
-    } else if install_resp.on_hover_text(format!("Pedir à sua IA para instalar {}", proj.title)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        act = Some(CalAction::Install(proj.clone()));
+    } else if install_resp.on_hover_text(if proj.kind_pt()=="Mod" {"Revisar versões e escolher o pack"}else{"Preparar um pedido à IA"}).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        act = Some(if proj.kind_pt()=="Mod" {CalAction::Direct(proj.clone())} else {CalAction::Install(proj.clone())});
     } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         act = Some(CalAction::OpenDetail(proj.clone()));
     }

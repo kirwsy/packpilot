@@ -1638,6 +1638,7 @@ pub fn toggle_mod_file(dir: &str, filename: &str) -> Result<String, String> {
     } else {
         return Err("Apenas mods (.jar) podem ser ligados ou desligados.".into());
     };
+    let _lock = crate::backup::lock_profile(Path::new(dir).parent().ok_or("Pasta inválida.")?)?;
     let src = Path::new(dir).join(filename);
     let dst = Path::new(dir).join(&new_name);
     if !src.is_file() {
@@ -1647,6 +1648,7 @@ pub fn toggle_mod_file(dir: &str, filename: &str) -> Result<String, String> {
         return Err(format!("Já existe um arquivo chamado \"{new_name}\" nessa pasta."));
     }
     std::fs::rename(&src, &dst).map_err(|e| format!("Não consegui renomear o mod: {e}"))?;
+    crate::packs::note(Path::new(dir).parent().unwrap(),format!("{} → {}",filename,new_name))?;
     Ok(new_name)
 }
 

@@ -347,6 +347,10 @@ pub fn download_with(version_id: &str, dest_dir: &str, expect_ext: &str, replace
     }
     let path = dest.join(&name);
     let already = path.is_file();
+    let pins = if expect_ext==".jar" {
+        crate::packs::load(dest.parent().ok_or("Pasta sem instância.")?)?.pins
+    } else {Default::default()};
+    if pins.iter().any(|p|p.eq_ignore_ascii_case(&name)) {return Err(format!("{name} está fixado."));}
     let bytes = http::download_to(&file.url, &path)?;
     // Safety check on every mod we add: a jar with malware signs is deleted right away.
     if expect_ext == ".jar" {
@@ -359,7 +363,7 @@ pub fn download_with(version_id: &str, dest_dir: &str, expect_ext: &str, replace
         let twins = same_mod_already_there(dest, &path);
         let mut replaced: Vec<String> = vec![];
         if !twins.is_empty() {
-            if !replace_existing {
+            if !replace_existing || twins.iter().any(|(n,_)|pins.contains(n)) {
                 if !already {
                     let _ = std::fs::remove_file(&path);
                 }
@@ -849,6 +853,26 @@ pub fn import_mrpack_with_preview(env: &Env, args: &Value, progress: &dyn Fn(Str
     ))
 }
 
+fn import_env(prefs: &minecraft::LauncherPrefs, launcher: &str) -> Env {
+    if launcher.eq_ignore_ascii_case("prism") {
+        minecraft::prism_env_for_prefs(prefs).unwrap_or_else(|| minecraft::resolve_env(prefs))
+    } else {
+        minecraft::resolve_env(prefs)
+    }
+}
+
+pub fn import_catalog_pack(prefs: &minecraft::LauncherPrefs, launcher: &str, version: &str,
+    progress: &dyn Fn(String)) -> Result<Value, String> {
+    let args = json!({"version_id": version, "confirmed": true});
+    let (res, _) = import_mrpack_with_preview(&import_env(prefs, launcher), &args, progress)?;
+    if res["success"] != true {
+        return Err(res["error"].as_str().map(String::from).unwrap_or_else(|| {
+            format!("Instalação incompleta. {} arquivo(s) falharam.", res["failedFiles"].as_array().map_or(0, Vec::len))
+        }));
+    }
+    Ok(res)
+}
+
 /// 1-click import of a locally downloaded Modrinth (`.mrpack`) or CurseForge (`.zip`) modpack — no API key needed.
 pub fn import_local_modpack_archive(
     prefs: &minecraft::LauncherPrefs,
@@ -866,11 +890,7 @@ pub fn import_local_modpack_archive(
         let has_cf = z.by_name("manifest.json").is_ok();
         (has_mr, has_cf)
     };
-    let env = if play_launcher.eq_ignore_ascii_case("prism") {
-        minecraft::prism_env_for_prefs(prefs).unwrap_or_else(|| minecraft::resolve_env(prefs))
-    } else {
-        minecraft::resolve_env(prefs)
-    };
+    let env = import_env(prefs, play_launcher);
     if has_cf_manifest && !has_mrpack {
         return crate::curseforge::install_curseforge_zip(&env, archive_path, None, None, None, None, progress);
     }

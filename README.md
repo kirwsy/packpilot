@@ -54,6 +54,10 @@ Explore mods e modpacks direto no app, sem precisar abrir o navegador nem chamar
 - **Filtros completos**: alterne entre **Mods** e **Modpacks**, filtre por versão do Minecraft, loader (*Fabric*, *Forge*, *NeoForge*, *Quilt*) e categorias, e ordene por *Mais baixados*, *Relevância*, *Atualizados recentemente*, *Mais recentes* ou *Mais seguidos*.
 - **Instalação direta com revisão**: veja detalhes e versões compatíveis com seus perfis locais e confirme a instalação com criação automática de backup.
 
+<p align="center">
+  <img src="assets/screenshots/catalog.png" alt="Catálogo do Modrinth integrado na aba Buscar" width="100%" />
+</p>
+
 ### 3. Aba **Meus modpacks** — gerenciamento com um clique
 Detecta automaticamente suas instalações do **Launcher oficial do Minecraft**, **Prism Launcher**, **Modrinth App** e **CurseForge App** (ou qualquer pasta escolhida manualmente):
 - **Ativar / desativar mods sem apagar** (alternando `.jar` ↔ `.jar.disabled`) e remover arquivos com confirmação. O que você ou a IA remove fica guardado por pelo menos 7 dias e volta com 1 clique.
@@ -75,6 +79,10 @@ Um painel dedicado para manter, testar e recuperar cada instância sem risco de 
 - **Mundos**: lista os mundos locais (`level.dat`) da instância para criar backups individuais e restaurá-los como um novo mundo sem sobrescrever o save atual.
 - **Comparar**: compara mods ativos entre duas instâncias (ou com um inventário exportado) por ID, versão e SHA-256, indicando mods exclusivos de cliente.
 - **Downloads**: acompanha transferências da sessão em tempo real (tamanho, velocidade e barra de progresso) com opção de tentar novamente em caso de falha.
+
+<p align="center">
+  <img src="assets/screenshots/diagnose.png" alt="Central de Diagnóstico por modpack do Packpilot" width="100%" />
+</p>
 
 ### 5. Aba **Calendário** — descobrir novidades
 Acompanhe lançamentos e atualizações recentes de mods em visão de **Semana** ou **Lista**, salve favoritos e escolha entre enviar o pedido para o chat ou instalar diretamente pelo catálogo compatível com o seu pack.

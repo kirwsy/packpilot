@@ -2898,6 +2898,7 @@ pub struct DetectedLauncher {
     pub target: String,
 }
 
+#[cfg(not(target_os = "macos"))]
 fn find_in_path(bin: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&paths) {

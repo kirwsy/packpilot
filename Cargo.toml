@@ -1,6 +1,6 @@
 [package]
 name = "packpilot"
-version = "0.3.0"
+version = "0.3.5"
 edition = "2021"
 description = "Minecraft mod installer chat that uses your own AI (your key or a local model)."
 
@@ -20,6 +20,7 @@ sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg"] }
 dirs = "5"
 flate2 = "1"
+crc32fast = "1"
 # Native clipboard images & copied files (fast Win+Shift+S / PrintScreen / Explorer Ctrl+V).
 arboard = { version = "3", features = ["image-data"] }
 # Read-only look at the Modrinth App's own database (pack version and loader live there).

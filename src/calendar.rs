@@ -168,6 +168,100 @@ pub struct CalendarProject {
     pub discord: String,
 }
 
+#[derive(Default)]
+pub struct PackIndex {
+    projects: HashMap<String, Vec<String>>,
+    names: HashMap<String, Vec<String>>,
+}
+
+fn normalized(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+impl PackIndex {
+    pub fn scan(profiles: Vec<(String, String)>) -> Self {
+        let mut index = Self::default();
+        let mut visited = HashSet::new();
+        for (dir, pack) in profiles {
+            if dir.is_empty() || !visited.insert(dir.clone()) { continue; }
+            let mods = std::path::Path::new(&dir);
+            let Ok(files) = std::fs::read_dir(mods) else { continue };
+            // Some launchers retain the Modrinth index. Only trust entries still present.
+            let mut projects = HashMap::new();
+            if let Some(manifest) = mods.parent().and_then(|root| std::fs::File::open(root.join("modrinth.index.json")).ok())
+                .and_then(|f| serde_json::from_reader::<_, Value>(f.take(16 * 1024 * 1024)).ok()) {
+                for entry in manifest["files"].as_array().into_iter().flatten() {
+                    let Some(file) = entry["path"].as_str().and_then(|s| s.strip_prefix("mods/")) else { continue };
+                    if let Some(id) = entry["downloads"].as_array().into_iter().flatten().filter_map(Value::as_str)
+                        .find_map(crate::modrinth::extract_modrinth_project_id_from_url) {
+                        projects.insert(file.to_owned(), id);
+                    }
+                }
+            }
+            for entry in files.flatten() {
+                let file = entry.file_name().to_string_lossy().into_owned();
+                if !file.to_ascii_lowercase().ends_with(".jar") || !entry.path().is_file() { continue; }
+                if let Some(id) = projects.remove(&file) {
+                    index.projects.entry(id).or_default().push(pack.clone());
+                }
+                if let Some(meta) = crate::health::read_jar_meta(&entry.path()) {
+                    for id in meta.mod_ids {
+                        let key = normalized(&id);
+                        if !key.is_empty() { index.names.entry(key).or_default().push(pack.clone()); }
+                    }
+                }
+            }
+        }
+        index
+    }
+
+    pub fn badges(&self, project: &CalendarProject, active: &(String, String)) -> Vec<String> {
+        let mut labels = Vec::new();
+        let matches = project.modrinth_id().and_then(|id| self.projects.get(id))
+            .or_else(|| self.names.get(&normalized(&project.slug)))
+            .or_else(|| self.names.get(&normalized(&project.title)));
+        if let Some(packs) = matches {
+            let mut names = packs.clone();
+            names.sort();
+            names.dedup();
+            labels.push(format!("No seu pack ({})", names.join(", ")));
+        }
+        let (mc, loader) = active;
+        if !mc.is_empty() && !loader.is_empty() && project.versions.contains(mc)
+            && project.loaders.iter().any(|s| s.eq_ignore_ascii_case(loader)) {
+            labels.push(format!("Compatível ({mc} · {})", normalize_loader_label(loader)));
+        }
+        labels
+    }
+}
+
+#[cfg(test)]
+mod matching_tests {
+    use super::*;
+
+    #[test]
+    fn identifies_installed_projects_and_requires_both_compatibility_fields() {
+        let mut index = PackIndex::default();
+        index.projects.insert("Ab12".into(), vec!["A".into()]);
+        index.names.insert("clothconfig".into(), vec!["B".into(), "C".into()]);
+        let mut project = CalendarProject {
+            id: "cf:123".into(), alternate_project_ids: vec!["mr:Ab12".into()],
+            loaders: vec!["NeoForge".into()], versions: vec!["1.21.1".into()], ..Default::default()
+        };
+        let active = ("1.21.1".into(), "neoforge".into());
+        assert_eq!(index.badges(&project, &active), ["No seu pack (A)", "Compatível (1.21.1 · NeoForge)"]);
+        project.alternate_project_ids.clear();
+        project.slug = "cloth-config".into();
+        assert_eq!(index.badges(&project, &("1.21".into(), "neoforge".into())), ["No seu pack (B, C)"]);
+        project.slug.clear();
+        project.title = "Cloth Config".into();
+        assert_eq!(index.badges(&project, &("1.21.1".into(), "forge".into())), ["No seu pack (B, C)"]);
+        project.title.clear();
+        project.loaders.clear();
+        assert!(index.badges(&project, &active).is_empty());
+    }
+}
+
 impl CalendarProject {
     pub fn source_label(&self) -> &'static str {
         if self.id.starts_with("mr:") || self.modrinth_id().is_some() {

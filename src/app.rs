@@ -447,7 +447,7 @@ pub struct App {
     selected_updates: std::collections::HashSet<String>,
     update_apply_rx: Option<PackTask<Result<crate::updater::UpdateApplyResult, String>>>,
     backup_busy_rx: Option<PackTask<Result<String, String>>>,
-    pending_restore: Option<(String, String, String)>,
+    pending_restore: Option<(String, String, String, RestorePreview)>,
     /// (game folder, removal) waiting for a yes before its kept files are deleted for good.
     pending_purge: Option<(String, crate::backup::RemovalInfo)>,
     ram_shader_tier: minecraft::ShaderRamTier,
@@ -1312,6 +1312,7 @@ impl App {
     // ---------- installed ----------
 
     fn invalidate_pack_checks(&mut self) {
+        self.cal.invalidate_packs();
         self.health_rx = None;
         self.health_report = None;
         self.update_check_rx = None;
@@ -1915,7 +1916,7 @@ impl App {
     }
 
     fn restore_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
-        let Some((gd, snap_id, label)) = self.pending_restore.clone() else { return };
+        let Some((gd, snap_id, label, preview)) = self.pending_restore.clone() else { return };
         let mut close = false;
         let mut confirm = false;
         egui::Window::new("Restaurar backup?")
@@ -1926,11 +1927,12 @@ impl App {
                 ui.label(format!("Voltar os mods e configurações para o ponto \"{label}\"?"));
                 ui.label(RichText::new("Seus mundos salvos (saves) não serão alterados.").size(12.5).color(p.muted));
                 ui.add_space(8.0);
+                let ready = preview.show(ui);
                 ui.horizontal(|ui| {
                     if ui.button("Cancelar").clicked() {
                         close = true;
                     }
-                    if ui.add(egui::Button::new(RichText::new("Restaurar agora").color(p.on_accent)).fill(p.accent)).clicked() {
+                    if ui.add_enabled(ready, egui::Button::new(RichText::new("Restaurar agora").color(p.on_accent)).fill(p.accent)).clicked() {
                         confirm = true;
                     }
                 });
@@ -6280,5 +6282,48 @@ mod format_tests {
         assert_eq!(format_downloads(999_950), "1 mi");
         assert_eq!(format_downloads(1_000), "1 mil");
         assert_eq!(format_downloads(0), "—");
+    }
+}
+
+#[derive(Clone)]
+struct RestorePreview(std::sync::Arc<std::sync::OnceLock<Result<crate::backup::SnapshotDiff, String>>>);
+
+impl RestorePreview {
+    fn start(root: &std::path::Path, id: &str) -> Self {
+        let preview = Self(Default::default());
+        let result = preview.0.clone();
+        let root = root.to_owned();
+        let id = id.to_owned();
+        std::thread::spawn(move || {
+            let _ = result.set(crate::backup::diff_snapshot(&root, &id));
+        });
+        preview
+    }
+
+    fn show(&self, ui: &mut egui::Ui) -> bool {
+        let Some(result) = self.0.get() else {
+            ui.label("Comparando os mods com o backup…");
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            return false;
+        };
+        match result {
+            Err(e) => {
+                ui.label(format!("Não foi possível comparar os mods. {e}"));
+                false
+            }
+            Ok(diff) => {
+                ui.strong(diff.summary());
+                egui::ScrollArea::vertical().id_salt("snapshot_mod_changes").max_height(190.0).show(ui, |ui| {
+                    ui.set_max_width(440.0);
+                    for (title, names) in [("Restaurar", &diff.added), ("Remover", &diff.removed), ("Alterar", &diff.changed)] {
+                        if !names.is_empty() {
+                            ui.strong(title);
+                            for name in names { ui.label(name); }
+                        }
+                    }
+                });
+                true
+            }
+        }
     }
 }

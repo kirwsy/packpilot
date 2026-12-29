@@ -4,7 +4,17 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::io;
 
-pub(crate) fn lock(root: &Path) -> Result<File, String> {
+// Release explicitly before close: a concurrent process spawn can temporarily
+// retain a descriptor for the same open file description on Unix.
+pub(crate) struct ProfileLock(File);
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+pub(crate) fn lock(root: &Path) -> Result<ProfileLock, String> {
     if !root.is_dir() {
         return Err("Pasta do perfil não encontrada.".into());
     }
@@ -13,13 +23,13 @@ pub(crate) fn lock(root: &Path) -> Result<File, String> {
     let file = File::options().create(true).truncate(false).write(true).read(true)
         .open(dir.join("operation.lock")).map_err(|e| format!("Erro ao reservar o perfil: {e}"))?;
     file.try_lock().map_err(|e| format!("Perfil ocupado. Tente novamente depois da operação atual. {e}"))?;
-    Ok(file)
+    Ok(ProfileLock(file))
 }
 
 pub(crate) struct Stage {
     root: PathBuf,
     dir: PathBuf,
-    _lock: File,
+    _lock: ProfileLock,
     keep: bool,
 }
 

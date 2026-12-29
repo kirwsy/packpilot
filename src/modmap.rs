@@ -383,7 +383,41 @@ pub fn step_forces(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MapFilter { All, Libraries, Client, Problems }
+
+impl MapFilter {
+    pub fn includes(self, node: &MapNode, problem: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Libraries => node.kind == NodeKind::Library,
+            Self::Client => node.client_only,
+            Self::Problems => problem,
+        }
+    }
+}
+
 impl ModGraph {
+    /// Walk each direction separately so a shared library never pulls in unrelated siblings.
+    pub fn chain(&self, start: usize) -> BTreeSet<usize> {
+        let mut result = BTreeSet::new();
+        for reverse in [false, true] {
+            let mut adj = vec![Vec::new(); self.nodes.len()];
+            for edge in self.edges.iter().filter(|e| !e.conflict) {
+                if reverse { adj[edge.to].push(edge.from); }
+                else { adj[edge.from].push(edge.to); }
+            }
+            let mut stack = vec![start];
+            let mut seen = BTreeSet::new();
+            while let Some(i) = stack.pop() {
+                if seen.insert(i) { stack.extend(&adj[i]); }
+            }
+            result.extend(seen);
+        }
+        result.extend(self.relations(start).2);
+        result
+    }
+
     /// Step live physics for interactive dragging without blocking the UI.
     pub fn step_live(&mut self, pinned: Option<usize>, alpha: f32) {
         let n = self.nodes.len();
@@ -491,6 +525,26 @@ mod tests {
             },
             false,
         )
+    }
+
+    #[test]
+    fn filters_and_directed_chains() {
+        let mut g = build_from_metas(&[
+            meta("a.jar", "alpha", &["bravo"], &[]),
+            meta("b.jar", "bravo", &["charlie"], &[]),
+            meta("c.jar", "charlie", &[], &[]),
+            meta("d.jar", "delta", &["charlie"], &[]),
+        ]);
+        assert_eq!(g.chain(0), BTreeSet::from([0, 1, 2]));
+        assert_eq!(g.chain(2), BTreeSet::from([0, 1, 2, 3]));
+        g.edges.push(MapEdge { from: 2, to: 1, conflict: false });
+        assert_eq!(g.chain(0).len(), 3);
+        g.nodes[0].client_only = true;
+        assert!(MapFilter::All.includes(&g.nodes[0], false));
+        assert!(MapFilter::Client.includes(&g.nodes[0], false));
+        assert!(MapFilter::Libraries.includes(&g.nodes[2], false));
+        assert!(!MapFilter::Problems.includes(&g.nodes[0], false));
+        assert!(MapFilter::Problems.includes(&g.nodes[0], true));
     }
 
     #[test]

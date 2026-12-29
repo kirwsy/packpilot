@@ -24,7 +24,7 @@ enum Reply {
 }
 #[derive(Clone)]
 enum Action {
-    Install(Build), Mark, Revert, Tune(usize), Undo(Change), Repair, Copy(PathBuf,BTreeSet<String>), World(PathBuf,bool),
+    Install(Build), Mark, Revert(String, super::RestorePreview), Tune(usize), Undo(Change), Repair, Copy(PathBuf,BTreeSet<String>), World(PathBuf,bool),
     Update(Vec<crate::updater::ModUpdate>),
 }
 impl Action {
@@ -32,7 +32,7 @@ impl Action {
         match self {
             Self::Install(b) => format!("Instalar {} em mods/. Um backup será criado antes da instalação.", b.file),
             Self::Mark => "Registrar os mods e configurações atuais como a última sessão que funcionou. Faça isso após jogar com sucesso.".into(),
-            Self::Revert => "Guardar o estado atual e restaurar os mods e configurações da sessão funcional. Mundos e versão do launcher ficam intactos.".into(),
+            Self::Revert(..) => "Guardar o estado atual e restaurar os mods e configurações da sessão funcional. Mundos e versão do launcher ficam intactos.".into(),
             Self::Tune(i) => {
                 let (name,v) = packs::PRESETS[*i];
                 format!("{name} · options.txt\nRenderização {} chunks  ·  Simulação {}  ·  {} FPS\nGráficos {}  ·  Partículas {}. Feche o jogo antes de aplicar.",v[0],v[1],v[4],if v[2]==0 {"rápidos"}else{"detalhados"},["todas","reduzidas","mínimas"][v[3] as usize])
@@ -49,9 +49,8 @@ impl Action {
         let msg = match self {
             Self::Install(b) => return packs::install(root,&b,&t.loader).map(Reply::Installed),
             Self::Mark => packs::mark(root,&t.loader,&format!("{} · {}",t.mc,t.lv))?,
-            Self::Revert => {
-                let id = packs::load(root)?.good;
-                if id.is_empty() { return Err("Nenhuma sessão salva.".into()); }
+            Self::Revert(id, _) => {
+                if packs::load(root)?.good != id { return Err("A sessão salva mudou. Revise o backup novamente.".into()); }
                 crate::backup::create_snapshot(root,"Antes de voltar à sessão funcional")?;
                 crate::backup::restore_snapshot(root,&id)?;
                 "Sessão restaurada. Confira a versão do loader antes de jogar.".into()
@@ -189,10 +188,11 @@ impl Desk {
                 ui.label(RichText::new(self.target.path()).small().color(p.muted));
                 ui.separator();
                 egui::ScrollArea::vertical().max_height(280.0).show(ui,|ui|{ui.label(action.label());});
+                let ready = match &action { Action::Revert(_, preview) => preview.show(ui), _ => true };
                 ui.add_space(8.0);
                 ui.horizontal(|ui|{
                     cancel=ui.button("Cancelar").clicked();
-                    apply=ui.add(egui::Button::new(RichText::new("Confirmar").color(p.on_accent).strong()).fill(p.accent)).clicked();
+                    apply=ui.add_enabled(ready, egui::Button::new(RichText::new("Confirmar").color(p.on_accent).strong()).fill(p.accent)).clicked();
                 });
             });
         if cancel || apply { self.confirm=None; }
@@ -270,7 +270,16 @@ impl Desk {
             for x in &d.health.issues {ui.colored_label(p.danger,x);}
             for x in &d.health.warnings {ui.label(x);}
             if !d.unknown.is_empty(){ui.collapsing(format!("{} sem identificação",d.unknown.len()),|ui|{ui.label(d.unknown.join("\n"));});}
-            let has_findings = !d.health.issues.is_empty()
+            if !d.hints.is_empty() {
+                ui.separator();
+                ui.strong("Causas prováveis · análise local");
+                for hint in &d.hints {
+                    ui.add_space(4.0);
+                    ui.colored_label(p.accent, &hint.cause);
+                    ui.label(hint.suggestion);
+                }
+            }
+            let has_findings = !d.hints.is_empty() || !d.health.issues.is_empty()
                 || !d.health.warnings.is_empty()
                 || !d.suspects.is_empty()
                 || !d.errors.is_empty();
@@ -281,7 +290,7 @@ impl Desk {
                         self.confirm = Some(Action::Repair);
                     }
                     if has_findings {
-                        let urgent = !d.health.issues.is_empty() || !d.errors.is_empty();
+                        let urgent = !d.hints.is_empty() || !d.health.issues.is_empty() || !d.errors.is_empty();
                         let btn = if urgent {
                             egui::Button::new(RichText::new("Resolver com a IA").color(p.on_accent).strong())
                                 .fill(p.accent)
@@ -313,7 +322,7 @@ impl Desk {
             else {
                 ui.label(format!("{}   ·   {} diferenças nos mods ativos",self.notes.loader,d.changes.len()));
                 if !d.changes.is_empty(){ui.collapsing("O que mudou",|ui|{ui.label(d.changes.join("\n"));});}
-                if ui.button("Voltar à sessão funcional").clicked(){self.confirm=Some(Action::Revert);}
+                if ui.button("Voltar à sessão funcional").clicked(){self.confirm=Some(Action::Revert(self.notes.good.clone(), super::RestorePreview::start(&self.target.root, &self.notes.good)));}
             }
             if ui.button("Marcar como funcionando").clicked(){self.confirm=Some(Action::Mark);}
         });
@@ -707,6 +716,9 @@ pub(super) fn diagnose_ai_prompt(t: &Target, d: &Diagnosis) -> String {
         out.push_str(&format!(" ({})", meta.join(" · ")));
     }
     out.push_str(".\n");
+    for hint in &d.hints {
+        out.push_str(&format!("Hipótese local: {}. {}\n", hint.cause, hint.suggestion));
+    }
     if !d.health.issues.is_empty() {
         out.push_str("\nProblemas encontrados:\n");
         for item in d.health.issues.iter().take(15) {
@@ -755,6 +767,7 @@ mod tests {
         health.issues.push("CameraOverhaul requer cloth_config >=16.0.0".into());
         health.warnings.push("Shader sem Oculus".into());
         let diag = Diagnosis {
+            hints: packs::analyze_crash("ZipException", &health),
             health,
             files: vec![],
             changes: vec!["Só aqui · cameraoverhaul.jar".into()],
@@ -763,6 +776,7 @@ mod tests {
             unknown: vec![],
         };
         let prompt = diagnose_ai_prompt(&target, &diag);
+        assert!(prompt.contains("corrompido"));
         assert!(prompt.contains("MC3 - Zouzs Edition"));
         assert!(prompt.contains("1.21.1"));
         assert!(prompt.contains("neoforge"));

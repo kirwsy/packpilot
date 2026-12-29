@@ -3,7 +3,7 @@
 
 use super::{card, hex, App, Palette, Pending};
 use crate::app_update::{self, AppReleaseInfo};
-use crate::modmap::{ModGraph, NodeKind};
+use crate::modmap::{MapFilter, ModGraph, NodeKind};
 use crate::security::{PackSecurityReport, RiskLevel};
 use egui::{Align, Color32, CornerRadius, FontId, Layout, RichText, Stroke, Vec2};
 use std::sync::mpsc::{channel, Receiver};
@@ -20,7 +20,7 @@ pub(super) struct Extras {
     // mod map
     pub show_map: bool,
     pub map_fullscreen: bool,
-    map_rx: Option<Receiver<(String, ModGraph)>>,
+    map_rx: Option<Receiver<(String, ModGraph, std::collections::BTreeSet<String>)>>,
     map: Option<(String, ModGraph)>,
     map_pan: Vec2,
     map_zoom: f32,
@@ -29,7 +29,10 @@ pub(super) struct Extras {
     map_dragging: Option<usize>,
     map_alpha: f32,
     map_search: String,
-    map_problems_only: bool,
+    map_filter: MapFilter,
+    map_pins: std::collections::BTreeSet<String>,
+    map_changed: bool,
+    map_error: Option<String>,
     pub map_last_rect: Option<egui::Rect>,
     pub map_share_pending: bool,
     pub map_share_notice: Option<String>,
@@ -74,7 +77,10 @@ impl Extras {
             map_dragging: None,
             map_alpha: 0.0,
             map_search: String::new(),
-            map_problems_only: false,
+            map_filter: MapFilter::All,
+            map_pins: Default::default(),
+            map_changed: false,
+            map_error: None,
             map_last_rect: None,
             map_share_pending: false,
             map_share_notice: None,
@@ -93,6 +99,7 @@ impl Extras {
     pub fn profile_changed(&mut self) {
         self.sec_report = None;
         self.map = None;
+        self.map_rx = None;
         self.map_sel = None;
         self.map_dragging = None;
         self.map_alpha = 0.0;
@@ -127,8 +134,10 @@ impl App {
         }
         if let Some(rx) = &self.ex.map_rx {
             busy = true;
-            if let Ok(m) = rx.try_recv() {
-                self.ex.map = Some(m);
+            if let Ok((dir, graph, pins)) = rx.try_recv() {
+                self.ex.map = Some((dir, graph));
+                self.ex.map_pins = pins;
+                self.ex.map_error = None;
                 self.ex.map_rx = None;
                 self.ex.map_fit = true;
                 self.ex.map_sel = None;
@@ -347,6 +356,16 @@ impl App {
 
     // ---------------- Mapa dos mods ----------------
 
+    fn finish_map_frame(&mut self, dir: String, graph: ModGraph) {
+        if std::mem::take(&mut self.ex.map_changed) {
+            self.invalidate_pack_checks();
+            self.installed = None;
+            self.ex.profile_changed();
+        } else {
+            self.ex.map = Some((dir, graph));
+        }
+    }
+
     fn ensure_mod_map_loaded(&mut self, mods_dir: &str) {
         let stale = self.ex.map.as_ref().map(|(d, _)| d != mods_dir).unwrap_or(true);
         if stale && self.ex.map_rx.is_none() {
@@ -354,7 +373,9 @@ impl App {
             let (tx, rx) = channel();
             std::thread::spawn(move || {
                 let g = crate::modmap::build(std::path::Path::new(&dir));
-                let _ = tx.send((dir, g));
+                let pins = std::path::Path::new(&dir).parent()
+                    .and_then(|root| crate::packs::load(root).ok()).unwrap_or_default().pins;
+                let _ = tx.send((dir, g, pins));
             });
             self.ex.map_rx = Some(rx);
         }
@@ -383,7 +404,7 @@ impl App {
                     return;
                 };
                 if g.nodes.is_empty() {
-                    self.ex.map = Some((dir_key, g));
+                    self.finish_map_frame(dir_key, g);
                     ui.centered_and_justified(|ui| {
                         ui.label(RichText::new("Nenhum mod nesta pasta ainda.").color(p.muted));
                     });
@@ -406,7 +427,7 @@ impl App {
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.add(egui::TextEdit::singleline(&mut self.ex.map_search).hint_text("procurar mod…").desired_width(145.0));
-                                    ui.checkbox(&mut self.ex.map_problems_only, "Só problemas");
+                                    map_filters(ui, &mut self.ex);
                                     if ui.small_button("Centralizar").clicked() {
                                         self.ex.map_fit = true;
                                     }
@@ -434,6 +455,7 @@ impl App {
                                 .show(ui, |ui| {
                                     ui.set_max_width(390.0);
                                     jump_to = draw_selected_mod_details(
+                                        &mut self.ex,
                                         ui,
                                         p,
                                         &g,
@@ -453,7 +475,7 @@ impl App {
                         focus_map_node(&mut self.ex, &g, target);
                     }
                 }
-                self.ex.map = Some((dir_key, g));
+                self.finish_map_frame(dir_key, g);
             });
     }
 
@@ -471,10 +493,10 @@ impl App {
                         self.ex.map_sel = None;
                         self.ex.map_fit = true;
                     }
-                    ui.checkbox(&mut self.ex.map_problems_only, "Só problemas");
                     ui.add(egui::TextEdit::singleline(&mut self.ex.map_search).hint_text("procurar mod").desired_width(130.0));
                 });
             });
+            ui.horizontal_wrapped(|ui| map_filters(ui, &mut self.ex));
             let Some((dir_key, mut g)) = self.ex.map.take() else {
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().color(p.accent));
@@ -483,7 +505,7 @@ impl App {
                 return;
             };
             if g.nodes.is_empty() {
-                self.ex.map = Some((dir_key, g));
+                self.finish_map_frame(dir_key, g);
                 ui.label(RichText::new("Nenhum mod nesta pasta ainda.").color(p.muted));
                 return;
             }
@@ -517,6 +539,7 @@ impl App {
                 egui::Frame::new().fill(p.bg).stroke(Stroke::new(1.0_f32, p.border)).corner_radius(10).inner_margin(10).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     jump_to = draw_selected_mod_details(
+                        &mut self.ex,
                         ui,
                         p,
                         &g,
@@ -535,7 +558,7 @@ impl App {
                     focus_map_node(&mut self.ex, &g, target);
                 }
             }
-            self.ex.map = Some((dir_key, g));
+            self.finish_map_frame(dir_key, g);
         });
     }
 }
@@ -585,6 +608,7 @@ fn node_ring_color(n: &crate::modmap::MapNode, title: &str, p: &Palette, is_prob
 
 fn focus_map_node(ex: &mut Extras, g: &ModGraph, idx: usize) {
     if idx < g.nodes.len() {
+        ex.map_filter = MapFilter::All;
         ex.map_sel = Some(idx);
         let pos = g.nodes[idx].pos;
         ex.map_zoom = ex.map_zoom.max(1.1);
@@ -593,7 +617,18 @@ fn focus_map_node(ex: &mut Extras, g: &ModGraph, idx: usize) {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn map_filters(ui: &mut egui::Ui, ex: &mut Extras) {
+    for (value, label) in [(MapFilter::All, "Todos"), (MapFilter::Libraries, "Bibliotecas"),
+        (MapFilter::Client, "Só cliente"), (MapFilter::Problems, "Problemas")] {
+        if ui.selectable_value(&mut ex.map_filter, value, label).changed() {
+            ex.map_sel = None;
+            ex.map_fit = true;
+        }
+    }
+}
+
 fn draw_selected_mod_details(
+    ex: &mut Extras,
     ui: &mut egui::Ui,
     p: &Palette,
     g: &ModGraph,
@@ -623,6 +658,30 @@ fn draw_selected_mod_details(
             ui.label(RichText::new(file).size(11.5).color(p.muted));
         }
     });
+    ui.horizontal_wrapped(|ui| {
+        if let Some(root) = std::path::Path::new(mods_dir).parent().filter(|_| kind != NodeKind::Missing && !file.is_empty()) {
+            let pinned = ex.map_pins.contains(file);
+            if ui.small_button(if pinned { "Desfixar mod" } else { "Fixar mod" }).clicked() {
+                let result = crate::packs::change(root, |notes| {
+                    if pinned { notes.pins.remove(file); } else { notes.pins.insert(file.into()); }
+                });
+                if result.is_ok() {
+                    if pinned { ex.map_pins.remove(file); } else { ex.map_pins.insert(file.into()); }
+                }
+                ex.map_error = result.err();
+            }
+            let disabled = file.to_ascii_lowercase().ends_with(".disabled");
+            if ui.add_enabled(!ex.map_pins.contains(file), egui::Button::new(if disabled { "Ativar mod" } else { "Desativar mod" }).small())
+                .on_disabled_hover_text("Desfixe o mod antes de alterar o arquivo.").clicked() {
+                match crate::minecraft::toggle_mod_file(mods_dir, file) {
+                    Ok(_) => ex.map_changed = true,
+                    Err(e) => ex.map_error = Some(e),
+                }
+            }
+        }
+        ui.hyperlink_to("Buscar no Modrinth", format!("https://modrinth.com/mods?q={}", crate::http::url_encode(title)));
+    });
+    if let Some(e) = &ex.map_error { ui.colored_label(p.danger, e); }
     let mut chip_row = |label: &str, list: &[usize], col: Color32| {
         if list.is_empty() {
             return;
@@ -685,7 +744,7 @@ fn draw_map(
     }
 
     let problems = g.problem_nodes();
-    let visible: Vec<bool> = (0..g.nodes.len()).map(|i| !ex.map_problems_only || problems.contains(&i)).collect();
+    let visible: Vec<bool> = (0..g.nodes.len()).map(|i| ex.map_filter.includes(&g.nodes[i], problems.contains(&i))).collect();
     let mut used_by = vec![0usize; g.nodes.len()];
     let mut has_link = vec![false; g.nodes.len()];
     for e in g.edges.iter().filter(|e| !e.conflict) {
@@ -793,8 +852,7 @@ fn draw_map(
     let focus = ex.map_dragging.or(hover_node).or(ex.map_sel);
     let related: std::collections::BTreeSet<usize> = match focus {
         Some(f) if f < g.nodes.len() => {
-            let (a, b, c) = g.relations(f);
-            a.into_iter().chain(b).chain(c).chain(std::iter::once(f)).collect()
+            g.chain(f)
         }
         _ => Default::default(),
     };
@@ -813,7 +871,7 @@ fn draw_map(
         let on_focus = focus.map(|f| e.from == f || e.to == f).unwrap_or(false);
         let missing = g.nodes[e.to].kind == NodeKind::Missing;
         let base = if e.conflict || missing { p.danger } else if on_focus { hex(0x94a3b8) } else { p.muted };
-        let alpha = if focus.is_some() { if on_focus { 0.9 } else { 0.06 } } else if e.conflict || missing { 0.8 } else { 0.22 };
+        let alpha = if focus.is_some() { if on_focus { 0.9 } else if related.contains(&e.from) && related.contains(&e.to) { 0.55 } else { 0.06 } } else if e.conflict || missing { 0.8 } else { 0.22 };
         let col = base.gamma_multiply(alpha);
         let w = if on_focus { 1.7_f32 } else { 1.0_f32 };
         if e.conflict {

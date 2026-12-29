@@ -1743,7 +1743,7 @@ impl App {
                                 del_id = Some(s.id.clone());
                             }
                             if ui.small_button("Restaurar").clicked() {
-                                self.pending_restore = Some((ic.cur_game_dir.clone(), s.id.clone(), s.label.clone()));
+                                self.pending_restore = Some((ic.cur_game_dir.clone(), s.id.clone(), s.label.clone(), super::RestorePreview::start(std::path::Path::new(&ic.cur_game_dir), &s.id)));
                             }
                         });
                     });

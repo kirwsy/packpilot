@@ -240,6 +240,76 @@ fn delete_locked(game_dir: &Path, snapshot_id: &str) -> Result<(), String> {
     std::fs::remove_file(dir.join(format!("{snapshot_id}.json"))).map_err(|e| format!("Erro excluindo registro: {e}"))
 }
 
+#[derive(Default)]
+pub struct SnapshotDiff {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub changed: Vec<String>,
+}
+
+impl SnapshotDiff {
+    pub fn summary(&self) -> String {
+        if self.added.is_empty() && self.removed.is_empty() && self.changed.is_empty() {
+            return "Nenhuma mudança nos mods.".into();
+        }
+        format!("Mods a restaurar: {} · a remover: {} · a alterar: {}",
+            self.added.len(), self.removed.len(), self.changed.len())
+    }
+}
+
+pub fn diff_snapshot(game_dir: &Path, snapshot_id: &str) -> Result<SnapshotDiff, String> {
+    use std::collections::BTreeMap;
+    use std::io::Read;
+    if !crate::minecraft::safe_basename(snapshot_id) {
+        return Err("ID de backup inválido.".into());
+    }
+    let path = backups_dir(game_dir).join(format!("{snapshot_id}.zip"));
+    let mut zip = ZipArchive::new(File::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut saved = BTreeMap::new();
+    for i in 0..zip.len() {
+        let entry = zip.by_index_raw(i).map_err(|e| e.to_string())?;
+        if entry.is_dir() { continue; }
+        let rel = entry.name().replace('\\', "/");
+        let Some(name) = rel.strip_prefix("mods/") else { continue };
+        let low = name.to_lowercase();
+        if !crate::minecraft::safe_basename(name) || !(low.ends_with(".jar") || low.ends_with(".jar.disabled"))
+            || saved.insert(name.to_owned(), (entry.size(), entry.crc32())).is_some() {
+            return Err(format!("Entrada de mod inválida: {name}"));
+        }
+    }
+    let mut diff = SnapshotDiff::default();
+    let mut buf = vec![0; 128 * 1024];
+    for rel in mods(game_dir)? {
+        let name = &rel["mods/".len()..];
+        if let Some((size, crc)) = saved.remove(name) {
+            let mut f = File::open(game_dir.join(&rel)).map_err(|e| e.to_string())?;
+            if f.metadata().map_err(|e| e.to_string())?.len() == size {
+                let mut hash = crc32fast::Hasher::new();
+                loop {
+                    let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+                    if n == 0 { break; }
+                    hash.update(&buf[..n]);
+                }
+                if hash.finalize() == crc { continue; }
+            }
+            diff.changed.push(format!("{name} (conteúdo)"));
+        } else {
+            diff.removed.push(name.to_owned());
+        }
+    }
+    // Match exact names first, even when a pack has both enabled and disabled copies.
+    diff.removed.retain(|name| {
+        let other = if name.to_ascii_lowercase().ends_with(".disabled") {
+            name[..name.len() - ".disabled".len()].to_owned()
+        } else { format!("{name}.disabled") };
+        if saved.remove(&other).is_none() { return true; }
+        diff.changed.push(format!("{name} → {other}"));
+        false
+    });
+    diff.added = saved.into_keys().collect();
+    Ok(diff)
+}
+
 /// Restore a saved snapshot (`mods/` + `config/` + `options.txt`), leaving `saves/` worlds completely untouched.
 pub fn restore_snapshot(game_dir: &Path, snapshot_id: &str) -> Result<RestoreResult, String> {
     if !crate::minecraft::safe_basename(snapshot_id) {
@@ -639,6 +709,39 @@ mod tests {
 
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn profile_lock_excludes_competitors_and_releases_immediately() {
+        let root = test_pack("lock");
+        for _ in 0..50 {
+            let guard = lock_profile(&root).unwrap();
+            assert!(lock_profile(&root).is_err());
+            drop(guard);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn snapshot_preview_checks_content_state_and_presence() {
+        let root = test_pack("preview");
+        let dir = root.join("mods");
+        for name in ["gone.jar", "same.jar", "size.jar", "state.jar", "content.jar"] {
+            std::fs::write(dir.join(name), b"abc").unwrap();
+        }
+        let id = create_snapshot(&root, "antes").unwrap().id;
+        assert_eq!(diff_snapshot(&root, &id).unwrap().summary(), "Nenhuma mudança nos mods.");
+        std::fs::rename(dir.join("gone.jar"), dir.join("new.jar")).unwrap();
+        std::fs::rename(dir.join("state.jar"), dir.join("state.jar.disabled")).unwrap();
+        std::fs::write(dir.join("content.jar"), b"xyz").unwrap();
+        std::fs::write(dir.join("size.jar"), b"x").unwrap();
+        let d = diff_snapshot(&root, &id).unwrap();
+        assert_eq!(d.added, ["gone.jar"]);
+        assert_eq!(d.removed, ["new.jar"]);
+        assert_eq!(d.changed.len(), 3);
+        assert!(d.changed.iter().any(|s| s.contains("disabled → state.jar")));
+        assert!(diff_snapshot(&root, "../outside").is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn test_pack(tag: &str) -> PathBuf {

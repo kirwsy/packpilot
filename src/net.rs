@@ -1162,6 +1162,7 @@ pub fn listener_report(port: u16) -> Value {
 // ------------------------------------------------------------------ diagnosis
 
 /// This computer's address on the router's network (not a VPN's).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn home_ip() -> Option<Ipv4Addr> {
     let topo = network_topology();
     if let Some(r) = select_gateway_route(&topo.routes) {
@@ -1589,12 +1590,14 @@ pub fn test_reachable(address: &str, local_port: Option<u16>) -> Result<Value, S
 // ------------------------------------------------------------------ Windows firewall
 
 /// Name of the Windows firewall rule the app adds.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn firewall_rule_name(port: u16) -> String {
     format!("Packpilot Minecraft {port}")
 }
 
 /// Whether the app's own inbound Windows firewall rule exists (always true elsewhere: macOS asks
 /// on first use and its firewall is off by default).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn firewall_rule_present(port: u16) -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -1611,6 +1614,7 @@ pub fn firewall_rule_present(port: u16) -> bool {
 }
 
 /// Whether a firewall profile list ("Any", "Public", "Private, Public"...) includes `profile`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn profile_covers(rule_profiles: &str, profile: &str) -> bool {
     let r = rule_profiles.to_ascii_lowercase();
     let want = profile.to_ascii_lowercase();
@@ -1618,6 +1622,7 @@ pub fn profile_covers(rule_profiles: &str, profile: &str) -> bool {
 }
 
 /// Whether a rule's local-port text ("Any", "25565", "25000-26000", "80,25565") includes `port`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn port_covers(local_ports: &str, port: u16) -> bool {
     local_ports.split(|c: char| c == ',' || c.is_whitespace()).any(|p| {
         let p = p.trim();
@@ -1631,6 +1636,7 @@ pub fn port_covers(local_ports: &str, port: u16) -> bool {
     })
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn as_list(v: &Value) -> Vec<Value> {
     match v {
         Value::Array(a) => a.clone(),
@@ -1675,6 +1681,7 @@ foreach ($f in @(Get-NetFirewallApplicationFilter | Where-Object {{ $_.Program -
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn profile_pt(p: &str) -> &'static str {
     match p.to_ascii_lowercase().as_str() {
         "public" => "Pública",
@@ -1685,6 +1692,7 @@ fn profile_pt(p: &str) -> &'static str {
 }
 
 /// Work out coverage from the raw firewall query (separate so it can be tested).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn summarize_firewall(port: u16, v: &Value, listener_path: Option<&str>) -> Value {
     let alias = v["alias"].as_str().unwrap_or("").to_string();
     let profiles = as_list(&v["profiles"]);

@@ -136,7 +136,75 @@ pub fn mark(root: &Path, loader: &str, version: &str) -> Result<String> {
     Ok("Sessão funcional salva. Os mundos ficam fora deste ponto.".into())
 }
 
+pub struct CrashHint {
+    pub cause: String,
+    pub suggestion: &'static str,
+}
+
+pub fn analyze_crash(log: &str, health: &health::HealthReport) -> Vec<CrashHint> {
+    let text = format!("{}\n{}", log, health.issues.join("\n")).to_lowercase();
+    let has = |patterns: &[&str]| patterns.iter().any(|s| text.contains(s));
+    let mut hints = Vec::new();
+    let mut add = |cause: &str, suggestion| hints.push(CrashHint { cause: cause.into(), suggestion });
+    if has(&["unsupportedclassversionerror", "class file version", "unsupported class version", "unsupported class file major version"]) {
+        add("Versão do Java incompatível", "Confira o Java exigido pelo mod e pelo Minecraft e selecione essa versão no perfil do launcher.");
+    }
+    if has(&["outofmemoryerror", "heap space", "gc overhead limit exceeded"]) {
+        add("O Java ficou sem memória", "Confira o limite de RAM no launcher. Se houver memória livre, aumente o limite aos poucos ou reduza a distância de renderização.");
+    }
+    let loader = |line: &str| {
+        line.contains("fabric loader") || line.split(|c: char| !c.is_alphanumeric())
+            .any(|word| matches!(word, "fabricloader" | "neoforge" | "forge"))
+    };
+    let mut dependency = !health.missing.is_empty() || has(&["missing or unsupported mandatory dependencies", "incompatible mod set", "missing dependency", "dependência ausente", "biblioteca faltando", "incompatible mods found", "mas este perfil usa fabric", "é de fabric, mas este perfil usa"]);
+    let mut outdated = false;
+    let mut graphics = false;
+    for line in text.lines() {
+        let requires = ["requires ", "requer ", "precisa de ", "depends on "].iter().any(|s| line.contains(s));
+        if loader(line) && (line.contains("too old") || line.contains("desatualizado") ||
+            line.contains("or later") || line.contains("or above") || line.contains("or newer") ||
+            line.contains("ou mais novo") || line.contains("or higher") || line.contains("outdated") ||
+            (requires && (line.contains(">=") || line.contains("at least") || line.contains("version") || line.contains(" or greater")))) {
+            outdated = true;
+        } else if requires || line.contains("versão incompatível") {
+            dependency = true;
+        }
+        let renderers = ["optifine", "sodium", "iris", "embeddium"];
+        if renderers.iter().any(|s| line.contains(s)) && ["incompat", "conflict", "conflit", "cannot be used", "not compatible"].iter().any(|s| line.contains(s)) {
+            graphics = true;
+        }
+    }
+    if dependency {
+        add("Dependência ausente ou versão incompatível", "Confira qual biblioteca o mod exige e instale a versão indicada para o Minecraft e o loader do pack.");
+    }
+    if outdated {
+        add("O loader pode estar desatualizado", "Compare a versão instalada com a mínima exigida no log. Atualize o loader no launcher mantendo a versão do Minecraft.");
+    }
+    if graphics || (has(&["optifine"]) && has(&["sodium", "iris", "embeddium"])) || (has(&["sodium"]) && has(&["embeddium"])) {
+        add("Possível conflito entre mods gráficos", "Teste sem OptiFine se usar Iris, Sodium ou Embeddium. Evite usar Sodium e Embeddium juntos.");
+    }
+    if let Some(line) = log.lines().find(|line| {
+        let l = line.to_ascii_lowercase();
+        ["mixinapplyerror", "invalidinjectionexception", "mixin apply failed", "mixin transformation of"].iter().any(|s| l.contains(s))
+    }) {
+        let source = line.split_once("from mod ").and_then(|(_, rest)| rest.split_whitespace().next())
+            .or_else(|| line.split_whitespace().find(|s| s.contains(".json")))
+            .or_else(|| line.split_whitespace().find(|s| s.contains("Mixin") && !s.contains("Error") && !s.contains("Exception")))
+            .or_else(|| line.split_once("transformation of ").and_then(|(_, rest)| rest.split_whitespace().next()));
+        let mut cause = String::from("Falha ao aplicar um mixin");
+        if let Some(s) = source {
+            cause.push_str(&format!(" · {}", s.chars().take(100).collect::<String>()));
+        }
+        add(&cause, "Confira o mod citado no erro e atualize-o para a versão do pack. Teste com ele desativado para confirmar.");
+    }
+    if has(&["zipexception", "invalid cen header", "error in opening zip file", "zip end header not found"]) {
+        add("Arquivo JAR ou ZIP possivelmente corrompido", "Procure o nome do arquivo perto do erro e baixe outra cópia da mesma versão na página oficial do projeto.");
+    }
+    hints
+}
+
 pub struct Diagnosis {
+    pub hints: Vec<CrashHint>,
     pub health: health::HealthReport, pub files: Vec<Entry>, pub changes: Vec<String>,
     pub suspects: Vec<String>, pub errors: Vec<String>, pub unknown: Vec<String>,
 }
@@ -171,7 +239,7 @@ pub fn diagnose(root: &Path, loader: &str, log: Option<&Path>) -> Result<Diagnos
     let suspects = files.iter().filter(|f| evidence.contains(&f.name.to_lowercase()) ||
         f.ids.iter().any(|id| words.contains(id.as_str()))).map(|f| f.name.clone()).collect();
     let unknown = files.iter().filter(|f| f.ids.is_empty()).map(|f| f.name.clone()).collect();
-    Ok(Diagnosis { health, files, changes, suspects, errors, unknown })
+    Ok(Diagnosis { hints: analyze_crash(&text, &health), health, files, changes, suspects, errors, unknown })
 }
 
 // Disable dependents together with their providers, never leave a group half enabled.
@@ -395,6 +463,35 @@ fn install_with(root:&Path,b:&Build,loader:&str,fetch:impl FnOnce(&Path)->Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn offline_signatures() {
+        let mut health = health::HealthReport::default();
+        for (log, expected) in [
+            ("UnsupportedClassVersionError: class file version 65", "Java"),
+            ("OutOfMemoryError: Java heap space", "memória"),
+            ("Missing or unsupported mandatory dependencies", "Dependência"),
+            ("Incompatible mod set", "Dependência"),
+            ("A requires B", "Dependência"),
+            ("OptiFine and Iris", "gráficos"),
+            ("Sodium conflicts with Embeddium", "gráficos"),
+            ("MixinApplyError: foo.mixins.json:CameraMixin", "foo.mixins.json"),
+            ("InvalidInjectionException", "mixin"),
+            ("requires version 0.16 or later of Fabric Loader", "loader"),
+            ("NeoForge too old", "loader"),
+            ("Mod exige NeoForge 21.1.200 ou mais novo", "loader"),
+            ("Forge too old", "loader"),
+            ("ZipException: invalid CEN header", "corrompido"),
+            ("error in opening zip file", "corrompido"),
+        ] {
+            let hints = analyze_crash(log, &health);
+            assert_eq!(hints.len(), 1, "{log}");
+            assert!(hints[0].cause.contains(expected), "{log}");
+        }
+        assert!(analyze_crash("Loaded Sodium and Iris", &health).is_empty());
+        health.issues.push("Exemplo requer cloth_config".into());
+        assert_eq!(analyze_crash("", &health).len(), 1);
+    }
+
     fn pack(tag:&str)->PathBuf{
         let root=std::env::temp_dir().join(format!("pp-manager-{}-{tag}-{}",std::process::id(),storage::now_secs()));
         fs::create_dir(&root).unwrap();

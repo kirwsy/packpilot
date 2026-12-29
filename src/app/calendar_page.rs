@@ -42,6 +42,10 @@ pub(super) struct CalendarPage {
     pub active_query: String,
     pub newest_first: bool,
     pub modrinth_only: bool,
+    relevant_only: bool,
+    pack_dirs: Vec<(String, String)>,
+    packs: calendar::PackIndex,
+    packs_rx: Option<Receiver<calendar::PackIndex>>,
 
     pub feed: Option<CalendarFeed>,
     pub loading: bool,
@@ -100,6 +104,10 @@ impl CalendarPage {
             active_query: String::new(),
             newest_first: true,
             modrinth_only: false,
+            relevant_only: false,
+            pack_dirs: Vec::new(),
+            packs: Default::default(),
+            packs_rx: None,
             feed: cached,
             loading: false,
             error: None,
@@ -152,6 +160,10 @@ impl CalendarPage {
             active_query: String::new(),
             newest_first: true,
             modrinth_only: false,
+            relevant_only: false,
+            pack_dirs: Vec::new(),
+            packs: Default::default(),
+            packs_rx: None,
             feed: None,
             loading: false,
             error: None,
@@ -246,7 +258,14 @@ impl CalendarPage {
         self.trigger_fetch(false);
     }
 
+    pub(super) fn invalidate_packs(&mut self) {
+        self.pack_dirs.clear();
+        self.packs_rx = None;
+        self.packs = Default::default();
+    }
+
     pub fn trigger_fetch(&mut self, force_refresh: bool) {
+        if force_refresh { self.invalidate_packs(); }
         self.initialized = true;
         self.req_seq = self.req_seq.wrapping_add(1);
         let seq = self.req_seq;
@@ -539,8 +558,29 @@ impl App {
     }
 
     pub(super) fn calendar_view(&mut self, ui: &mut egui::Ui) {
+        let active = self.active_mc_and_loader();
+        let profiles: Vec<_> = self.detection.iter().flat_map(|d| &d.profiles)
+            .map(|p| (p.mods_dir.clone(), p.display_name.clone().unwrap_or_else(|| p.profile_name.clone()))).collect();
+        if self.cal.pack_dirs != profiles {
+            self.cal.pack_dirs.clone_from(&profiles);
+            self.cal.packs = Default::default();
+            let (tx, rx) = channel();
+            self.cal.packs_rx = Some(rx);
+            std::thread::spawn(move || { let _ = tx.send(calendar::PackIndex::scan(profiles)); });
+        }
+        if let Some(rx) = &self.cal.packs_rx {
+            match rx.try_recv() {
+                Ok(index) => { self.cal.packs = index; self.cal.packs_rx = None; }
+                Err(std::sync::mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(150)),
+                Err(_) => self.cal.packs_rx = None,
+            }
+        }
         ui.horizontal_wrapped(|ui|{
             ui.heading("Descobrir");
+            ui.toggle_value(&mut self.cal.relevant_only, "Meus packs ou compatíveis")
+                .on_hover_text("Mostra mods instalados em algum pack ou projetos que listam a versão do Minecraft e o loader do perfil ativo.");
+            if self.cal.packs_rx.is_some() { ui.spinner(); ui.small("Lendo os packs…"); }
+            else if ui.small_button("Reler packs").clicked() { self.cal.pack_dirs.clear(); }
             if ui.button("Pesquisar e instalar mods").clicked(){self.desk_target(super::desk::Tab::Explore);}
         });
         if !self.cal.initialized {
@@ -898,7 +938,7 @@ impl App {
                         } else if let Some(results_all) = self.cal.global_results.clone() {
                             let results: Vec<CalendarProject> = results_all
                                 .into_iter()
-                                .filter(|pr| !self.cal.modrinth_only || !pr.is_curseforge_only())
+                                .filter(|pr| (!self.cal.modrinth_only || !pr.is_curseforge_only()) && (!self.cal.relevant_only || !self.cal.packs.badges(pr, &active).is_empty()))
                                 .collect();
                             if !results.is_empty() {
                                 egui::Frame::new()
@@ -943,7 +983,7 @@ impl App {
                                                         event_type: "release".into(),
                                                         ..Default::default()
                                                     };
-                                                    if let Some(act) = draw_project_card(ui, proj, &ev_stub, tex, card_w, saved, &p, false) {
+                                                    if let Some(act) = draw_project_card(ui, proj, &self.cal.packs.badges(proj, &active), &ev_stub, tex, card_w, saved, &p, false) {
                                                         actions.push(act);
                                                     }
                                                 }
@@ -1182,7 +1222,7 @@ impl App {
                                                     .events
                                                     .iter()
                                                     .filter_map(|ev| feed.projects.get(&ev.project_id).map(|pr| (ev, pr)))
-                                                    .filter(|(_, pr)| !self.cal.modrinth_only || !pr.is_curseforge_only())
+                                                    .filter(|(_, pr)| (!self.cal.modrinth_only || !pr.is_curseforge_only()) && (!self.cal.relevant_only || !self.cal.packs.badges(pr, &active).is_empty()))
                                                     .collect();
                                                 egui::Frame::new()
                                                     .fill(p.soft)
@@ -1211,7 +1251,9 @@ impl App {
                                                             });
                                                             ui.add_space(6.0);
                                                             if day_items.is_empty() {
-                                                                let empty_lbl = if self.cal.modrinth_only && !day.events.is_empty() {
+                                                                let empty_lbl = if self.cal.relevant_only {
+                                                                    "Nenhum resultado com estes filtros"
+                                                                } else if self.cal.modrinth_only && !day.events.is_empty() {
                                                                     "Sem mods do Modrinth nesta página"
                                                                 } else {
                                                                     "Sem lançamentos"
@@ -1230,7 +1272,7 @@ impl App {
                                                                         .and_then(|u| self.cal.icons.get(u))
                                                                         .and_then(|o| o.as_ref());
                                                                     let saved = self.cal.is_saved(&proj.id);
-                                                                    if let Some(act) = draw_project_card(ui, proj, ev, tex, col_w, saved, &p, true) {
+                                                                    if let Some(act) = draw_project_card(ui, proj, &self.cal.packs.badges(proj, &active), ev, tex, col_w, saved, &p, true) {
                                                                         actions.push(act);
                                                                     }
                                                                     ui.add_space(6.0);
@@ -1268,7 +1310,7 @@ impl App {
                                         .events
                                         .iter()
                                         .filter_map(|ev| feed.projects.get(&ev.project_id).map(|pr| (ev, pr)))
-                                        .filter(|(_, pr)| !self.cal.modrinth_only || !pr.is_curseforge_only())
+                                        .filter(|(_, pr)| (!self.cal.modrinth_only || !pr.is_curseforge_only()) && (!self.cal.relevant_only || !self.cal.packs.badges(pr, &active).is_empty()))
                                         .collect();
 
                                     let is_today = day.date == today;
@@ -1289,7 +1331,9 @@ impl App {
                                                 });
                                         }
                                         ui.add_space(6.0);
-                                        let count_str = if self.cal.modrinth_only {
+                                        let count_str = if self.cal.relevant_only {
+                                            format!("{} com os filtros atuais", items.len())
+                                        } else if self.cal.modrinth_only {
                                             format!("{} no Modrinth (de {} carregados)", fmt_int(items.len()), fmt_int(day.events.len()))
                                         } else {
                                             format!("mostrando {} de {}", fmt_int(day.events.len()), fmt_int(day.total))
@@ -1298,7 +1342,9 @@ impl App {
                                     });
                                     ui.add_space(6.0);
 
-                                    if items.is_empty() && self.cal.modrinth_only {
+                                    if items.is_empty() && self.cal.relevant_only {
+                                        ui.small("Nenhum projeto nesta página corresponde aos filtros.");
+                                    } else if items.is_empty() && self.cal.modrinth_only {
                                         ui.label(RichText::new("Nenhum projeto do Modrinth nesta página — use \"Carregar mais\" ou desative \"Só Modrinth\".").size(12.0).color(p.muted));
                                         ui.add_space(6.0);
                                     } else {
@@ -1317,7 +1363,7 @@ impl App {
                                                         .and_then(|u| self.cal.icons.get(u))
                                                         .and_then(|o| o.as_ref());
                                                     let saved = self.cal.is_saved(&proj.id);
-                                                    if let Some(act) = draw_project_card(ui, proj, ev, tex, card_w, saved, &p, false) {
+                                                    if let Some(act) = draw_project_card(ui, proj, &self.cal.packs.badges(proj, &active), ev, tex, card_w, saved, &p, false) {
                                                         actions.push(act);
                                                     }
                                                 }
@@ -1420,6 +1466,7 @@ impl App {
             .map(|d| d.project.clone())
             .unwrap_or(seed);
         let saved = self.cal.is_saved(&proj.id);
+        let badges = self.cal.packs.badges(&proj, &self.active_mc_and_loader());
 
         // Interactive dim backdrop: blocks click-through and closes modal on outside click.
         let screen = ctx.screen_rect();
@@ -1477,6 +1524,9 @@ impl App {
                             meta.push(format!("{} downloads", format_downloads(dl)));
                         }
                         ui.label(RichText::new(meta.join(" · ")).size(12.5).color(p.muted));
+                        for label in &badges {
+                            ui.label(RichText::new(label).color(p.accent).background_color(p.accent_bg));
+                        }
                     });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -1893,6 +1943,7 @@ fn event_badge_colors(event_type: &str, p: &Palette) -> (Color32, Color32) {
 fn draw_project_card(
     ui: &mut egui::Ui,
     proj: &CalendarProject,
+    badges: &[String],
     ev: &CalendarEvent,
     tex: Option<&egui::TextureHandle>,
     width: f32,
@@ -1901,7 +1952,7 @@ fn draw_project_card(
     compact_col: bool,
 ) -> Option<CalAction> {
     let mut act = None;
-    let card_h = if compact_col { 108.0 } else { 134.0 };
+    let card_h = if compact_col { 108.0 } else { 134.0 } + 20.0 * badges.len() as f32;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, card_h), Sense::click());
     let hovered = resp.hovered();
 
@@ -1976,6 +2027,14 @@ fn draw_project_card(
     };
     let desc_g = clipped(ui, desc_text, if compact_col { 11.5 } else { 12.0 }, p.secondary, (width - 22.0).max(60.0), desc_rows, false);
     painter.galley(pos2(rect.min.x + 11.0, desc_y), desc_g, p.secondary);
+
+    for (i, label) in badges.iter().rev().enumerate() {
+        let y = rect.max.y - 53.0 - i as f32 * 20.0;
+        let g = clipped(ui, label, 11.0, p.accent, (width - 34.0).max(40.0), 1, false);
+        let r = Rect::from_min_size(pos2(rect.min.x + 11.0, y), Vec2::new(g.size().x + 12.0, 18.0));
+        painter.rect_filled(r, CornerRadius::same(5), p.accent_bg);
+        painter.galley(pos2(r.min.x + 6.0, y + 2.0), g, p.accent);
+    }
 
     // Bottom left: source tag + loader chips (stopping cleanly before the star button)
     let mut cx = rect.min.x + 11.0;

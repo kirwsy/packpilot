@@ -152,6 +152,14 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 
 ---
 
+## Novidades da versão 0.3.5
+
+- **Diagnóstico offline.** O Packpilot reconhece erros de Java, memória, dependências, mods gráficos, mixins, loader e arquivos corrompidos. As sugestões aparecem sem gastar tokens. Se você escolher **Resolver com a IA**, essas pistas acompanham o diagnóstico.
+- **Prévia da restauração.** Antes de voltar a um backup ou à última sessão funcional, confira quais mods serão restaurados, removidos ou alterados, inclusive os que vão mudar de estado.
+- **Mapa dos mods.** Filtre por bibliotecas, mods só de cliente ou problemas. Selecione um mod para acompanhar a cadeia de dependências, fixar, ativar, desativar ou buscar no Modrinth.
+- **Calendário conectado.** Use **Meus packs ou compatíveis** para encontrar projetos instalados ou que listam a versão do Minecraft e o loader do perfil ativo. Confira a compatibilidade da versão específica antes de instalar.
+- **macOS.** Ajustamos a liberação do bloqueio entre operações consecutivas de backup e a compilação com avisos tratados como erros.
+
 ## Novidades da versão 0.3.0
 
 - **Catálogo global do Modrinth (aba Buscar)**: navegue, filtre por versão/loader/categoria e instale mods e modpacks direto no app com confirmação e backup automático.
@@ -183,11 +191,11 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 ## Como usar
 
 ### Windows
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.3.0-windows-x64.exe`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.3.5-windows-x64.exe`** (ou o `.zip`).
 2. Abra o executável diretamente — não precisa instalar.
 
 ### macOS (Apple Silicon M1–M4 e Intel)
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.3.0-macos-universal.dmg`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.3.5-macos-universal.dmg`** (ou o `.zip`).
 2. Abra o `.dmg` e arraste o **Packpilot.app** para a pasta **Aplicativos** (*Applications*).
 3. Na primeira vez que abrir, se o macOS avisar sobre desenvolvedor não identificado, clique com o botão direito em **Packpilot.app** → **Abrir** → **Abrir** (ou em *Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim*).
 

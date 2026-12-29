@@ -460,7 +460,8 @@ pub struct App {
     pending_delete_pack: Option<minecraft::DeleteModpackSurvey>,
     delete_pack_rx: Option<Receiver<Result<serde_json::Value, String>>>,
     pending_ai_confirm: Option<PendingAiConfirm>,
-    import_pack_rx: Option<Receiver<Result<serde_json::Value, String>>>,
+    new_pack: Option<minecraft::NewPack>,
+    import_pack_rx: Option<Receiver<Result<(serde_json::Value,minecraft::Detection), String>>>,
     import_pack_progress_rx: Option<Receiver<String>>,
     import_pack_status: Option<String>,
     // Settings page
@@ -536,7 +537,8 @@ impl App {
             settings.launcher = "official".into();
             settings.minecraft_dir = d;
         }
-        let mut chats = storage::load_chats();
+        // Documentation screenshots must never include personal conversation titles.
+        let mut chats = if screenshot.is_some() { Vec::new() } else { storage::load_chats() };
         chats.insert(0, Chat::new());
         let (tx, rx) = channel();
         std::thread::spawn(move || {
@@ -725,6 +727,7 @@ impl App {
             pending_delete_pack: None,
             delete_pack_rx: None,
             pending_ai_confirm: None,
+            new_pack: None,
             import_pack_rx: None,
             import_pack_progress_rx: None,
             import_pack_status: None,
@@ -1573,9 +1576,14 @@ impl App {
             }
         }
         if let Some(rx) = &self.import_pack_rx {
-            if let Ok(res) = rx.try_recv() {
+            let result=match rx.try_recv(){
+                Ok(res)=>Some(res),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)=>Some(Err("A preparação do modpack foi interrompida.".into())),
+                Err(std::sync::mpsc::TryRecvError::Empty)=>None,
+            };
+            if let Some(res) = result {
                 match res {
-                    Ok(v) => {
+                    Ok((v,fresh)) => {
                         let msg = if let Some(m) = v["message"].as_str() {
                             m.to_string()
                         } else {
@@ -1589,8 +1597,6 @@ impl App {
                         };
                         let new_gd = v["gameDir"].as_str().unwrap_or("").to_string();
                         self.installed_notice = Some((true, msg));
-                        let env = minecraft::resolve_env(&self.prefs());
-                        let fresh = minecraft::detect_profiles(&env);
                         if !new_gd.is_empty() {
                             let target = new_gd.trim_end_matches(['/', '\\']).to_lowercase().replace('\\', "/");
                             if let Some(idx) = fresh.profiles.iter().position(|pr| {
@@ -1600,9 +1606,12 @@ impl App {
                                     .unwrap_or(false)
                             }) {
                                 self.profile_idx = idx;
+                                self.settings.last_pack=new_gd;
                             }
                         }
                         self.detection = Some(fresh);
+                        self.invalidate_pack_checks();
+                        self.installed_tab=InstalledTab::Mods;
                         self.installed = None;
                         self.ram_cached = None;
                         self.ex.profile_changed();
@@ -1612,6 +1621,8 @@ impl App {
                 self.import_pack_rx = None;
                 self.import_pack_progress_rx = None;
                 self.import_pack_status = None;
+                ui.ctx().request_repaint();
+                return;
             } else {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
             }
@@ -5820,6 +5831,7 @@ mod tests {
             pending_delete_pack: None,
             delete_pack_rx: None,
             pending_ai_confirm: None,
+            new_pack: None,
             import_pack_rx: None,
             import_pack_progress_rx: None,
             import_pack_status: None,

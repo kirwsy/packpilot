@@ -49,7 +49,7 @@ fn bearman_type_matches(kind_id: &str, kind: &str, wanted: &str) -> bool {
     match w.as_str() {
         "modpack" | "modpacks" => k.contains("modpack"),
         "shader" | "shaders" => k.contains("shader"),
-        "resourcepack" | "resourcepacks" | "texture" => k.contains("resource"),
+        "resourcepack" | "resourcepacks" | "texture" => k.contains("resource") || k.contains("texture"),
         _ => k == "mod" || k.is_empty(),
     }
 }
@@ -226,7 +226,7 @@ fn file_matches_loader(loaders: &[String], wanted_loader: &str) -> bool {
 }
 
 fn download_from_cdn(file_id: u64, filename: &str, dest: &Path) -> Result<u64, String> {
-    if filename.is_empty() || filename.contains('/') || filename.contains('\\') || filename.contains("..") {
+    if filename.is_empty() || filename.contains(':') || filename.contains('/') || filename.contains('\\') || filename.contains("..") {
         return Err("Nome de arquivo inválido retornado pelo CurseForge.".into());
     }
     let urls = cdn_urls(file_id, filename);
@@ -271,6 +271,9 @@ pub fn search(
             let title = cw["title"].as_str().unwrap_or("").to_string();
             if !title.is_empty() {
                 let url = cw["urls"]["curseforge"].as_str().unwrap_or("").to_string();
+                if !url.is_empty() && !url.contains(&format!("/{}/",cfwidget_section(project_type))) {
+                    return Ok(json!({"source":"curseforge","keyless":true,"hits":[]}));
+                }
                 let slug = url.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string();
                 let authors: Vec<String> = cw["members"]
                     .as_array()
@@ -317,7 +320,7 @@ pub fn search(
                     .map(|a| a.iter().filter_map(|x| x.as_str().map(norm_loader)).collect())
                     .unwrap_or_default();
                 if let Some(ref wl) = wanted_loader {
-                    if project_type.eq_ignore_ascii_case("mod") && !loaders.is_empty() && !loaders.iter().any(|l| l == wl) {
+                    if matches!(project_type,"mod"|"modpack") && !loaders.is_empty() && !loaders.iter().any(|l| l == wl) {
                         continue;
                     }
                 }
@@ -927,7 +930,27 @@ pub fn install_modpack(
     Ok(res)
 }
 
-/// Parse and install a CurseForge modpack `.zip` (with `manifest.json` + `overrides/`) completely keylessly!
+/// Import the exact file chosen in the catalog, without reselecting a release.
+pub fn import_catalog_file(prefs:&minecraft::LauncherPrefs,launcher:&str,build:&crate::packs::Build,
+    progress:&dyn Fn(String))->Result<Value,String>{
+    let dir=std::env::temp_dir().join(format!("packpilot-catalog-{}-{}",std::process::id(),crate::storage::now_secs()));
+    std::fs::create_dir(&dir).map_err(|e|e.to_string())?;
+    progress(format!("Baixando {}…",build.file));
+    let path=dir.join(&build.file);
+    let result=build.fetch(&dir).and_then(|_|{
+        let env=crate::modrinth::import_env(prefs,launcher);
+        let result=install_curseforge_zip(&env,&path,None,None,None,None,progress)?;
+        let failed=result["failedFiles"].as_array().map_or(0,Vec::len);
+        if failed>0 || result["success"]!=true {
+            return Err(format!("Instalação incompleta. {failed} arquivo(s) do CurseForge falharam. Confira o perfil antes de jogar."));
+        }
+        Ok(result)
+    });
+    let _=std::fs::remove_file(path);
+    let _=std::fs::remove_dir(dir);
+    result
+}
+
 pub fn install_curseforge_zip(
     env: &Env,
     zip_path: &Path,
@@ -1024,7 +1047,7 @@ pub fn install_curseforge_zip(
             }
             let raw_name = entry.name().replace('\\', "/");
             let Some(rel) = raw_name.strip_prefix(&prefix_slash) else { continue };
-            if rel.is_empty() || rel.contains("..") || rel.starts_with('/') {
+            if rel.is_empty() || rel.contains("..") || rel.contains(':') || rel.starts_with('/') || entry.is_symlink() {
                 continue;
             }
             let out_path = game_dir.join(rel);

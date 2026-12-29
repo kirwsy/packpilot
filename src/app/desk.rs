@@ -1,11 +1,11 @@
 //! Pack-specific workspace. One worker owns the selected target until it finishes.
 use super::*;
-use crate::packs::{self, Build, Change, Diagnosis, Hit, Notes, World};
+use crate::packs::{self, Build, Change, Diagnosis, Notes, World};
 use std::path::Path;
 use std::collections::BTreeSet;
 
 #[derive(Default, Clone, Copy, PartialEq)]
-pub(super) enum Tab { Explore, #[default] Diagnose, Memory, History, Worlds, Compare, Downloads }
+pub(super) enum Tab { #[default] Diagnose, Memory, History, Worlds, Compare, Downloads }
 use Tab::*;
 #[derive(Default, Clone)]
 pub(super) struct Target {
@@ -19,8 +19,8 @@ impl Target {
     fn path(&self) -> String { self.root.to_string_lossy().into() }
 }
 enum Reply {
-    Scan(Diagnosis), Hits(Vec<Hit>), Builds(Vec<Build>), Worlds(Vec<World>), Diff(Vec<String>),
-    Done(String), Copy(PathBuf), Installed(String),
+    Scan(Diagnosis), Worlds(Vec<World>), Diff(Vec<String>),
+    Done(String), Copy(PathBuf), Installed(String,Vec<String>),
 }
 #[derive(Clone)]
 enum Action {
@@ -30,7 +30,8 @@ enum Action {
 impl Action {
     fn label(&self) -> String {
         match self {
-            Self::Install(b) => format!("Instalar {} em mods/. Um backup será criado antes da instalação.", b.file),
+            Self::Install(b) => format!("Instalar {} em {}/. Um backup será criado antes da instalação.{}", b.file,b.folder,
+                if b.folder=="mods" {" As dependências obrigatórias serão verificadas. Use o reparo em Diagnóstico para resolver pendências."}else{""}),
             Self::Mark => "Registrar os mods e configurações atuais como a última sessão que funcionou. Faça isso após jogar com sucesso.".into(),
             Self::Revert(..) => "Guardar o estado atual e restaurar os mods e configurações da sessão funcional. Mundos e versão do launcher ficam intactos.".into(),
             Self::Tune(i) => {
@@ -47,7 +48,7 @@ impl Action {
     fn run(self,t:Target) -> Result<Reply,String> {
         let root=&t.root;
         let msg = match self {
-            Self::Install(b) => return packs::install(root,&b,&t.loader).map(Reply::Installed),
+            Self::Install(b) => return packs::install(root,&b,&t.loader).map(|(msg,deps)|Reply::Installed(msg,deps)),
             Self::Mark => packs::mark(root,&t.loader,&format!("{} · {}",t.mc,t.lv))?,
             Self::Revert(id, _) => {
                 if packs::load(root)?.good != id { return Err("A sessão salva mudou. Revise o backup novamente.".into()); }
@@ -79,7 +80,7 @@ impl Action {
 pub(super) struct Desk {
     target: Target, tab: Tab, notes: Notes, report: Option<Diagnosis>,
     working: Option<Receiver<Result<Reply,String>>>, status:String, failure:bool,
-    search:String, cf:bool, hits:Vec<Hit>, versions:Vec<Build>, project:String,
+    missing:Vec<String>,
     confirm:Option<Action>, retry:Option<Action>, copy:Option<PathBuf>, worlds:Option<Vec<World>>,
     differences: Option<Vec<String>>, pin_filter:String, log:Option<PathBuf>,
     trial:Option<(Target,Vec<String>,BTreeSet<String>,PathBuf)>,
@@ -90,8 +91,8 @@ pub(super) struct Desk {
     pub ask_ai: Option<(Target, String, usize)>,
 }
 impl Desk {
-    pub(super) fn review_catalog_mod(&mut self, target: Target, build: Build) {
-        self.go(target, Explore, None);
+    pub(super) fn review_catalog_file(&mut self, target: Target, build: Build) {
+        self.go(target, Downloads, None);
         self.confirm = Some(Action::Install(build));
     }
     pub(super) fn is_busy(&self)->bool{self.working.is_some()}
@@ -143,12 +144,15 @@ impl Desk {
         match result {
             Err(e)=>self.status=e,
             Ok(Reply::Scan(d))=>self.report=Some(d),
-            Ok(Reply::Hits(v))=>{if v.is_empty(){self.status="Nenhum resultado compatível.".into();} self.hits=v;}
-            Ok(Reply::Builds(v))=>{if v.is_empty(){self.status="Sem versões compatíveis.".into();} self.versions=v;}
             Ok(Reply::Worlds(v))=>self.worlds=Some(v),
             Ok(Reply::Diff(v))=>self.differences=Some(v),
             Ok(Reply::Copy(p))=>{self.status=format!("Cópia pronta em {}",p.display());self.copy=Some(p);self.reload();}
-            Ok(Reply::Done(s)|Reply::Installed(s))=>{
+            Ok(Reply::Installed(s,deps))=>{
+                self.status=s; self.missing=deps; self.retry=None;self.report=None;self.differences=None;
+                self.reload();refresh=true;
+            }
+            Ok(Reply::Done(s))=>{
+                self.missing.clear();
                 self.status=s; self.retry=None;self.report=None;self.worlds=None;self.differences=None;
                 self.reload();refresh=true;
             }
@@ -171,10 +175,11 @@ impl Desk {
             self.trial=Some((self.target.clone(),self.split.clone(),self.group.clone(),t.root.clone()));
         }
         if self.target.root!=t.root || self.target.mc!=t.mc || self.target.loader!=t.loader {
-            self.hits.clear();self.versions.clear();self.project.clear();self.retry=None;self.differences=None;
+            self.retry=None;self.differences=None;
             self.worlds=None;self.copy=None;self.split.clear();self.testing.clear();self.group.clear();
             self.notes=Notes::default();self.pin_filter.clear();
         }
+        self.missing.clear();
         self.target=t;self.log=log;self.report=None;self.status.clear();self.failure=false;
         self.reload();self.switch(tab);
     }
@@ -198,61 +203,12 @@ impl Desk {
         if cancel || apply { self.confirm=None; }
         if apply {
             let t=self.target.clone();
+            if matches!(action,Action::Install(_)){self.missing.clear();}
             self.retry=matches!(action,Action::Install(_)|Action::Update(_)).then(||action.clone());
             if self.retry.is_some(){self.tab=Downloads;}
             self.start("Aplicando alterações…",move||action.run(t));
         }
     }
-    fn explore(&mut self,ui:&mut egui::Ui,p:&Palette){
-        let t=self.target.clone();
-        let mut find=false;
-        ui.horizontal_wrapped(|ui|{
-            let mr=ui.selectable_value(&mut self.cf,false,"Modrinth").changed();
-            let cf=ui.selectable_value(&mut self.cf,true,"CurseForge").changed();
-            if mr || cf {
-                self.hits.clear();self.versions.clear();self.project.clear();
-            }
-            let r=ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Nome do mod").desired_width(220.0));
-            find=ui.button("Pesquisar").clicked() || r.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter));
-        });
-        if find {
-            self.versions.clear();self.hits.clear();self.project.clear();
-            let (q,cf)=(self.search.clone(),self.cf);
-            self.start("Procurando mods compatíveis…",move||packs::search(&q,cf,&t.mc,&t.loader).map(Reply::Hits));
-            return;
-        }
-        ui.add_space(8.0);
-        if self.hits.is_empty() && self.project.is_empty(){
-            ui.label(RichText::new("A busca usa a versão do Minecraft e o loader do pack selecionado.").color(p.muted));
-        }
-        if !self.project.is_empty(){
-            if ui.button("← Resultados").clicked(){self.project.clear();self.versions.clear();return;}
-            ui.heading(&self.project);
-            for b in &self.versions {
-                card(ui,p,|ui|{
-                    ui.strong(&b.file);
-                    if b.cf.is_some(){ui.label("Dependências serão verificadas pelo JAR após o download.");}
-                    else if !b.deps.is_empty() {ui.label(format!("Projetos exigidos · {}",b.deps.join(", ")));}
-                    if ui.button("Revisar instalação").clicked(){ self.confirm=Some(Action::Install(b.clone())); }
-                });
-            }
-            return;
-        }
-        let mut inspect=None;
-        for hit in &self.hits {
-            card(ui,p,|ui|{
-                ui.strong(&hit.title);
-                ui.label(RichText::new(&hit.description).color(p.secondary));
-                if ui.button("Ver versões").clicked(){inspect=Some(hit.clone());}
-            });
-            ui.add_space(6.0);
-        }
-        if let Some(hit)=inspect{
-            self.project=hit.title.clone();
-            self.start("Consultando versões…",move||packs::builds(&hit,&t.mc,&t.loader).map(Reply::Builds));
-        }
-    }
-
     fn diagnostic(&mut self,ui:&mut egui::Ui,p:&Palette) {
         if let Some(log)=&self.log {
             ui.label(format!("Log local · {}",log.display()));
@@ -403,7 +359,6 @@ impl Desk {
     }
     fn body(&mut self,ui:&mut egui::Ui,p:&Palette) {
         match self.tab {
-            Explore=>self.explore(ui,p),
             Diagnose=>self.diagnostic(ui,p),
             Memory=>self.memory(ui,p),
             History=>{
@@ -456,6 +411,11 @@ impl Desk {
                 if let Some(d)=&self.differences{ui.strong(format!("{} diferenças",d.len()));for s in d{ui.label(s);}}
             }
             Downloads=>{
+                if !self.missing.is_empty() {
+                    ui.label(format!("Bibliotecas obrigatórias ausentes · {}",self.missing.join(", ")));
+                    if ui.button("Corrigir bibliotecas ausentes").clicked(){self.confirm=Some(Action::Repair);}
+                    ui.separator();
+                }
                 ui.strong("Downloads desta sessão");
                 if let Some(a)=&self.retry {
                     ui.label(a.label());
@@ -474,32 +434,27 @@ impl Desk {
 
 impl App {
     pub(super) fn open_catalog_project(&mut self,project:&crate::calendar::CalendarProject){
-        self.desk_target(Explore);
-        let d=&mut self.desk;
-        if d.working.is_some() {return;}
-        d.cf=project.is_curseforge_only();
-        d.search=project.title.clone();
-        d.project.clear();d.versions.clear();d.hits.clear();
-        if let Some(id)=project.modrinth_id().or_else(||project.id.strip_prefix("cf:")){
-            let t=d.target.clone();
-            let hit=Hit{title:project.title.clone(),id:id.into(),description:project.description.clone(),cf:d.cf};
-            d.hits.push(hit.clone());
-            if !t.mc.is_empty() && !t.loader.is_empty(){
-                d.project=hit.title.clone();
-                d.start("Consultando versões…",move||packs::builds(&hit,&t.mc,&t.loader).map(Reply::Builds));
-            }
-        }
+        let target=self.active_target();
+        self.open_catalog(target,project.title.clone(),project.is_curseforge_only());
+        self.catalog.calendar_kind(project.kind_pt());
     }
-    pub(super) fn desk_target(&mut self,tab:Tab) {
+    pub(super) fn open_catalog(&mut self,target:Option<Target>,text:String,cf:bool) {
+        self.catalog=super::catalog::Catalog::targeted(target,text,cf);
+        self.view=View::Catalog;
+    }
+    pub(super) fn active_target(&mut self)->Option<Target>{
         self.ensure_detection();
         let profiles=&self.detection.as_ref().unwrap().profiles;
-        let target=if self.view==View::Installed {
+        if self.view==View::Installed {
             self.shell.pack.current.as_ref().map(|pk|Target{
                 name:pk.name.clone(),root:pk.game_dir.clone().into(),mc:pk.mc.clone().unwrap_or_default(),loader:pk.loader.clone().unwrap_or_default(),
                 lv:profiles.get(self.profile_idx).and_then(|p|p.loader_version.clone()).unwrap_or_default()
             })
         }else{None}.or_else(||profiles.iter().find(|pr| Target::from(pr).path()==self.settings.last_pack)
-            .or_else(||profiles.get(self.profile_idx)).or_else(||profiles.first()).map(Target::from));
+            .or_else(||profiles.get(self.profile_idx)).or_else(||profiles.first()).map(Target::from))
+    }
+    pub(super) fn desk_target(&mut self,tab:Tab) {
+        let target=self.active_target();
         if let Some(t)=target {self.desk.go(t,tab,None);}
         self.view=View::Desk;
     }
@@ -580,7 +535,7 @@ impl App {
                     }
                 }
                 if ui.button("Localizar instalação").clicked(){self.desk.pick_folder=true;self.view=View::Installed;}
-                if ui.button("Adicionar mods").clicked(){self.desk_target(Explore);}
+                if ui.button("Adicionar mods").clicked(){let t=self.active_target(); self.open_catalog(t,String::new(),false);}
             });
             ui.add_space(10.0);
         }
@@ -589,7 +544,7 @@ impl App {
                 ui.horizontal_wrapped(|ui|{
                     ui.strong(format!("Continuar · {}",t.name));
                     if ui.button("Jogar").clicked(){self.desk.go(t.clone(),Diagnose,None);self.view=View::Desk;}
-                    if ui.button("+ Adicionar mods").clicked(){self.desk.go(t.clone(),Explore,None);self.view=View::Desk;}
+                    if ui.button("+ Adicionar mods").clicked(){self.open_catalog(Some(t.clone()),String::new(),false);}
                     if ui.button("Diagnosticar").clicked(){self.desk.go(t.clone(),Diagnose,None);self.view=View::Desk;}
                 });
             });
@@ -603,6 +558,7 @@ impl App {
             self.desk.go(targets[0].clone(),self.desk.tab,self.desk.log.clone());
         }
         let p=self.pal();
+        self.ensure_pack_icons(ui.ctx());
         let mut d=std::mem::take(&mut self.desk);
         let t=d.target.clone();
         let busy=d.working.is_some();
@@ -618,28 +574,53 @@ impl App {
                 d.split=candidates;d.group=disabled;d.copy=Some(path);
                 return;
             }
-            ui.horizontal_wrapped(|ui|{
-                ui.label(RichText::new("Gerenciar modpack").size(24.0).strong());
-                if ui.button("Meus modpacks").clicked(){open=Some(t.clone());}
+            let ready=!busy && d.confirm.is_none() && !t.root.as_os_str().is_empty();
+            let tex=self.detection.as_ref().and_then(|det|det.profiles.iter().find(|pr|Target::from(pr).root==t.root))
+                .and_then(|pr|self.pack_icons.get(&Self::pack_icon_key(pr))).and_then(Option::as_ref).cloned();
+            let pill=|label:&str,active:bool|egui::Button::new(RichText::new(label).size(13.0)
+                .color(if active{p.accent}else{p.secondary})).fill(if active{p.accent_bg}else{p.subtle})
+                .corner_radius(14).min_size(Vec2::new(0.0,29.0));
+            card(ui,&p,|ui|{
+                ui.horizontal(|ui|{
+                    let (icon,_)=ui.allocate_exact_size(Vec2::splat(46.0),egui::Sense::hover());
+                    shell::draw_pack_icon(ui,icon,&t.name,&t.loader,tex.as_ref(),10,&p);
+                    ui.vertical(|ui|{
+                        ui.add_enabled_ui(!busy && d.confirm.is_none(),|ui|{
+                            egui::ComboBox::from_id_salt("desk_pack").width(ui.available_width().min(460.0)).truncate()
+                                .selected_text(RichText::new(if t.name.is_empty(){"Selecione um modpack"}else{&t.name}).strong().size(18.0)).show_ui(ui,|ui|{
+                                for entry in targets {
+                                    if ui.selectable_label(entry.root==t.root,format!("{} · {}",entry.name,entry.path())).clicked(){
+                                        d.go(entry,d.tab,d.log.clone());
+                                    }
+                                }
+                            });
+                        });
+                        let line=format!("Minecraft {}  ·  {}  ·  {}",t.mc,shell::loader_name(&t.loader),t.path());
+                        ui.add(egui::Label::new(RichText::new(&line).size(12.5).color(p.muted)).truncate()).on_hover_text(line);
+                    });
+                });
+                ui.horizontal_wrapped(|ui|{
+                    if ui.add(pill("Meus modpacks",false)).clicked(){open=Some(t.clone());}
+                    let play=if d.report.as_ref().is_some_and(|r|!r.health.issues.is_empty()){"Jogar mesmo assim"}else{"Jogar"};
+                    if ui.add_enabled(ready && self.launch_rx.is_none(),pill(play,true)).clicked(){launch=true;}
+                    #[cfg(any(windows,target_os="macos"))]
+                    if ui.add_enabled(ready,pill("Duplicar modpack",false)).clicked(){
+                        if let Some(parent)=rfd::FileDialog::new().set_title("Onde criar a cópia?").pick_folder(){d.confirm=Some(Action::Copy(parent,BTreeSet::new()));}
+                    }
+                    if let Some(path)=&d.copy {
+                        if ui.button("Abrir cópia").clicked(){open=Some(Target{root:path.clone(),name:"Cópia".into(),..t.clone()});}
+                    }
+                    if ui.add_enabled(ready,pill("+ Adicionar mods",true)).clicked(){self.open_catalog(Some(t.clone()),String::new(),false);}
+                });
             });
-            ui.add_space(8.0);
-            ui.add_enabled_ui(!busy && d.confirm.is_none(),|ui|{
-                egui::ComboBox::from_id_salt("desk_pack").selected_text(if t.name.is_empty(){"Selecione um modpack"}else{&t.name}).width(ui.available_width().min(460.0)).show_ui(ui,|ui|{
-                    for entry in targets {
-                        if ui.selectable_label(entry.root==t.root,format!("{}  ·  {}",entry.name,entry.path())).clicked(){
-                            d.go(entry,d.tab,d.log.clone());
-                        }
+            egui::Frame::new().fill(p.soft).corner_radius(12).inner_margin(6).show(ui,|ui|{
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui|{
+                    for (tab,label) in [(Diagnose,"Diagnóstico"),(Memory,"Memória e ajustes"),(History,"Alterações"),(Worlds,"Mundos"),(Compare,"Comparar"),(Downloads,"Downloads")]{
+                        if ui.add_enabled(d.confirm.is_none()&&(!busy||tab==Downloads),pill(label,d.tab==tab)).clicked(){d.switch(tab);}
                     }
                 });
             });
-            ui.label(RichText::new(format!("{}  ·  {}  ·  {}",d.target.mc,d.target.loader,d.target.path())).size(12.0).color(p.muted));
-            ui.add_space(12.0);
-            ui.horizontal_wrapped(|ui|{
-                for (tab,label) in [(Explore,"Adicionar mods"),(Diagnose,"Diagnóstico"),(Memory,"Memória e ajustes"),(History,"Alterações"),(Worlds,"Mundos"),(Compare,"Comparar"),(Downloads,"Downloads")]{
-                    if ui.add_enabled(d.confirm.is_none()&&(!busy||tab==Downloads),egui::Button::new(label).selected(d.tab==tab)).clicked(){d.switch(tab);}
-                }
-            });
-            ui.separator();
             if !d.status.is_empty(){ui.horizontal_wrapped(|ui|{
                 if busy {ui.spinner();}
                 ui.colored_label(if d.failure{p.danger}else{p.accent},&d.status);
@@ -657,23 +638,9 @@ impl App {
                 return;
             }
             ui.add_enabled_ui(!busy && d.confirm.is_none(),|ui|{
-                if d.tab==Diagnose{
-                    ui.horizontal_wrapped(|ui|{
-                        if let Some(report)=&d.report {
-                            let text=if report.health.issues.is_empty(){"Jogar"}else{"Jogar mesmo assim"};
-                            if ui.add_enabled(self.launch_rx.is_none(),egui::Button::new(RichText::new(text).color(p.on_accent)).fill(p.accent)).clicked(){launch=true;}
-                        }
-                        #[cfg(any(windows,target_os="macos"))]
-                        if ui.button("Duplicar modpack").clicked(){
-                            if let Some(parent)=rfd::FileDialog::new().set_title("Onde criar a cópia?").pick_folder(){d.confirm=Some(Action::Copy(parent,BTreeSet::new()));}
-                        }
-                        if let Some(path)=&d.copy {
-                            if ui.button("Abrir cópia").clicked(){open=Some(Target{root:path.clone(),name:"Cópia".into(),..t.clone()});}
-                        }
-                    });
-                }
-                ui.add_space(8.0);
-                if !busy || d.tab==Downloads {d.body(ui,&p);}
+                ui.spacing_mut().interact_size.y=27.0;
+                ui.visuals_mut().widgets.inactive.corner_radius=egui::CornerRadius::same(8);
+                if d.tab==Diagnose {d.body(ui,&p);} else {card(ui,&p,|ui|d.body(ui,&p));}
             });
             ui.add_space(24.0);
         });

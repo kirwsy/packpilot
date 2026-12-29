@@ -49,17 +49,20 @@ Descreva o que você quer em português (ou inglês) e o Packpilot executa as et
   <img src="assets/screenshots/ai-picker.png" alt="Seletor de provedor, modelo e esforço de IA" width="100%" />
 </p>
 
-### 2. Aba **Buscar** — Catálogo do Modrinth integrado
-Explore mods e modpacks direto no app, sem precisar abrir o navegador nem chamar a IA:
-- **Filtros completos**: alterne entre **Mods** e **Modpacks**, filtre por versão do Minecraft, loader (*Fabric*, *Forge*, *NeoForge*, *Quilt*) e categorias, e ordene por *Mais baixados*, *Relevância*, *Atualizados recentemente*, *Mais recentes* ou *Mais seguidos*.
-- **Instalação direta com revisão**: veja detalhes e versões compatíveis com seus perfis locais e confirme a instalação com criação automática de backup.
+### 2. Aba **Buscar** — Modrinth e CurseForge
+Escolha **Mods**, **Modpacks**, **Shaders** ou **Texturas**. No CurseForge, digite um nome, slug ou ID para consultar até 20 resultados sem precisar de chave de API. No Modrinth, combine categorias e ordene por popularidade, relevância ou data.
+
+- **Pack alvo** preenche a versão do Minecraft e o loader. Você pode mudar ou limpar os filtros. Shaders e texturas usam a versão do jogo, sem filtro de loader.
+- **Ver versões** mostra os arquivos compatíveis. Confira o destino e confirme a instalação. O Packpilot cria um backup antes de adicionar o arquivo e registra a operação em **Alterações**. Modpacks completos seguem o fluxo de importação do launcher.
+- **Segurança e dependências** inclui avisos sobre possíveis imitações no CurseForge, análise dos JARs e validação dos ZIPs. Se faltar uma biblioteca, abra **Diagnóstico** e escolha **Corrigir bibliotecas ausentes**.
 
 <p align="center">
-  <img src="assets/screenshots/catalog.png" alt="Catálogo do Modrinth integrado na aba Buscar" width="100%" />
+  <img src="assets/screenshots/catalog.png" alt="Catálogo do Modrinth e CurseForge na aba Buscar" width="100%" />
 </p>
 
 ### 3. Aba **Meus modpacks** — gerenciamento com um clique
 Detecta automaticamente suas instalações do **Launcher oficial do Minecraft**, **Prism Launcher**, **Modrinth App** e **CurseForge App** (ou qualquer pasta escolhida manualmente):
+- **+ Novo modpack** cria uma instância isolada no launcher oficial ou no Prism. Escolha nome, versão do Minecraft, Fabric, Forge, NeoForge ou Vanilla e, se quiser, a quantidade de RAM. Depois, use **+ Adicionar mods** para abrir a busca com esse pack selecionado.
 - **Ativar / desativar mods sem apagar** (alternando `.jar` ↔ `.jar.disabled`) e remover arquivos com confirmação. O que você ou a IA remove fica guardado por pelo menos 7 dias e volta com 1 clique.
 - **Chat do modpack integrado**: converse com a IA sobre o modpack selecionado sem sair da aba — ela já conhece pasta, versão, loader, mods instalados e a memória do pack.
 - **Atualização em lote segura** via Modrinth: trava o perfil durante a operação, baixa e valida tudo em staging antes de trocar qualquer arquivo e faz rollback automático se algo falhar (sempre pulando downgrades e respeitando mods fixados).
@@ -71,8 +74,8 @@ Detecta automaticamente suas instalações do **Launcher oficial do Minecraft**,
 </p>
 
 ### 4. Aba **Diagnóstico** — central completa por modpack
-Um painel dedicado para manter, testar e recuperar cada instância sem risco de perder seus mundos:
-- **Adicionar mods**: busca direta no Modrinth e no CurseForge já filtrada pela versão e loader do pack, com prévia de dependências e confirmação antes de gravar em `mods/`.
+O cabeçalho mostra o ícone, a versão, o loader e a pasta da instância. Use os atalhos para jogar, duplicar o modpack ou abrir **Buscar** com **+ Adicionar mods**. As seis abas reúnem diagnóstico, memória e ajustes, alterações, mundos, comparação e downloads.
+
 - **Diagnóstico e teste por eliminação**: analisa saúde do pack e logs de crash (`latest.log`, `crash-reports` ou qualquer `.log` arrastado), destaca mods suspeitos e permite testar grupos de mods desativados em uma **cópia isolada (sem mundos)** mantendo dependências consistentes.
 - **Memória e ajustes**: registre *Objetivo*, *Preferências* e *Soluções anteriores* (enviados automaticamente como contexto para a IA naquele pack), **fixe mods** para impedir remoções ou substituições acidentais e aplique **presets gráficos** em `options.txt` (*FPS*, *Equilíbrio* ou *Qualidade*) com backup prévio.
 - **Alterações e sessão funcional**: histórico local de mudanças (suas e da IA) com **desfazer individual** validado por hash SHA-256, além de marcar e restaurar a última sessão que funcionou.
@@ -152,6 +155,12 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 
 ---
 
+## Novidades da versão 0.4.0
+
+- **Buscar** reúne Modrinth e CurseForge em um catálogo de mods, modpacks, shaders e texturas. O **Pack alvo** preenche os filtros para a sua instância.
+- **+ Novo modpack** cria um perfil isolado no launcher oficial ou no Prism, com versão, loader e RAM à escolha.
+- **Diagnóstico** ganhou um cabeçalho com ações rápidas e seis abas. Os atalhos de instalação levam ao catálogo com o pack selecionado.
+
 ## Novidades da versão 0.3.5
 
 - **Diagnóstico offline.** O Packpilot reconhece erros de Java, memória, dependências, mods gráficos, mixins, loader e arquivos corrompidos. As sugestões aparecem sem gastar tokens. Se você escolher **Resolver com a IA**, essas pistas acompanham o diagnóstico.
@@ -191,18 +200,18 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 ## Como usar
 
 ### Windows
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.3.5-windows-x64.exe`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.4.0-windows-x64.exe`** (ou o `.zip`).
 2. Abra o executável diretamente — não precisa instalar.
 
 ### macOS (Apple Silicon M1–M4 e Intel)
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.3.5-macos-universal.dmg`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.4.0-macos-universal.dmg`** (ou o `.zip`).
 2. Abra o `.dmg` e arraste o **Packpilot.app** para a pasta **Aplicativos** (*Applications*).
 3. Na primeira vez que abrir, se o macOS avisar sobre desenvolvedor não identificado, clique com o botão direito em **Packpilot.app** → **Abrir** → **Abrir** (ou em *Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim*).
 
 ### Primeiros passos
 - Clique no seletor de IA no canto inferior direito do chat (ou em **Configurações**) para conectar sua IA preferida.
 - Se um modpack fechar ao abrir: abra **Diagnóstico** (ou arraste o `.log`/`crash-*.txt` para a janela), ou peça no chat "meu modpack está crashando".
-- Use **Buscar** para instalar mods/modpacks direto do Modrinth, digite o que deseja no chat ou explore **Meus modpacks**, **Calendário**, **Diagnóstico**, **Migrar e compartilhar**, **Servidores** e **Missões**.
+- Use **Buscar** para instalar mods, modpacks, shaders e texturas do Modrinth ou CurseForge, digite o que deseja no chat ou explore **Meus modpacks**, **Calendário**, **Diagnóstico**, **Migrar e compartilhar**, **Servidores** e **Missões**.
 
 ---
 

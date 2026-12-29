@@ -371,7 +371,8 @@ pub fn tune(root: &Path, preset: usize) -> Result<String> {
     Ok(title)
 }
 pub fn undo(root: &Path, c: &Change) -> Result<String> {
-    let safe = |s:&str| s=="options.txt" || s.strip_prefix("mods/").is_some_and(|v| minecraft::safe_basename(v) && !v.contains(':') && v.to_lowercase().ends_with(".jar"));
+    let safe = |s:&str| s=="options.txt" || ["resourcepacks/","shaderpacks/"].iter().any(|folder|
+        s.strip_prefix(folder).is_some_and(|v|minecraft::safe_basename(v) && !v.contains(':') && v.to_lowercase().ends_with(".zip"))) || s.strip_prefix("mods/").is_some_and(|v| minecraft::safe_basename(v) && !v.contains(':') && v.to_lowercase().ends_with(".jar"));
     if !safe(&c.new) || (!c.old.is_empty() && !safe(&c.old)) || !minecraft::safe_basename(&c.snapshot) {
         return Err("Alteração sem reversão individual.".into());
     }
@@ -396,43 +397,93 @@ pub fn undo(root: &Path, c: &Change) -> Result<String> {
     Ok("Alteração desfeita.".into())
 }
 #[derive(Clone, Debug)]
-pub struct Hit { pub title:String, pub id:String, pub cf:bool, pub description:String }
-#[derive(Clone, Debug)]
-pub struct Build { pub file:String, pub id:String, pub cf:Option<u64>, pub deps:Vec<String> }
-pub fn search(q:&str, cf:bool, mc:&str, ld:&str) -> Result<Vec<Hit>> {
-    if q.trim().is_empty() || mc.is_empty() || ld.is_empty() { return Err("Informe busca, versão e loader.".into()); }
-    let v = if cf { crate::curseforge::search(q,Some(mc),Some(ld),"mod",15)? }
-        else { crate::modrinth::search(&serde_json::json!({"query":q,"mcVersion":mc,"loader":ld,"limit":15}))? };
-    Ok(v["hits"].as_array().ok_or("Resposta inválida.")?.iter().filter_map(|h| Some(Hit{
-        cf, title:h[if cf {"name"}else{"title"}].as_str()?.to_owned(),
-        id:if cf {h["modId"].as_u64()?.to_string()} else {h["projectId"].as_str()?.into()},
-        description:h[if cf {"summary"}else{"description"}].as_str().unwrap_or("").chars().take(150).collect()
-    })).collect())
+pub struct Build {
+    pub file:String, pub id:String, pub cf:Option<u64>, pub deps:Vec<String>,
+    pub folder:&'static str, pub size:u64,
 }
-pub fn builds(hit:&Hit, mc:&str, ld:&str) -> Result<Vec<Build>> {
-    if hit.cf {
-        let project = hit.id.parse().map_err(err)?;
-        let data = crate::curseforge::get_files(project,Some(mc),Some(ld),10)?;
-        Ok(data["files"].as_array().ok_or("Resposta inválida.")?.iter().filter_map(|v| Some(Build {
-            file:v["filename"].as_str()?.into(),id:v["fileId"].as_u64()?.to_string(),cf:Some(project),deps:vec![]
-        })).collect())
+pub fn builds(id:&str, cf:bool, kind:&str, mc:&str, ld:&str) -> Result<Vec<Build>> {
+    let folder=match kind {
+        "shader"=>"shaderpacks", "resourcepack"=>"resourcepacks", "mod"=>"mods", "modpack"=>"modpack",
+        _=>return Err("Tipo de projeto inválido.".into()),
+    };
+    let loader=if matches!(kind,"mod"|"modpack"){ld}else{""};
+    let project=if cf {Some(id.parse().map_err(err)?)} else {None};
+    let data=if let Some(project)=project {
+        crate::curseforge::get_files(project,Some(mc),Some(loader),20)?
     } else {
-        let data = crate::modrinth::versions(&serde_json::json!({"slug":hit.id,"mcVersion":mc,"loader":ld}))?;
-        Ok(data["versions"].as_array().ok_or("Resposta inválida.")?.iter().filter_map(|v| Some(Build{
-            file:v["filename"].as_str()?.into(),id:v["id"].as_str()?.into(),cf:None,
-            deps:v["dependencies"].as_array()?.iter().filter(|d|d["dependencyType"]=="required")
+        crate::modrinth::versions(&serde_json::json!({"slug":id,"projectType":kind,"mcVersion":mc,"loader":loader}))?
+    };
+    Ok(data[if cf {"files"}else{"versions"}].as_array().ok_or("Resposta inválida.")?.iter().filter_map(|v|{
+        let file=v["filename"].as_str()?;
+        if !minecraft::safe_basename(file) || file.contains(':') ||
+            !file.to_lowercase().ends_with(if kind=="mod"{".jar"}else{".zip"}) {return None;}
+        Some(Build{ file:file.into(), folder, size:v["sizeBytes"].as_u64().unwrap_or_default(),
+            id:if cf {v["fileId"].as_u64()?.to_string()} else {v["id"].as_str()?.into()},cf:project,
+            deps:v["dependencies"].as_array().into_iter().flatten().filter(|d|d["dependencyType"]=="required")
                 .filter_map(|d|d["projectId"].as_str().or(d["versionId"].as_str()).map(String::from)).collect()
-        })).collect())
+        })
+    }).collect())
+}
+
+impl Build {
+    pub fn fetch(&self,dir:&Path)->Result<serde_json::Value>{
+        match self.cf {
+            Some(id) => {
+                let v=crate::curseforge::download_file(id,self.id.parse().map_err(err)?,Some(&self.file),dir)?;
+                if self.size>0 && fs::metadata(dir.join(&self.file)).map_err(err)?.len()!=self.size {
+                    return Err("O tamanho baixado difere do informado pelo CurseForge.".into());
+                }
+                Ok(v)
+            }
+            None => crate::modrinth::download(&self.id,&dir.to_string_lossy(),if self.folder=="mods"{".jar"}else{".zip"}),
+        }
     }
 }
-pub fn install(root:&Path, b:&Build, loader:&str) -> Result<String> {
-    install_with(root,b,loader,|dir|match b.cf {
-        Some(id) => crate::curseforge::download_file(id,b.id.parse().map_err(err)?,Some(&b.file),dir),
-        None => crate::modrinth::download(&b.id, &dir.to_string_lossy(),".jar"),
-    })
+
+fn validate_zip(path:&Path,folder:&str)->Result<()> {
+    let mut zip=zip::ZipArchive::new(fs::File::open(path).map_err(err)?).map_err(|_|"ZIP inválido.")?;
+    let mut found=false;
+    let mut remaining=2_147_483_648u64;
+    for i in 0..zip.len() {
+        let mut entry=zip.by_index(i).map_err(err)?;
+        let name=entry.name().to_ascii_lowercase();
+        if entry.enclosed_name().is_none() || name.contains(['\\',':']) || entry.is_symlink()
+            || [".jar",".exe",".dll",".bat",".cmd",".ps1",".sh",".class",".dylib",".so"].iter().any(|ext|name.ends_with(ext)) {
+            return Err("ZIP com caminho inseguro ou código executável.".into());
+        }
+        found |= if folder=="shaderpacks" {name.starts_with("shaders/") && !entry.is_dir()} else {name=="pack.mcmeta"};
+        remaining=remaining.checked_sub(entry.size()).ok_or("ZIP grande demais para validar.")?;
+        let size=entry.size();
+        if std::io::copy(&mut entry.by_ref().take(size+1),&mut std::io::sink()).map_err(err)?!=size {
+            return Err("ZIP incompleto.".into());
+        }
+    }
+    if !found {return Err("O ZIP não corresponde ao tipo de conteúdo escolhido.".into());}
+    Ok(())
 }
-fn install_with(root:&Path,b:&Build,loader:&str,fetch:impl FnOnce(&Path)->Result<serde_json::Value>)->Result<String>{
-    if !minecraft::safe_basename(&b.file) || b.file.contains(':') || !b.file.to_lowercase().ends_with(".jar") {
+pub fn install(root:&Path, b:&Build, loader:&str) -> Result<(String,Vec<String>)> {
+    install_with(root,b,loader,|dir|b.fetch(dir))
+}
+fn install_with(root:&Path,b:&Build,loader:&str,fetch:impl FnOnce(&Path)->Result<serde_json::Value>)->Result<(String,Vec<String>)>{
+    if matches!(b.folder,"shaderpacks"|"resourcepacks") {
+        if !minecraft::safe_basename(&b.file) || b.file.contains(':') || !b.file.to_lowercase().ends_with(".zip") {
+            return Err("Nome de ZIP inválido.".into());
+        }
+        let stage=backup::Stage::new(root)?;
+        let new=format!("{}/{}",b.folder,b.file);
+        if root.join(&new).exists(){return Err("O arquivo já existe neste pack.".into());}
+        let dst=stage.prepare(&new)?;
+        let result=fetch(dst.parent().unwrap())?;
+        if result["success"]==false {return Err("O download falhou.".into());}
+        validate_zip(&dst,b.folder)?;
+        let hash=hash(&dst)?;
+        let snapshot=stage.snapshot("Antes da instalação")?.id;
+        stage.commit(&[],std::slice::from_ref(&new),false)?;
+        let title=format!("Instalou {new}");
+        record(root,vec![Change{title:title.clone(),snapshot,new,hash,..Default::default()}])?;
+        return Ok((title,vec![]));
+    }
+    if b.folder!="mods" || !minecraft::safe_basename(&b.file) || b.file.contains(':') || !b.file.to_lowercase().ends_with(".jar") {
         return Err("Arquivo não reconhecido como mod.".into());
     }
     let stage = backup::Stage::new(root)?;
@@ -450,14 +501,14 @@ fn install_with(root:&Path,b:&Build,loader:&str,fetch:impl FnOnce(&Path)->Result
     let existing = read_inventory(root,loader,None,false)?;
     if existing.iter().any(|f|f.ids.iter().any(|id|meta.mod_ids.contains(id))) { return Err("Já existe outra versão deste mod. Use Atualizar.".into()); }
     let missing: Vec<_> = meta.depends_for(loader).iter().filter(|id|
-        !health::BUILTIN_IDS.contains(&id.as_str()) && !meta.nested_ids.contains(id) &&
+        !health::BUILTIN_IDS.contains(&id.as_str()) && !meta.nested_ids.contains(id) && !meta.provides.contains(id) && !meta.mod_ids.contains(id) &&
         !existing.iter().any(|f|f.ids.contains(id)||f.provides.contains(id))).cloned().collect();
     let hash = hash(&dst)?;
     let snapshot = stage.snapshot("Antes da instalação")?.id;
     stage.commit(&[],std::slice::from_ref(&new),false)?;
     let title = format!("Instalou {}", b.file);
     record(root,vec![Change { title:title.clone(), snapshot,new,hash,..Default::default() }])?;
-    if missing.is_empty() { Ok(title) } else { Ok(format!("{title}. Confira as dependências em Diagnóstico: {}", missing.join(", "))) }
+    Ok((title,missing))
 }
 
 #[cfg(test)]
@@ -574,7 +625,7 @@ mod tests {
     fn direct_install_previews_and_undo_leave_existing_files_intact(){
         use std::io::Write;
         let root=pack("install");
-        let mut b=Build {file:"demo.jar".into(),id:"version".into(),cf:None,deps:vec![]};
+        let mut b=Build {folder:"mods",size:0,file:"demo.jar".into(),id:"version".into(),cf:None,deps:vec![]};
         let download=|dir:&Path| {
             let file=fs::File::create(dir.join(&b.file)).unwrap();
             let mut zip=zip::ZipWriter::new(file);
@@ -606,14 +657,39 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn zip_install_checks_type_records_and_undoes() {
+        use std::io::Write;
+        let root=pack("zip-install");
+        for (folder,marker) in [("shaderpacks","shaders/main.fsh"),("resourcepacks","pack.mcmeta")] {
+            let b=Build{folder,size:0,file:"demo.zip".into(),id:"v".into(),cf:None,deps:vec![]};
+            let fetch=|name:&str,dir:&Path| {
+                let mut zip=zip::ZipWriter::new(fs::File::create(dir.join("demo.zip")).unwrap());
+                zip.start_file(name,zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(b"{}").unwrap();
+                zip.finish().unwrap();
+                Ok(serde_json::json!({}))
+            };
+            assert!(install_with(&root,&b,"",|dir|fetch("../bad.exe",dir)).is_err());
+            assert!(install_with(&root,&b,"",|dir|fetch("wrong.txt",dir)).is_err());
+            install_with(&root,&b,"",|dir|fetch(marker,dir)).unwrap();
+            let path=format!("{folder}/demo.zip");
+            let change=load(&root).unwrap().events.into_iter().find(|c|c.new==path).unwrap();
+            assert!(root.join(&path).is_file());
+            undo(&root,&change).unwrap();
+            assert!(!root.join(path).exists());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     #[ignore = "queries external catalogs only"]
     fn catalog_live(){
         for (q,cf) in [("sodium",false),("fabric api",true)] {
-            let hits=search(q,cf,"1.20.1","fabric").unwrap();
-            let hit=hits.first().expect("empty catalog");
-            let versions=builds(hit,"1.20.1","fabric").unwrap();
-            println!("{}: {} resultados, {} versões",hit.title,hits.len(),versions.len());
-            assert!(versions.iter().any(|b|b.file.ends_with(".jar")));
+            let data=if cf {crate::curseforge::search(q,Some("1.20.1"),Some("fabric"),"mod",15).unwrap()}
+                else {crate::modrinth::search(&serde_json::json!({"query":q,"mcVersion":"1.20.1","loader":"fabric"})).unwrap()};
+            let hit=&data["hits"][0];
+            let id=if cf {hit["modId"].to_string()} else {hit["projectId"].as_str().unwrap().into()};
+            assert!(!builds(&id,cf,"mod","1.20.1","fabric").unwrap().is_empty());
         }
     }
 

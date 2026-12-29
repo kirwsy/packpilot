@@ -581,7 +581,7 @@ impl App {
                 .on_hover_text("Mostra mods instalados em algum pack ou projetos que listam a versão do Minecraft e o loader do perfil ativo.");
             if self.cal.packs_rx.is_some() { ui.spinner(); ui.small("Lendo os packs…"); }
             else if ui.small_button("Reler packs").clicked() { self.cal.pack_dirs.clear(); }
-            if ui.button("Pesquisar e instalar mods").clicked(){self.desk_target(super::desk::Tab::Explore);}
+            if ui.button("Pesquisar e instalar mods").clicked(){let t=self.active_target();self.open_catalog(t,String::new(),false);}
         });
         if !self.cal.initialized {
             self.cal.trigger_fetch(false);
@@ -1546,7 +1546,7 @@ impl App {
                 // Action buttons
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-                    if proj.kind_pt()=="Mod" && ui.button("Ver versões compatíveis").clicked(){
+                    if matches!(proj.kind_pt(),"Mod"|"Modpack"|"Shader"|"Textura") && ui.button("Ver versões compatíveis").clicked(){
                         actions.push(CalAction::Direct(proj.clone()));
                     }
                     let install_btn = egui::Button::new(RichText::new("Pedir à IA").size(13.0).strong().color(p.on_accent))
@@ -2082,8 +2082,8 @@ fn draw_project_card(
 
     if star_resp.on_hover_text(if saved { "Remover dos salvos" } else { "Salvar nos favoritos" }).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         act = Some(CalAction::ToggleSave(proj.id.clone()));
-    } else if install_resp.on_hover_text(if proj.kind_pt()=="Mod" {"Revisar versões e escolher o pack"}else{"Preparar um pedido à IA"}).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        act = Some(if proj.kind_pt()=="Mod" {CalAction::Direct(proj.clone())} else {CalAction::Install(proj.clone())});
+    } else if install_resp.on_hover_text(if matches!(proj.kind_pt(),"Mod"|"Modpack"|"Shader"|"Textura") {"Revisar versões e escolher o pack"}else{"Preparar um pedido à IA"}).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        act = Some(if matches!(proj.kind_pt(),"Mod"|"Modpack"|"Shader"|"Textura") {CalAction::Direct(proj.clone())} else {CalAction::Install(proj.clone())});
     } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         act = Some(CalAction::OpenDetail(proj.clone()));
     }

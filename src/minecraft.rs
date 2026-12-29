@@ -678,13 +678,15 @@ fn detect_official(mc: &Path) -> Detection {
             }
             let folder = dir.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
             let mc_guess = folder.split('-').next().filter(|p| p.starts_with("1.") || p.starts_with("2")).map(|s| s.to_string());
-            let loader_guess = sniff_loader_from_mods(&dir.join("mods")).unwrap_or_else(|| "fabric".into());
+            let meta=std::fs::read(dir.join(".packpilot-pack.json")).ok()
+                .and_then(|v|serde_json::from_slice::<Value>(&v).ok()).unwrap_or_default();
+            let loader_guess = meta["loader"].as_str().map(String::from).or_else(||sniff_loader_from_mods(&dir.join("mods"))).unwrap_or_else(|| "fabric".into());
             profiles.push(Profile {
                 loader: loader_guess,
                 profile_name: folder.clone(),
-                mc_version: mc_guess,
-                loader_version: None,
-                display_name: Some(folder),
+                mc_version: meta["mcVersion"].as_str().map(String::from).or(mc_guess),
+                loader_version: meta["loaderVersion"].as_str().map(String::from),
+                display_name: Some(meta["name"].as_str().unwrap_or(&folder).into()),
                 launcher_entry_key: None,
                 game_dir: Some(s(&dir)),
                 mods_dir: s(&dir.join("mods")),
@@ -755,7 +757,10 @@ fn detect_prism(instances: &Path) -> Detection {
                 _ => {}
             }
         }
-        let Some((l, lv)) = loader else { continue };
+        let Some((l, lv)) = loader.or_else(|| {
+            let meta: Value=serde_json::from_slice(&std::fs::read(prism_game_dir(&inst).join(".packpilot-pack.json")).ok()?).ok()?;
+            (meta["loader"]=="vanilla").then_some(("vanilla",None))
+        }) else { continue };
         let name = std::fs::read_to_string(inst.join("instance.cfg"))
             .ok()
             .and_then(|c| c.lines().find_map(|line| line.strip_prefix("name=").map(|v| v.trim().to_string())));
@@ -1164,6 +1169,91 @@ pub fn install_forge_or_neoforge(
                 });
             official_entry(mc_dir, &installed_ver.0, mc_version, &label, installed_ver.1)
         }
+    }
+}
+
+#[derive(Default)]
+pub struct NewPack {
+    pub name:String,
+    pub mc:String,
+    pub loader:String,
+    pub launcher:String,
+    pub ram:Option<u64>,
+}
+impl NewPack {
+    pub fn validate(&self)->Result<String,String>{
+        let tag=slug(&self.name);
+        if tag.is_empty() || self.name.chars().any(|c|c.is_control() || "/\\:<>|?*\"".contains(c)) {
+            return Err("Use um nome com letras ou números e sem caracteres de caminho.".into());
+        }
+        if self.mc.is_empty() || !self.mc.starts_with(|c:char|c.is_ascii_digit()) ||
+            !self.mc.chars().all(|c|c.is_ascii_alphanumeric() || ".-_".contains(c)) || self.mc.contains("..") {
+            return Err("Escolha uma versão do Minecraft.".into());
+        }
+        if !matches!(self.loader.as_str(),"vanilla"|"fabric"|"forge"|"neoforge") ||
+            !matches!(self.launcher.as_str(),"official"|"prism") || self.ram.is_some_and(|n|!(2..=64).contains(&n)) {
+            return Err("Confira o loader, o launcher e a memória.".into());
+        }
+        Ok(tag)
+    }
+
+    pub fn create(&self,env:&Env,progress:&dyn Fn(String))->Result<Value,String>{
+        let tag=self.validate()?;
+        let name=self.name.trim();
+        let mc=&self.mc;
+        let base=match env {
+            Env::Official{mc_dir}=>{
+                if !mc_dir.join("launcher_profiles.json").is_file(){
+                    return Err("Abra o Minecraft Launcher oficial uma vez antes de criar o modpack.".into());
+                }
+                if read_launcher_entries(mc_dir).iter().any(|(version, entries)| {
+                    (version == mc || version.ends_with(&format!("-{mc}")) || version.starts_with(&format!("{mc}-")))
+                        && entries.iter().any(|entry| entry.key == format!("{version}-{tag}"))
+                }) {
+                    return Err("Já existe um perfil com esse nome no launcher.".into());
+                }
+                mc_dir.join(MANAGED_DIRNAME).join(format!("{mc}-{tag}"))
+            }
+            Env::Prism{instances_dir,..}=>instances_dir.join(format!("{tag}-{mc}")),
+        };
+        if base.try_exists().map_err(|e|e.to_string())? {return Err("Já existe uma instância com esse nome e versão. Escolha outro nome.".into());}
+        progress(format!("Preparando Minecraft {mc} · {}…",self.loader));
+        let mut result=match self.loader.as_str(){
+            "vanilla"=>match env {
+                Env::Official{mc_dir}=>official_entry(mc_dir,mc,mc,name,None),
+                Env::Prism{..}=>{
+                    let game=base.join(".minecraft");
+                    std::fs::create_dir_all(base.parent().unwrap()).map_err(|e|e.to_string())?;
+                    std::fs::create_dir(&base).map_err(|e|e.to_string())?;
+                    let pack=json!({"components":[{"uid":"net.minecraft","version":mc,"important":true}],"formatVersion":1});
+                    atomic_write(&base.join("mmc-pack.json"),&pack.to_string())?;
+                    atomic_write(&base.join("instance.cfg"),&format!("[General]\nConfigVersion=1.2\nInstanceType=OneSix\nname={name}\n"))?;
+                    json!({"success":true,"gameDir":s(&game)})
+                }
+            },
+            "fabric"=>install_fabric(env,mc,Some(name),None),
+            loader=>install_forge_or_neoforge(env,loader,mc,Some(name),None,progress),
+        };
+        if result["success"]!=true {return Err(format!("Falha ao criar o perfil. {}",result["error"].as_str().unwrap_or_default()));}
+        if result["alreadyExisted"]==true {return Err("Esse perfil já existe no launcher.".into());}
+        let game=PathBuf::from(result["gameDir"].as_str().ok_or("O launcher não informou a pasta da instância.")?);
+        for folder in ["mods","shaderpacks","resourcepacks"] {
+            std::fs::create_dir_all(game.join(folder)).map_err(|e|e.to_string())?;
+        }
+        progress("Salvando o perfil e a memória…".into());
+        let meta=json!({"name":name,"mcVersion":mc,"loader":self.loader,"loaderVersion":result["loaderVersion"]});
+        for file in [".packpilot-pack.json","packpilot-pack.json"] {
+            atomic_write(&game.join(file),&meta.to_string())?;
+        }
+        let mut msg=format!("Modpack criado · {name}");
+        if let Some(gb)=self.ram {
+            match set_profile_ram(env,&game,gb) {
+                Ok(_)=>msg.push_str(&format!(" · {gb} GB de RAM")),
+                Err(e)=>msg.push_str(&format!(" · Não foi possível aplicar a memória. {e}")),
+            }
+        }
+        result["message"]=json!(msg);
+        Ok(result)
     }
 }
 
@@ -4293,6 +4383,32 @@ pub fn delete_modpack(env: &Env, game_dir: &Path, confirmed: bool) -> Result<Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validate_new_pack_and_provision_isolated_vanilla(){
+        let root=std::env::temp_dir().join(format!("packpilot-vanilla-{}-{}",std::process::id(),crate::storage::now_secs()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("launcher_profiles.json"),r#"{"profiles":{}}"#).unwrap();
+        let mut pack=NewPack{name:String::new(),mc:"1.21.1".into(),launcher:"official".into(),loader:"vanilla".into(),ram:None};
+        for invalid in ["","   ","../teste","---","teste\\outra","nome\nchave"] {
+            pack.name=invalid.into();
+            assert!(pack.validate().is_err());
+        }
+        pack.name="Meu Mundo".into();
+        assert_eq!(pack.validate().unwrap(),"meu-mundo");
+        for env in [Env::Official{mc_dir:root.clone()},Env::Prism{instances_dir:root.join("instances"),data_dir:root.clone()}]{
+            let v=pack.create(&env,&|_|{}).unwrap();
+            let game=Path::new(v["gameDir"].as_str().unwrap());
+            assert!(game.starts_with(&root) && game!=root);
+            for folder in ["mods","resourcepacks","shaderpacks"] {assert!(game.join(folder).is_dir());}
+            assert!(game.join("packpilot-pack.json").is_file());
+            assert!(pack.create(&env,&|_|{}).is_err());
+            let det=match &env {Env::Official{mc_dir}=>detect_official(mc_dir),Env::Prism{instances_dir,..}=>detect_prism(instances_dir)};
+            assert!(det.profiles.iter().any(|p|p.loader=="vanilla" && p.display_name.as_deref()==Some("Meu Mundo")));
+            pack.launcher="prism".into();
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn toggle_mod_enables_and_disables_cleanly() {

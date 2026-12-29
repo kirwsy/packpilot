@@ -43,12 +43,14 @@ pub(super) struct InstalledOutcome {
 pub(super) enum PackSource {
     Local(std::path::PathBuf),
     Modrinth(String),
+    CurseForge(crate::packs::Build),
+    New(minecraft::NewPack),
 }
 
 impl App {
     pub(super) fn start_pack_import(&mut self, source: PackSource) {
         if self.import_pack_rx.is_some() { return; }
-        let prefs = self.prefs();
+        let mut prefs = self.prefs();
         let launcher = self.settings.play_launcher.clone();
         let (tx, rx) = channel();
         let (ptx, prx) = channel();
@@ -58,12 +60,72 @@ impl App {
         self.installed_notice = None;
         std::thread::spawn(move || {
             let progress = |s: String| { let _ = ptx.send(s); };
+            if let PackSource::New(pack)=&source {prefs.launcher=pack.launcher.clone();}
+            let env=minecraft::resolve_env(&prefs);
             let res = match source {
+                PackSource::New(pack)=>pack.create(&env,&progress),
+                PackSource::CurseForge(build)=>crate::curseforge::import_catalog_file(&prefs,&launcher,&build,&progress),
                 PackSource::Local(file) => crate::modrinth::import_local_modpack_archive(&prefs, &launcher, &file, &progress),
                 PackSource::Modrinth(version) => crate::modrinth::import_catalog_pack(&prefs, &launcher, &version, &progress),
             };
-            let _ = tx.send(res);
+            let _ = tx.send(res.map(|v|(v,minecraft::detect_profiles(&env))));
         });
+    }
+
+    fn begin_new_pack(&mut self){
+        let launcher=match self.settings.play_launcher.as_str(){
+            "official"|"prism"=>self.settings.play_launcher.clone(),
+            _=>match minecraft::resolve_env(&self.prefs()){
+                minecraft::Env::Official{..}=>"official".into(),
+                minecraft::Env::Prism{..}=>"prism".into(),
+            },
+        };
+        self.new_pack=Some(minecraft::NewPack{launcher,mc:self.versions.first().cloned().unwrap_or_default(),
+            loader:"fabric".into(),..Default::default()});
+    }
+
+    fn new_pack_dialog(&mut self,ctx:&egui::Context,p:&Palette){
+        let Some(pack)=self.new_pack.as_mut() else{return};
+        let mut create=false;
+        let mut cancel=false;
+        let dialog=egui::Modal::new(egui::Id::new("new_pack")).show(ctx,|ui|{
+            ui.set_width(392.0);
+            ui.spacing_mut().item_spacing.y=8.0;
+            ui.heading("Novo modpack");
+            ui.label("Nome");
+            ui.add(egui::TextEdit::singleline(&mut pack.name).desired_width(f32::INFINITY).char_limit(80).hint_text("Meu mundo"));
+            ui.label("Versão do Minecraft");
+            egui::ComboBox::from_id_salt("new_mc").width(ui.available_width()).selected_text(&pack.mc).show_ui(ui,|ui|{
+                for v in &self.versions {ui.selectable_value(&mut pack.mc,v.clone(),v);}
+            });
+            ui.label("Loader");
+            ui.horizontal_wrapped(|ui|{
+                for (id,label) in [("fabric","Fabric"),("forge","Forge"),("neoforge","NeoForge"),("vanilla","Vanilla")]{
+                    ui.selectable_value(&mut pack.loader,id.into(),label);
+                }
+            });
+            ui.label("Launcher");
+            ui.horizontal(|ui|{
+                ui.selectable_value(&mut pack.launcher,"official".into(),"Minecraft Launcher oficial");
+                ui.selectable_value(&mut pack.launcher,"prism".into(),"Prism Launcher");
+            });
+            ui.label("Memória RAM (GB)");
+            static RAM_LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+            let limit = *RAM_LIMIT.get_or_init(|| minecraft::safe_client_ram_max_gb(crate::hosting::total_ram_gb()));
+            egui::ComboBox::from_id_salt("new_ram").width(ui.available_width())
+                .selected_text(pack.ram.map_or("Padrão do launcher".into(),|n|format!("{n} GB"))).show_ui(ui,|ui|{
+                    ui.selectable_value(&mut pack.ram,None,"Padrão do launcher");
+                    for n in 2..=limit {ui.selectable_value(&mut pack.ram,Some(n),format!("{n} GB"));}
+                });
+            let valid=pack.validate();
+            if let Err(msg)=&valid {ui.colored_label(p.muted,msg);}
+            ui.horizontal(|ui|{
+                cancel=ui.button("Cancelar").clicked();
+                create=ui.add_enabled(valid.is_ok() && self.import_pack_rx.is_none(),egui::Button::new(RichText::new("Criar modpack").color(p.on_accent)).fill(p.accent)).clicked();
+            });
+        });
+        if cancel || dialog.should_close(){self.new_pack=None;}
+        else if create {if let Some(pack)=self.new_pack.take(){self.start_pack_import(PackSource::New(pack));}}
     }
 
     pub(super) fn installed_central_ui(&mut self, ui: &mut egui::Ui, ic: InstalledCtx<'_>) -> InstalledOutcome {
@@ -96,6 +158,7 @@ impl App {
         let approved_play = self.desk.play.take().as_deref() == Some(ic.cur_game_dir.as_str());
         let mut start_play = approved_play;
         let mut start_import = false;
+        let mut new_requested=false;
         let mut pick_folder = std::mem::take(&mut self.desk.pick_folder);
         let mut do_refresh = false;
         let mut start_delete_survey = false;
@@ -192,7 +255,7 @@ impl App {
                     });
                 };
 
-                let draw_header_actions = |ui: &mut egui::Ui,
+                let mut draw_header_actions = |ui: &mut egui::Ui,
                                            profile_idx: &mut usize,
                                            changed: &mut bool,
                                            start_play: &mut bool,
@@ -225,6 +288,9 @@ impl App {
                     {
                         *start_play = true;
                     }
+
+                    if ui.add_enabled(!play_busy,egui::Button::new(RichText::new("+ Novo modpack").size(13.0).color(p.accent))
+                        .fill(p.accent_bg).corner_radius(14).min_size(Vec2::new(112.0,29.0))).clicked(){new_requested=true;}
 
                     // Pack Chat toggle pill
                     if ic.has_pack_info && pack_chat::toggle_button(ui, &p, ic.pack_chat_shown, ic.pack_has_msgs) {
@@ -341,7 +407,7 @@ impl App {
                 } else {
                     ui.horizontal(|ui| {
                         ui.set_width(width);
-                        let actions_reserve = if ic.has_pack_info { 298.0 } else { 175.0 };
+                        let actions_reserve = if ic.has_pack_info { 430.0 } else { 307.0 };
                         draw_title_block(ui, (width - actions_reserve).max(180.0));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             draw_header_actions(
@@ -659,6 +725,8 @@ impl App {
                 changed = true;
             }
         }
+        if new_requested {self.begin_new_pack();}
+        self.new_pack_dialog(ui.ctx(),&p);
         if start_delete_survey {
             let env = minecraft::resolve_env(&self.prefs());
             let survey = minecraft::survey_delete_modpack(&env, std::path::Path::new(&ic.cur_game_dir));
@@ -751,6 +819,7 @@ impl App {
                 );
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(self.import_pack_rx.is_none(),egui::Button::new("+ Novo modpack")).clicked(){self.begin_new_pack();}
                     if ui.add(egui::Button::new(RichText::new("Criar meu primeiro pack no Chat").color(p.on_accent).strong()).fill(p.accent)).clicked() {
                         out.ask_ai_new_pack = true;
                     }
@@ -768,7 +837,12 @@ impl App {
         }
 
         ui.horizontal_wrapped(|ui|{
-            for (label,tab) in [("+ Adicionar mods",super::desk::Tab::Explore),("Diagnóstico",super::desk::Tab::Diagnose),("Mundos",super::desk::Tab::Worlds),("Memória e ajustes",super::desk::Tab::Memory)] {
+            if ui.button("+ Adicionar mods").clicked(){
+                let target=super::desk::Target{name:ic.pack_name.clone(),root:ic.cur_game_dir.clone().into(),
+                    mc:ic.cur_mc.clone().unwrap_or_default(),loader:ic.cur_loader.clone().unwrap_or_default(),..Default::default()};
+                self.open_catalog((!ic.cur_game_dir.is_empty()).then_some(target),String::new(),false);
+            }
+            for (label,tab) in [("Diagnóstico",super::desk::Tab::Diagnose),("Mundos",super::desk::Tab::Worlds),("Memória e ajustes",super::desk::Tab::Memory)] {
                 if ui.button(label).clicked(){self.desk_from_pack(ic,tab);}
             }
         });

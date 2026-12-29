@@ -200,6 +200,7 @@ pub fn details_with_preview(args: &Value) -> Result<(Value, Option<ModpackPrevie
 }
 
 struct VersionFile {
+    sha1: String,
     url: String,
     filename: String,
     project_id: String,
@@ -237,6 +238,7 @@ fn resolve_version_file(version_id: &str) -> Result<VersionFile, String> {
         })
         .unwrap_or_default();
     Ok(VersionFile {
+        sha1: file["hashes"]["sha1"].as_str().unwrap_or_default().into(),
         url,
         filename: file["filename"].as_str().unwrap_or("").to_string(),
         project_id: v["project_id"].as_str().unwrap_or("").to_string(),
@@ -352,6 +354,10 @@ pub fn download_with(version_id: &str, dest_dir: &str, expect_ext: &str, replace
     } else {Default::default()};
     if pins.iter().any(|p|p.eq_ignore_ascii_case(&name)) {return Err(format!("{name} está fixado."));}
     let bytes = http::download_to(&file.url, &path)?;
+    if expect_ext == ".zip" && (file.sha1.len()!=40 || sha1_file(&path).as_deref()!=Some(file.sha1.as_str())) {
+        let _=std::fs::remove_file(&path);
+        return Err("O ZIP não confere com o hash publicado no Modrinth.".into());
+    }
     // Safety check on every mod we add: a jar with malware signs is deleted right away.
     if expect_ext == ".jar" {
         let sec = crate::security::scan_jar(&path);
@@ -853,7 +859,7 @@ pub fn import_mrpack_with_preview(env: &Env, args: &Value, progress: &dyn Fn(Str
     ))
 }
 
-fn import_env(prefs: &minecraft::LauncherPrefs, launcher: &str) -> Env {
+pub(crate) fn import_env(prefs: &minecraft::LauncherPrefs, launcher: &str) -> Env {
     if launcher.eq_ignore_ascii_case("prism") {
         minecraft::prism_env_for_prefs(prefs).unwrap_or_else(|| minecraft::resolve_env(prefs))
     } else {
@@ -1785,6 +1791,7 @@ mod tests {
         std::fs::create_dir_all(&mods).unwrap();
         std::fs::write(root.join(".packpilot-pack.json"), r#"{"mcVersion":"1.20.1","loader":"fabric"}"#).unwrap();
         let vf = |loaders: &[&str], mcs: &[&str]| VersionFile {
+            sha1: String::new(),
             url: String::new(),
             filename: String::new(),
             project_id: String::new(),

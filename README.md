@@ -29,52 +29,73 @@
 
 ## Por que o Packpilot?
 
-O **Packpilot** é um aplicativo desktop nativo feito em Rust (`eframe`/`egui` + `wgpu`/DirectX 12) que transforma pedidos em linguagem natural em instalações prontas para jogar no Minecraft. Em vez de pagar por créditos de uma IA fechada ou ficar preso a modelos fracos, você conecta **a IA que já usa** — direto da sua conta via CLI, por chave de API ou rodando localmente.
+O **Packpilot** é um aplicativo desktop nativo feito em Rust (`eframe`/`egui` + `wgpu`/DirectX 12) que transforma pedidos em linguagem natural em instalações prontas para jogar no Minecraft — além de reunir catálogo do Modrinth, diagnóstico offline de crashes, backups transacionais, gerenciamento de mundos, missões e servidores em um só lugar. Em vez de pagar por créditos de uma IA fechada ou ficar preso a modelos fracos, você conecta **a IA que já usa** — direto da sua conta via CLI, por chave de API ou rodando localmente.
 
 ---
 
 ## Funcionalidades
 
-### 1. Chat inteligente para montar e ajustar seu Minecraft
+### 1. Início e Chat inteligente
 Descreva o que você quer em português (ou inglês) e o Packpilot executa as etapas automaticamente:
-- **Mods, modpacks, shaders e pacotes de textura** buscados no **Modrinth**, escolhendo a versão compatível com o seu Minecraft e baixando dependências obrigatórias automaticamente.
+- **Tela inicial redesenhada**: banner panorâmico em pixel art, 8 atalhos rápidos (*Waystones*, *Tecnologia*, *Shaders*, *Texturas*, *Corrigir crash*, *Mudar versão*, *Enviar mundo* e *Criar missões*), feed de mods populares e cartão **Continuar** para retomar seu último modpack.
+- **Mods, modpacks, shaders e pacotes de textura** buscados no **Modrinth** e no **CurseForge**, escolhendo a versão compatível com o seu Minecraft e baixando dependências obrigatórias automaticamente.
 - **Instalação automática de loaders**: instala e cria perfis isolados de **Fabric**, **Forge** (1.13+) e **NeoForge** (1.20.2+) sem precisar baixar instaladores separados.
-- **Ajuste de configurações e shaders por conversa**: peça para mudar opções de mods, arquivos de config ou configurações de shader sem precisar editar texto na mão (com backup antes de alterar).
-- **Diagnóstico de crashes**: anexe ou arraste logs de crash (`latest.log`, `crash-reports`) direto para a janela do chat para a IA analisar o problema e propor ou aplicar a correção.
+- **Ajuste de configurações e shaders por conversa**: peça para mudar opções de mods, arquivos de config ou configurações de shader sem editar texto na mão (com backup antes de alterar).
+- **Arraste e solte na janela**: solte `.mrpack`/`.zip` para importar ou anexar, ou arquivos `.log` / `crash-*.txt` para abrir o diagnóstico imediatamente.
+- **Rascunhos e conversas organizadas**: rascunhos salvos separadamente por conversa e por modpack, conversas fixadas na barra lateral e preservação do histórico já concluído caso uma resposta da IA seja interrompida.
 - **Modos dedicados**: alterne entre *Auto*, *Mods*, *Modpack*, *Pack personalizado*, *Shaders*, *Pacotes de textura*, *Configurações* e *Corrigir crash*.
 
 <p align="center">
   <img src="assets/screenshots/ai-picker.png" alt="Seletor de provedor, modelo e esforço de IA" width="100%" />
 </p>
 
-### 2. Aba **Instalados** — gerenciamento com um clique
+### 2. Aba **Buscar** — Catálogo do Modrinth integrado
+Explore mods e modpacks direto no app, sem precisar abrir o navegador nem chamar a IA:
+- **Filtros completos**: alterne entre **Mods** e **Modpacks**, filtre por versão do Minecraft, loader (*Fabric*, *Forge*, *NeoForge*, *Quilt*) e categorias, e ordene por *Mais baixados*, *Relevância*, *Atualizados recentemente*, *Mais recentes* ou *Mais seguidos*.
+- **Instalação direta com revisão**: veja detalhes e versões compatíveis com seus perfis locais e confirme a instalação com criação automática de backup.
+
+### 3. Aba **Meus modpacks** — gerenciamento com um clique
 Detecta automaticamente suas instalações do **Launcher oficial do Minecraft**, **Prism Launcher**, **Modrinth App** e **CurseForge App** (ou qualquer pasta escolhida manualmente):
 - **Ativar / desativar mods sem apagar** (alternando `.jar` ↔ `.jar.disabled`) e remover arquivos com confirmação. O que você ou a IA remove fica guardado por pelo menos 7 dias e volta com 1 clique.
-- **Atualização em lote com 1 clique** via Modrinth, verificando versões compatíveis com o seu loader e pulando downgrades.
+- **Chat do modpack integrado**: converse com a IA sobre o modpack selecionado sem sair da aba — ela já conhece pasta, versão, loader, mods instalados e a memória do pack.
+- **Atualização em lote segura** via Modrinth: trava o perfil durante a operação, baixa e valida tudo em staging antes de trocar qualquer arquivo e faz rollback automático se algo falhar (sempre pulando downgrades e respeitando mods fixados).
 - **Saúde do modpack e FPS**: verifica duplicatas, dependências faltando, conflitos conhecidos e sugere melhorias de desempenho.
-- **Pontos de restauração (backups)**: salva snapshots de mods e configs (até 8 por perfil, com backup automático antes de atualizar) para voltar atrás quando quiser.
+- **Pontos de restauração (backups)**: salva snapshots de mods e configs (até 8 por perfil, com backup automático antes de atualizar e proteção especial para a última sessão funcional confirmada).
 
 <p align="center">
-  <img src="assets/screenshots/installed.png" alt="Aba Instalados do Packpilot" width="100%" />
+  <img src="assets/screenshots/installed.png" alt="Aba Meus modpacks do Packpilot" width="100%" />
 </p>
 
-### 3. Aba **Missões** — criação e visualizador de Questlines
+### 4. Aba **Diagnóstico** — central completa por modpack
+Um painel dedicado para manter, testar e recuperar cada instância sem risco de perder seus mundos:
+- **Adicionar mods**: busca direta no Modrinth e no CurseForge já filtrada pela versão e loader do pack, com prévia de dependências e confirmação antes de gravar em `mods/`.
+- **Diagnóstico e teste por eliminação**: analisa saúde do pack e logs de crash (`latest.log`, `crash-reports` ou qualquer `.log` arrastado), destaca mods suspeitos e permite testar grupos de mods desativados em uma **cópia isolada (sem mundos)** mantendo dependências consistentes.
+- **Memória e ajustes**: registre *Objetivo*, *Preferências* e *Soluções anteriores* (enviados automaticamente como contexto para a IA naquele pack), **fixe mods** para impedir remoções ou substituições acidentais e aplique **presets gráficos** em `options.txt` (*FPS*, *Equilíbrio* ou *Qualidade*) com backup prévio.
+- **Alterações e sessão funcional**: histórico local de mudanças (suas e da IA) com **desfazer individual** validado por hash SHA-256, além de marcar e restaurar a última sessão que funcionou.
+- **Mundos**: lista os mundos locais (`level.dat`) da instância para criar backups individuais e restaurá-los como um novo mundo sem sobrescrever o save atual.
+- **Comparar**: compara mods ativos entre duas instâncias (ou com um inventário exportado) por ID, versão e SHA-256, indicando mods exclusivos de cliente.
+- **Downloads**: acompanha transferências da sessão em tempo real (tamanho, velocidade e barra de progresso) com opção de tentar novamente em caso de falha.
+
+### 5. Aba **Calendário** — descobrir novidades
+Acompanhe lançamentos e atualizações recentes de mods em visão de **Semana** ou **Lista**, salve favoritos e escolha entre enviar o pedido para o chat ou instalar diretamente pelo catálogo compatível com o seu pack.
+
+### 6. Aba **Missões** — criação e visualizador de Questlines
 Crie progressões completas para o seu modpack apenas descrevendo o tema ou o ritmo que você quer:
 - **Odyssey Quests (Heracles)** — suporte completo com instalação automática em packs 1.20.1.
 - **FTB Quests (SNBT)** — gera capítulos e missões para 1.20.x e 1.21.x validando os itens e entidades reais dos mods instalados no seu pack.
 - **Visualizador gráfico interativo**: navegue pela árvore de missões, capítulos e dependências visualmente dentro do próprio app.
 
-### 4. Aba **Portar** — portar, exportar e compartilhar
+### 7. Aba **Migrar e compartilhar** — portar, exportar e compartilhar
 - **Portar modpack para outra versão**: identifica os mods instalados por hash no Modrinth, mostra o que tem versão nova e o que ficou de fora, e monta o perfil portado preservando mundos e configs.
 - **Exportar `.mrpack`**: empacota seu perfil no formato oficial do Modrinth com manifest, overrides, configs e missões.
 - **Montar pacote de servidor**: separa automaticamente mods exclusivos de cliente (shaders, minimapa, HUD) para gerar uma pasta pronta de servidor.
 - **Compartilhar mundo singleplayer**: prepara um `.zip` seguro para enviar a amigos, separando o inventário/personagem do dono para `playerdata/<uuid>.dat`, ignorando arquivos de lock e incluindo um guia passo a passo (`COMO USAR - LEIA PRIMEIRO.txt`).
 
 <p align="center">
-  <img src="assets/screenshots/port.png" alt="Aba Portar, Exportar e Compartilhar do Packpilot" width="100%" />
+  <img src="assets/screenshots/port.png" alt="Aba Migrar e compartilhar do Packpilot" width="100%" />
 </p>
 
-### 5. Aba **Servidor** — hospede no seu PC ou jogue sem servidor
+### 8. Aba **Servidores** — hospede no seu PC ou jogue sem servidor
 - **Meus servidores**: crie servidores dedicados a partir de um modpack instalado, do Modrinth, de um `.mrpack` ou do zero — rodando **direto no computador** (baixa o Java certo automaticamente e impede o PC de dormir enquanto ligado) ou via **Docker**. Inclui console ao vivo, comandos rápidos, lista de jogadores, configurações de `server.properties`, auto-restart em caso de queda e início automático com o sistema.
 - **Jogar sem servidor (LAN pela internet)**: instala o mod gratuito **e4mc** com um clique para abrir seu mundo singleplayer para amigos sem mexer no roteador.
 - **Conexão e portas (diagnóstico completo de rede)**:
@@ -101,6 +122,8 @@ Você escolhe o provedor e o modelo direto no seletor do chat ou em **Configura�
 | **CLI (sua conta, sem chave de API)** | **Gemini / Antigravity (`agy`)**, **Claude (`claude`)**, **ChatGPT (`codex`)**, **OpenCode (`opencode`)** | Usa a autenticação da sua própria assinatura/conta local, com descoberta automática dos modelos disponíveis e seletor de nível de esforço (*effort*). |
 | **API / Modelos locais** | **OpenAI**, **Anthropic**, **OpenRouter**, **Gemini API**, **Ollama**, **LM Studio** ou qualquer endpoint compatível | Informe sua chave ou URL local e escolha o modelo que preferir. |
 
+> **Segurança das suas chaves e arquivos**: no Windows, chaves de API salvas nas configurações são criptografadas com **DPAPI** (vinculadas à sua conta do Windows), e configurações, conversas e backups usam gravação atômica, trava por perfil e proteção contra symlinks/junctions.
+
 ---
 
 ## Modrinth e CurseForge, sem chave
@@ -121,11 +144,19 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 
 ---
 
+## Novidades recentes (`main`)
+
+- **Catálogo global do Modrinth (aba Buscar)**: navegue, filtre por versão/loader/categoria e instale mods e modpacks direto no app com confirmação e backup automático.
+- **Central de Diagnóstico por pack**: memória e notas por modpack para a IA, mods fixados, marcação/restauração da última sessão funcional, histórico com desfazer individual (SHA-256), diagnóstico de crash com teste em cópia isolada sem mundos, presets gráficos (`options.txt`), backup/restauração individual de mundos, comparação de packs e painel de downloads ao vivo.
+- **Atualizações e instalações transacionais**: trava por perfil, staging antes da substituição, rollback automático em falhas e proteção contra symlinks/junctions.
+- **Chaves de API protegidas com DPAPI no Windows** e gravação atômica de configurações e conversas.
+- **Tela inicial e chat renovados**: novo banner panorâmico em pixel art, ícones em pixel art nos atalhos, rascunhos separados por conversa/pack, conversas fixadas e roteamento inteligente ao arrastar `.mrpack`, `.zip` ou logs de crash para a janela.
+
 ## Novidades da versão 0.2.1
 
-- **Chat do modpack dentro da aba Instalados**: converse com a sua IA sobre o modpack selecionado sem sair da aba — a IA já conhece a pasta, a versão, o loader e os mods instalados.
+- **Chat do modpack dentro da aba Meus modpacks**: converse com a sua IA sobre o modpack selecionado sem sair da aba — a IA já conhece a pasta, a versão, o loader e os mods instalados.
 - **Visual novo, estilo painel**: menu na lateral esquerda (páginas, conversas recentes, suas instâncias do Minecraft e a IA em uso), início com números rápidos (instâncias, mods, conversas, memória) e, em telas largas, um Monitor ao vivo de processador e memória com dicas.
-- **Início mais limpa e fonte nova**: IBM Plex Sans no app inteiro, números no formato brasileiro, título fixo e só o bloco de grama com a sua instância no destaque.
+- **Início mais limpa e fonte nova**: IBM Plex Sans no app inteiro, números no formato brasileiro, título fixo e destaque com a sua instância.
 - **Excluir modpack com mais segurança**: a IA só apaga a pasta de um modpack de verdade (nunca a sua pasta pessoal, Documentos, Downloads ou as pastas dos launchers) e o app pede a sua confirmação numa janela antes de apagar.
 - **CurseForge sem chave**: a IA busca e instala mods e modpacks do CurseForge pelo CDN público, sem precisar colar chave nenhuma (o botão da chave saiu).
 
@@ -152,8 +183,8 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 
 ### Primeiros passos
 - Clique no seletor de IA no canto inferior direito do chat (ou em **Configurações**) para conectar sua IA preferida.
-- Se um modpack fechar ao abrir: vá em **Instalados → Saúde e FPS → Completar sozinho**, ou peça no chat "meu modpack está crashando".
-- Digite o que deseja instalar ou abra as abas **Instalados**, **Portar**, **Servidor** ou **Missões**.
+- Se um modpack fechar ao abrir: abra **Diagnóstico** (ou arraste o `.log`/`crash-*.txt` para a janela), ou peça no chat "meu modpack está crashando".
+- Use **Buscar** para instalar mods/modpacks direto do Modrinth, digite o que deseja no chat ou explore **Meus modpacks**, **Calendário**, **Diagnóstico**, **Migrar e compartilhar**, **Servidores** e **Missões**.
 
 ---
 

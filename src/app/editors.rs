@@ -78,7 +78,7 @@ impl Editor {
     }
     pub fn configs(&mut self, ui: &mut Ui, root: &Path) {
         if !root.is_absolute() || !root.is_dir() {
-            ui.label("Escolha uma pasta de modpack válida.");
+            ui.label(crate::i18n::tr("Escolha uma pasta de modpack válida.", "Select a valid modpack folder."));
             return;
         }
         self.bind(root);
@@ -102,7 +102,7 @@ impl Editor {
                 .max_height(h - 40.)
                 .show(ui, |ui| {
                     if self.paths.is_empty() {
-                        ui.label("Nenhuma configuração encontrada.");
+                        ui.label(crate::i18n::tr("Nenhuma configuração encontrada.", "No settings found."));
                     }
                     for file in &self.paths {
                         if file.to_lowercase().contains(&q)
@@ -135,7 +135,7 @@ impl Editor {
             let ui = &mut cols[1];
             ui.label(&self.status);
             if self.file.is_empty() {
-                ui.label("Escolha um arquivo para editar.");
+                ui.label(crate::i18n::tr("Escolha um arquivo para editar.", "Select a file to edit."));
                 return;
             }
             ui.strong(&self.file);
@@ -182,7 +182,7 @@ impl Editor {
                     }
                     let q = self.query.to_lowercase();
                     if self.fields.is_empty() {
-                        ui.label("Use Texto completo para editar este formato.");
+                        ui.label(crate::i18n::tr("Use Texto completo para editar este formato.", "Use Full text to edit this format."));
                     }
                     let mut changed = false;
                     for (i, f) in self.fields.iter_mut().enumerate() {

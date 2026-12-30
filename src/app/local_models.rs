@@ -54,7 +54,7 @@ impl App {
         let mut picked = false;
         match &state.result {
             Some(Ok(names)) if names.is_empty() => {
-                ui.small("Nenhum modelo disponível.");
+                ui.small(crate::i18n::tr("Nenhum modelo disponível.", "No models available."));
             }
             Some(Ok(names)) => {
                 ui.horizontal_wrapped(|ui| {

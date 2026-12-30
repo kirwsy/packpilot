@@ -29,6 +29,7 @@ fn rc_migration_settings() {
             "favorites":[{"name":"AI","provider":"openai","model":"old"}]}),
         ),
         ("0.8", json!({"language":"en"})),
+        ("0.9.5", json!({"language":"pt-BR","cache_limit_mb":512,"ui_scale_pct":125,"onboarding_done":true})),
     ] {
         legacy
             .as_object_mut()
@@ -38,7 +39,8 @@ fn rc_migration_settings() {
         fs::write(&file, &bytes).unwrap();
         let (s, migrate) = read_settings_in(temp.path()).unwrap();
         assert!(!migrate && s.onboarding_done && !s.high_contrast);
-        assert_eq!((s.ui_scale_pct, s.cache_limit_mb), (100, 256));
+        let expected = if version == "0.9.5" { (125, 512) } else { (100, 256) };
+        assert_eq!((s.ui_scale_pct, s.cache_limit_mb), expected);
         assert_eq!(s.current().model, "old");
         let actual = serde_json::to_value(&s).unwrap();
         for (key, value) in legacy.as_object().unwrap() {

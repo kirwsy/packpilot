@@ -33,6 +33,7 @@ mod preferences;
 mod kits;
 mod extras;
 mod onboarding;
+mod recovery;
 mod home;
 mod installed_page;
 mod pack_chat;
@@ -209,6 +210,7 @@ pub struct App {
     kits: kits::Kits,
     desk: desk::Desk,
     guide: onboarding::Guide,
+    recovery: recovery::Recovery,
     settings: Settings,
     saved_settings: Settings,
     settings_error: Option<String>,
@@ -353,6 +355,9 @@ impl App {
         let isolated = screenshot.is_some() && crate::env_var("VISUAL_TEST").as_deref() == Some("1");
         if isolated {
             settings.prism_dir = "prism".into();
+            if let Some(lang) = crate::env_var("LANGUAGE") {
+                settings.language = lang;
+            }
         }
         if screenshot.is_some() {
             if let Some(value) = crate::env_var("HIGH_CONTRAST") {
@@ -464,6 +469,7 @@ impl App {
             editor: Default::default(),
             kits: Default::default(),
             desk: Default::default(),
+            recovery: Default::default(),
             guide: onboarding::Guide::new(
                 (screenshot.is_some() && crate::env_var("ONBOARDING").as_deref() == Some("1"))
                 || !settings.onboarding_done && settings_error.is_none()
@@ -532,12 +538,7 @@ impl App {
             show_ai_switcher: env_view.as_deref() == Some("picker"),
             fav_name_input: String::new(),
             // Never merge profiles from other launchers into the visual fixture.
-            detection: isolated.then(|| Detection {
-                shared_mods_dir: "minecraft/mods".into(),
-                shared_shaderpacks_dir: "minecraft/shaderpacks".into(),
-                shared_resourcepacks_dir: "minecraft/resourcepacks".into(),
-                profiles: Vec::new(),
-            }),
+            detection: isolated.then(|| minecraft::detect_official(std::path::Path::new("minecraft"))),
             profile_idx: 0,
             installed_custom_dir: String::new(),
             installed: None,
@@ -1384,6 +1385,7 @@ impl App {
         }
         self.support_dialog(ctx);
         self.setup_guide(ctx);
+        self.recovery_dialog(ctx);
     }
 }
 

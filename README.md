@@ -184,6 +184,13 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 
 ---
 
+## Novidades da versão 1.0.0
+
+- **Diagnóstico** separa a versão de biblioteca exigida por um mod da versão do loader. Confira o arquivo responsável e procure atualizações antes de fazer mudanças.
+- **Importações** preparam os arquivos de packs do Modrinth e CurseForge em pasta temporária. Uma falha de download no manifesto interrompe o processo antes da instalação do loader. Reserve espaço em disco para essa cópia. Na reimportação, mundos existentes e arquivos de configuração personalizados são preservados.
+- **Recuperação** identifica trocas interrompidas de arquivos gerenciadas pelo Packpilot. Feche o jogo e use **Recuperar arquivos**. Se preferir **Mais tarde**, volte pelo Diagnóstico. Edições posteriores que conflitem com a recuperação exigem revisão manual.
+- Novas traduções, testes de migração da 0.9.5 e validação de instalação em um perfil temporário do Prism.
+
 ## Novidades da versão 0.9.5 (Release Candidate)
 
 O escopo da v1.0 está congelado. Esta versão corrige o corte da barra lateral em janelas baixas e impede que coordenadas inválidas de missões FTB e Heracles prejudiquem o mapa.

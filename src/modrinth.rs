@@ -433,6 +433,33 @@ struct PackIndex {
     files: Vec<PackFile>,
 }
 
+fn prepare_download(import: &crate::backup::Import, file: &PackFile,
+    fetch: impl FnOnce(&Path) -> Result<u64, String>) -> Result<(), String> {
+    let path = import.file(&file.path.replace('\\', "/"))?;
+    let bytes = fetch(&path).map_err(|e| format!("{}: {e}", file.path))?;
+    if (file.size > 0 && bytes != file.size) || sha1_file(&path).as_deref() != Some(file.sha1.as_str()) {
+        return Err(format!("Download inválido: {}. Perfil preservado.", file.path));
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_import_does_not_touch_existing_jar() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = PackFile { path: "mods/current.jar".into(), size: 4, sha1: "0".repeat(40), url: String::new() };
+    let original = dir.path().join(&file.path);
+    std::fs::create_dir(dir.path().join("mods")).unwrap();
+    std::fs::write(&original, b"original").unwrap();
+    let batch = crate::backup::Import::new().unwrap();
+    assert!(prepare_download(&batch, &file, |_| Err("offline".into())).is_err());
+    assert!(prepare_download(&batch, &file, |p| {
+        std::fs::write(p, b"oops").unwrap();
+        Ok(4)
+    }).is_err());
+    drop(batch);
+    assert_eq!(std::fs::read(original).unwrap(), b"original");
+}
+
 fn escapes(path: &str) -> bool {
     let p = path.replace('\\', "/");
     p.starts_with('/') || p.contains(':') || p.split('/').any(|seg| seg == "..")
@@ -773,6 +800,29 @@ pub fn import_mrpack_with_preview(env: &Env, args: &Value, progress: &dyn Fn(Str
             None,
         ));
     }
+    let import = crate::backup::Import::new()?;
+    let count = index.files.len();
+    for (i, f) in index.files.iter().enumerate() {
+        progress(format!("Baixando {} de {}: {}", i + 1, count, f.path.rsplit('/').next().unwrap_or(&f.path)));
+        prepare_download(&import, f, |dest| http::download_to(&f.url, dest))?;
+    }
+    progress("Copiando as configurações do pack…".into());
+    let mut written = 0usize;
+    let file = std::fs::File::open(&pack).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    for prefix in ["overrides/", "client-overrides/"] {
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+            let name = entry.name().replace('\\', "/");
+            let Some(rel) = name.strip_prefix(prefix) else { continue };
+            if rel.is_empty() || entry.is_dir() || escapes(rel) {
+                continue;
+            }
+            let dest = import.file(rel)?;
+            crate::security::extract_override(&mut entry,&dest)?;
+            written += 1;
+        }
+    }
     let installed = match index.loader.as_str() {
         "fabric" => {
             progress(format!("Instalando o Fabric {} para o pack…", index.mc));
@@ -792,48 +842,9 @@ pub fn import_mrpack_with_preview(env: &Env, args: &Value, progress: &dyn Fn(Str
         return Ok((installed, None));
     }
     let game_dir = PathBuf::from(installed["gameDir"].as_str().unwrap_or(""));
+    progress("Aplicando o modpack verificado…".into());
+    import.apply(&game_dir)?;
     minecraft::write_pack_meta(&game_dir, &index.name, &index.mc, &index.loader, &index.loader_version);
-    let mut failed = vec![];
-    let count = index.files.len();
-    for (i, f) in index.files.iter().enumerate() {
-        let dest = game_dir.join(f.path.replace('\\', "/"));
-        if dest.exists() && sha1_file(&dest).as_deref() == Some(f.sha1.as_str()) {
-            continue;
-        }
-        progress(format!("Baixando {} de {}: {}", i + 1, count, f.path.rsplit('/').next().unwrap_or(&f.path)));
-        let ok = http::download_to(&f.url, &dest).is_ok() && sha1_file(&dest).as_deref() == Some(f.sha1.as_str());
-        if !ok {
-            let _ = std::fs::remove_file(&dest);
-            failed.push(f.path.clone());
-        }
-    }
-    progress("Copiando as configurações do pack…".into());
-    let mut written = 0usize;
-    let file = std::fs::File::open(&pack).map_err(|e| e.to_string())?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-    for prefix in ["overrides/", "client-overrides/"] {
-        for i in 0..zip.len() {
-            let mut entry = match zip.by_index(i) {
-                Ok(e) => e,
-                Err(_) => continue,
-            };
-            let name = entry.name().replace('\\', "/");
-            let Some(rel) = name.strip_prefix(prefix) else { continue };
-            if rel.is_empty() || entry.is_dir() || escapes(rel) {
-                continue;
-            }
-            let dest = game_dir.join(rel);
-            // Re-imports never overwrite configs the user may have edited (client-overrides win over overrides on a first import).
-            if dest.exists() && prefix == "overrides/" {
-                continue;
-            }
-            if let Some(parent) = dest.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            crate::security::extract_override(&mut entry,&dest)?;
-            written += 1;
-        }
-    }
     // Automatically allocate the recommended RAM for the installed modpack (including any bundled
     // shaders/resourcepacks and explicit RAM hint from the Modrinth page), safely clamped to this PC.
     let project_info = if !project_id.is_empty() {
@@ -860,10 +871,10 @@ pub fn import_mrpack_with_preview(env: &Env, args: &Value, progress: &dyn Fn(Str
     let ram_allocated_gb = ram_set.as_ref().and_then(|v| v["newRamGb"].as_u64());
     Ok((
         json!({
-            "success": failed.is_empty(),
+            "success": true,
             "name": index.name, "mcVersion": index.mc, "loader": index.loader,
             "gameDir": installed["gameDir"], "modsDir": installed["modsDir"], "launcher": installed["launcher"],
-            "filesInstalled": count - failed.len(), "failedFiles": failed, "overrideFilesWritten": written,
+            "filesInstalled": count, "failedFiles": [], "overrideFilesWritten": written,
             "ramAllocatedGb": ram_allocated_gb,
             "ramRecommendation": ram_plan.to_json(),
             "nextStep": installed["nextStep"],
@@ -1856,6 +1867,41 @@ mod tests {
         assert_eq!(fallback_photos.len(), 1);
         assert_eq!(fallback_photos[0].title, "Vista aérea");
         assert_eq!(fallback_photos[0].url, "https://cdn.modrinth.com/data/x/images/sky.png");
+    }
+
+    #[test]
+    fn rc_import_prism_reimport_preserves_edited_configuration() {
+        let temp = tempfile::tempdir().unwrap();
+        let instances = temp.path().join("instances");
+        std::fs::create_dir(&instances).unwrap();
+        // Keep launcher mirroring inside the temporary fixture.
+        std::fs::write(instances.join("launcher_profiles.json"), br#"{"profiles":{}}"#).unwrap();
+        let env = Env::Prism { data_dir: temp.path().into(), instances_dir: instances.clone() };
+        let pack = temp.path().join("fixture.mrpack");
+        let index = json!({
+            "formatVersion":1, "game":"minecraft", "name":"Packpilot RC Test",
+            "dependencies":{"minecraft":"1.20.1","fabric-loader":"0.16.10"},
+            "files":[]
+        }).to_string();
+        let bytes = crate::rc_stress::archive(&[
+            ("modrinth.index.json", index.as_bytes()),
+            ("overrides/config/local.toml", b"default"),
+            ("client-overrides/config/local.toml", b"client"),
+        ]);
+        std::fs::write(&pack, bytes).unwrap();
+        let run = || {
+            let (v, _) = import_mrpack_with_preview(&env, &json!({"mrpack_path":pack,"confirmed":true}), &|_|{}).unwrap();
+            assert_eq!(v["success"], true, "{v}");
+            let gd = PathBuf::from(v["gameDir"].as_str().unwrap());
+            assert!(gd.starts_with(&instances));
+            assert!(gd.parent().unwrap().join("mmc-pack.json").exists());
+            gd.join("config/local.toml")
+        };
+        let file = run();
+        assert_eq!(std::fs::read(&file).unwrap(), b"client");
+        std::fs::write(&file, b"edited").unwrap();
+        assert_eq!(run(),file);
+        assert_eq!(std::fs::read(file).unwrap(), b"edited");
     }
 
     #[test]

@@ -313,7 +313,7 @@ impl Kits {
                 });
             }
         } else {
-            ui.label("Abra Coleções em Meus modpacks para aplicar um kit.");
+            ui.label(crate::i18n::tr("Abra Coleções em Meus modpacks para aplicar um kit.", "Open Collections under My modpacks to apply a kit."));
         }
     }
 }

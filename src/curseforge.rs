@@ -1000,39 +1000,10 @@ pub fn install_curseforge_zip(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "overrides".into());
 
-    // 1. Create the isolated loader profile with exact pinned loader version!
-    progress(format!("Preparando perfil {loader} {mc_version} para \"{pack_name}\"…"));
-    let installed = match loader.as_str() {
-        "fabric" | "quilt" => minecraft::install_fabric(env, &mc_version, Some(&pack_name), loader_ver.as_deref()),
-        "neoforge" => minecraft::install_forge_or_neoforge(env, "neoforge", &mc_version, Some(&pack_name), loader_ver.as_deref(), progress),
-        "forge" => minecraft::install_forge_or_neoforge(env, "forge", &mc_version, Some(&pack_name), loader_ver.as_deref(), progress),
-        _ => minecraft::install_fabric(env, &mc_version, Some(&pack_name), loader_ver.as_deref()),
-    };
-    if installed["success"].as_bool() == Some(false) {
-        let err = installed["error"].as_str().unwrap_or("Falha ao instalar o loader do modpack.").to_string();
-        return Err(err);
-    }
-    let game_dir = PathBuf::from(installed["gameDir"].as_str().ok_or("Falha ao criar pasta do perfil.")?);
-    let mods_dir = PathBuf::from(installed["modsDir"].as_str().ok_or("Falha ao criar pasta de mods.")?);
-    let rp_dir = game_dir.join("resourcepacks");
-    let sp_dir = game_dir.join("shaderpacks");
-    let _ = std::fs::create_dir_all(&mods_dir);
-    let _ = std::fs::create_dir_all(&rp_dir);
-    let _ = std::fs::create_dir_all(&sp_dir);
-
-    let effective_lv = loader_ver
-        .as_deref()
-        .or_else(|| installed["loaderVersion"].as_str())
-        .unwrap_or("");
-    let resolved_icon = icon_url_hint
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .or_else(|| lookup_pack_icon_url(&pack_name));
-    minecraft::write_pack_meta_with_icon(&game_dir, &pack_name, &mc_version, &loader, effective_lv, resolved_icon.as_deref());
-    if let Some(ref ico_u) = resolved_icon {
-        let _ = download_pack_icon_to_dir(ico_u, &game_dir);
-    }
+    let import = crate::backup::Import::new()?;
+    let mods_dir = import.dir("mods")?;
+    let rp_dir = import.dir("resourcepacks")?;
+    let sp_dir = import.dir("shaderpacks")?;
 
     // 2. Extract overrides/ safely (protecting against zip-slip)
     progress("Extraindo configurações, missões e arquivos do modpack…".into());
@@ -1042,7 +1013,7 @@ pub fn install_curseforge_zip(
         let mut za = zip::ZipArchive::new(fh).map_err(|e| format!("Erro ao ler .zip: {e}"))?;
         let prefix_slash = format!("{overrides_prefix}/");
         for i in 0..za.len() {
-            let Ok(mut entry) = za.by_index(i) else { continue };
+            let mut entry = za.by_index(i).map_err(|e| e.to_string())?;
             if entry.is_dir() {
                 continue;
             }
@@ -1051,24 +1022,19 @@ pub fn install_curseforge_zip(
             if rel.is_empty() || rel.contains("..") || rel.contains(':') || rel.starts_with('/') || entry.is_symlink() {
                 continue;
             }
-            let out_path = game_dir.join(rel);
-            if let Some(parent) = out_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
+            let out_path = import.file(rel)?;
             crate::security::extract_override(&mut entry,&out_path)?;
             override_count += 1;
         }
     }
 
     // 3. Resolve & download every `{projectID, fileID}` from manifest.json in parallel (ZERO API key!)
-    let cf_files: Vec<(u64, u64)> = manifest_val["files"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| Some((item["projectID"].as_u64()?, item["fileID"].as_u64()?)))
-                .collect()
-        })
-        .unwrap_or_default();
+    let cf_files: Vec<(u64, u64)> = manifest_val["files"].as_array()
+        .ok_or("Manifesto sem lista de arquivos.")?.iter()
+        .map(|item| match (item["projectID"].as_u64(), item["fileID"].as_u64()) {
+            (Some(project), Some(file)) => Ok((project, file)),
+            _ => Err("Entrada inválida no manifesto CurseForge."),
+        }).collect::<Result<_, _>>()?;
 
     let total_cf = cf_files.len();
     let done = AtomicUsize::new(0);
@@ -1120,6 +1086,43 @@ pub fn install_curseforge_zip(
         });
     }
 
+    let failed_list = failed.into_inner().map_err(|_| "Falha ao validar downloads.")?;
+    let installed_count = ok_count.load(Ordering::Relaxed);
+    if !failed_list.is_empty() || installed_count != total_cf {
+        return Err(format!("Importação cancelada. {installed_count}/{total_cf} arquivos baixados. Perfil preservado. {}",
+            failed_list.first().and_then(|v| v["error"].as_str()).unwrap_or("")));
+    }
+
+    // 1. Create the isolated loader profile with exact pinned loader version!
+    progress(format!("Preparando perfil {loader} {mc_version} para \"{pack_name}\"…"));
+    let installed = match loader.as_str() {
+        "fabric" | "quilt" => minecraft::install_fabric(env, &mc_version, Some(&pack_name), loader_ver.as_deref()),
+        "neoforge" => minecraft::install_forge_or_neoforge(env, "neoforge", &mc_version, Some(&pack_name), loader_ver.as_deref(), progress),
+        "forge" => minecraft::install_forge_or_neoforge(env, "forge", &mc_version, Some(&pack_name), loader_ver.as_deref(), progress),
+        _ => minecraft::install_fabric(env, &mc_version, Some(&pack_name), loader_ver.as_deref()),
+    };
+    if installed["success"].as_bool() == Some(false) {
+        let err = installed["error"].as_str().unwrap_or("Falha ao instalar o loader do modpack.").to_string();
+        return Err(err);
+    }
+    let game_dir = PathBuf::from(installed["gameDir"].as_str().ok_or("Falha ao criar pasta do perfil.")?);
+    progress("Aplicando o modpack verificado…".into());
+    import.apply(&game_dir)?;
+
+    let effective_lv = loader_ver
+        .as_deref()
+        .or_else(|| installed["loaderVersion"].as_str())
+        .unwrap_or("");
+    let resolved_icon = icon_url_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| lookup_pack_icon_url(&pack_name));
+    minecraft::write_pack_meta_with_icon(&game_dir, &pack_name, &mc_version, &loader, effective_lv, resolved_icon.as_deref());
+    if let Some(ref ico_u) = resolved_icon {
+        let _ = download_pack_icon_to_dir(ico_u, &game_dir);
+    }
+
     // 4. Complete any still-missing dependencies via keyless FTB/Modrinth completion
     let _ = crate::libfix::complete_pack(&game_dir, Some(&mc_version), Some(&loader), progress);
 
@@ -1130,11 +1133,8 @@ pub fn install_curseforge_zip(
     let ram_set = minecraft::set_profile_ram(env, &game_dir, ram_target).ok();
     let ram_allocated_gb = ram_set.as_ref().and_then(|v| v["newRamGb"].as_u64());
 
-    let failed_list = failed.into_inner().unwrap_or_default();
-    let installed_count = ok_count.load(Ordering::Relaxed);
-
     Ok(json!({
-        "success": failed_list.is_empty() || installed_count > 0,
+        "success": true,
         "source": "curseforge",
         "keyless": true,
         "name": pack_name,
@@ -1184,7 +1184,7 @@ fn resolve_and_download_manifest_entry(
         }
     }
     let fname = filename.ok_or_else(|| format!("Arquivo {file_id} não listado no catálogo público do projeto {project_id}."))?;
-    if fname.contains('/') || fname.contains('\\') || fname.contains("..") {
+    if !minecraft::safe_basename(&fname) || fname.contains(':') || fname.contains("..") {
         return Err("Nome de arquivo inválido.".into());
     }
 

@@ -1,8 +1,18 @@
-# Packpilot v0.9.5 — Release Candidate
+# Packpilot v0.9.9 — Release Candidate
 
 O escopo funcional da v1.0.0 está congelado. Até o lançamento, entram correções de regressões, compatibilidade, segurança e documentação.
 
-## Verificações da RC
+## Validação da 0.9.9
+
+- [x] Windows x64, compilação de release e testes com avisos tratados como erros. Passaram 214 testes, com três integrações ignoradas.
+- [x] Recuperação de trocas interrompidas, conflito com edição posterior, diário inválido e reimportação em perfil temporário do Prism.
+- [x] Teste do conteúdo renderizado do diagnóstico em português e inglês, incluindo versão instalada, exigida e mod responsável.
+- [x] As 12 capturas nativas passaram na verificação de integridade no Windows.
+- [ ] Confirmar os resultados nativos da nova versão no macOS e Linux e abrir o jogo com os launchers reais.
+
+O diário cobre a troca dos arquivos do perfil. As mudanças externas do launcher, do loader e da RAM ficam fora da reversão. Após uma recuperação manual, os arquivos deslocados ficam na pasta de trabalho em `.packpilot-backups` para conferência.
+
+## Verificações anteriores da 0.9.5
 
 - [x] Windows x64 com avisos tratados como erros no `cargo check --all-targets`. A suíte teve 206 aprovações, nenhuma falha e três testes de integração ignorados. Os dez testes de stress passaram em 1,74 s na execução isolada.
 - [x] Build de release e sete capturas nativas aprovadas pelo Windows PowerShell. A pasta temporária foi removida.
@@ -41,7 +51,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\visual_regression.ps1
 sh scripts/visual_regression.sh
 ```
 
-Os dois scripts chamam o mesmo verificador. Ele executa o binário de release com `--screenshot` e `--size=1360x800` para Chat, Catálogo, Instalados, Diagnóstico, Configurações, Chat claro com alto contraste e guia inicial. Cada processo tem 90 segundos para terminar com código zero. O PNG deve ser decodificável, ter 1360×800 pixels, mais de 10 KiB, mais de 16 cores e variação de pelo menos 32 em um canal RGB. É uma verificação de integridade visual, sem comparação pixel a pixel com imagens de referência.
+Os dois scripts chamam o mesmo verificador. Ele executa o binário de release com `--screenshot` e `--size=1360x800` para as nove telas, o guia e variações de aparência e idioma. O diagnóstico usa dois JARs sintéticos com um conflito de versões. Cada processo tem 90 segundos para terminar com código zero. O PNG deve ser decodificável, ter 1360×800 pixels, mais de 10 KiB, mais de 16 cores e variação de pelo menos 32 em um canal RGB. É uma verificação de integridade visual, sem comparação pixel a pixel com imagens de referência. Para guardar cópias, use `python scripts/visual_regression.py --output shots/rc099`.
 
 O processo filho usa uma pasta temporária como diretório de trabalho. `PACKPILOT_DATA_DIR` seleciona a pasta de dados sem importar dados antigos. `PACKPILOT_MCDIR` aponta para o Minecraft sintético. Sem essas variáveis, os caminhos habituais continuam valendo. O prefixo antigo `MBL_` serve de alternativa.
 

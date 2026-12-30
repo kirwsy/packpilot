@@ -12,7 +12,9 @@ use std::fs::File;
 #[cfg(test)]
 use std::io::Write;
 mod staging;
-pub(crate) use staging::{lock as lock_profile, Stage};
+mod import;
+pub(crate) use import::Import;
+pub(crate) use staging::{interrupted, lock as lock_profile, recover, Stage};
 use std::path::{Path, PathBuf};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};

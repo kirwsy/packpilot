@@ -46,8 +46,13 @@ jobs:
         env:
           RUSTFLAGS: "-D warnings"
         run: |
-          cargo check --all-targets
-          cargo test
+          cargo check --locked --all-targets
+          cargo test --locked
 
       - name: Run clippy
-        run: cargo clippy --all-targets
+        run: cargo clippy --locked --all-targets
+
+      - name: Verify native release build
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo build --release --locked

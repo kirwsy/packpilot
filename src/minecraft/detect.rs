@@ -621,7 +621,7 @@ pub fn detect_curseforge(instances_dir: &Path) -> Vec<Profile> {
     out
 }
 
-pub(super) fn detect_official(mc: &Path) -> Detection {
+pub(crate) fn detect_official(mc: &Path) -> Detection {
     let shared_mods = mc.join("mods");
     let shared_shaders = mc.join("shaderpacks");
     let shared_rp = mc.join("resourcepacks");

@@ -119,15 +119,21 @@ pub struct CrashHint {
 }
 
 pub fn analyze_crash(log: &str, health: &health::HealthReport) -> Vec<CrashHint> {
-    let text = format!("{}\n{}", log, health.issues.join("\n")).to_lowercase();
+    // Only infer causes from unstructured evidence. A dependency range checked
+    // against the installed JAR is already conclusive, even for a Forge-named file.
+    use crate::i18n::tr;
+    let other = health.issues.iter().skip(health.version_conflicts.len()).cloned().collect::<Vec<_>>();
+    let text = format!("{}\n{}", log, other.join("\n")).to_lowercase();
     let has = |patterns: &[&str]| patterns.iter().any(|s| text.contains(s));
     let mut hints = Vec::new();
     let mut add = |cause: &str, suggestion| hints.push(CrashHint { cause: cause.into(), suggestion });
     if has(&["unsupportedclassversionerror", "class file version", "unsupported class version", "unsupported class file major version"]) {
-        add("Versão do Java incompatível", "Confira o Java exigido pelo mod e pelo Minecraft e selecione essa versão no perfil do launcher.");
+        add(tr("Versão do Java incompatível", "Incompatible Java version"),
+            tr("Confira o Java exigido pelo mod e pelo Minecraft e selecione essa versão no perfil do launcher.", "Check the Java version required by the mod and Minecraft, then select it in the launcher."));
     }
     if has(&["outofmemoryerror", "heap space", "gc overhead limit exceeded"]) {
-        add("O Java ficou sem memória", "Confira o limite de RAM no launcher. Se houver memória livre, aumente o limite aos poucos ou reduza a distância de renderização.");
+        add(tr("O Java ficou sem memória", "Java ran out of memory"),
+            tr("Confira o limite de RAM no launcher. Se houver memória livre, aumente o limite aos poucos ou reduza a distância de renderização.", "Check the launcher memory limit. Increase it gradually if memory is available or reduce render distance."));
     }
     let loader = |line: &str| {
         line.contains("fabric loader") || line.split(|c: char| !c.is_alphanumeric())
@@ -137,8 +143,11 @@ pub fn analyze_crash(log: &str, health: &health::HealthReport) -> Vec<CrashHint>
     let mut outdated = false;
     let mut graphics = false;
     for line in text.lines() {
-        let requires = ["requires ", "requer ", "precisa de ", "depends on "].iter().any(|s| line.contains(s));
-        if loader(line) && (line.contains("too old") || line.contains("desatualizado") ||
+        let target = ["requires ", "requer ", "precisa de ", "depends on ", "exige "].iter()
+            .find_map(|verb| line.split_once(verb).map(|(_, tail)| tail));
+        let requires = target.is_some();
+        let subject = target.unwrap_or(line).rsplit(".jar").next().unwrap_or("");
+        if loader(subject) && (line.contains("too old") || line.contains("desatualizado") ||
             line.contains("or later") || line.contains("or above") || line.contains("or newer") ||
             line.contains("ou mais novo") || line.contains("or higher") || line.contains("outdated") ||
             (requires && (line.contains(">=") || line.contains("at least") || line.contains("version") || line.contains(" or greater")))) {
@@ -152,13 +161,16 @@ pub fn analyze_crash(log: &str, health: &health::HealthReport) -> Vec<CrashHint>
         }
     }
     if dependency {
-        add("Dependência ausente ou versão incompatível", "Confira qual biblioteca o mod exige e instale a versão indicada para o Minecraft e o loader do pack.");
+        add(tr("Dependência ausente ou versão incompatível", "Missing or incompatible dependency"),
+            tr("Confira qual biblioteca o mod exige e instale a versão indicada para o Minecraft e o loader do pack.", "Check which library the mod requires and install a version compatible with this game version and loader."));
     }
     if outdated {
-        add("O loader pode estar desatualizado", "Compare a versão instalada com a mínima exigida no log. Atualize o loader no launcher mantendo a versão do Minecraft.");
+        add(tr("O loader pode estar desatualizado", "The loader may be outdated"),
+            tr("Compare a versão instalada com a mínima exigida no log. Atualize o loader no launcher mantendo a versão do Minecraft.", "Compare the installed loader with the minimum version in the log. Update the loader without changing the game version."));
     }
     if graphics || (has(&["optifine"]) && has(&["sodium", "iris", "embeddium"])) || (has(&["sodium"]) && has(&["embeddium"])) {
-        add("Possível conflito entre mods gráficos", "Teste sem OptiFine se usar Iris, Sodium ou Embeddium. Evite usar Sodium e Embeddium juntos.");
+        add(tr("Possível conflito entre mods gráficos", "Possible graphics mod conflict"),
+            tr("Teste sem OptiFine se usar Iris, Sodium ou Embeddium. Evite usar Sodium e Embeddium juntos.", "Try disabling OptiFine with Iris, Sodium or Embeddium. Avoid using both Sodium and Embeddium."));
     }
     if let Some(line) = log.lines().find(|line| {
         let l = line.to_ascii_lowercase();
@@ -168,14 +180,16 @@ pub fn analyze_crash(log: &str, health: &health::HealthReport) -> Vec<CrashHint>
             .or_else(|| line.split_whitespace().find(|s| s.contains(".json")))
             .or_else(|| line.split_whitespace().find(|s| s.contains("Mixin") && !s.contains("Error") && !s.contains("Exception")))
             .or_else(|| line.split_once("transformation of ").and_then(|(_, rest)| rest.split_whitespace().next()));
-        let mut cause = String::from("Falha ao aplicar um mixin");
+        let mut cause = String::from(tr("Falha ao aplicar um mixin", "Mixin application failed"));
         if let Some(s) = source {
             cause.push_str(&format!(" · {}", s.chars().take(100).collect::<String>()));
         }
-        add(&cause, "Confira o mod citado no erro e atualize-o para a versão do pack. Teste com ele desativado para confirmar.");
+        add(&cause,
+            tr("Confira o mod citado no erro e atualize-o para a versão do pack. Teste com ele desativado para confirmar.", "Check the mod mentioned in the error. Try updating it or testing a copy with the mod disabled."));
     }
     if has(&["zipexception", "invalid cen header", "error in opening zip file", "zip end header not found"]) {
-        add("Arquivo JAR ou ZIP possivelmente corrompido", "Procure o nome do arquivo perto do erro e baixe outra cópia da mesma versão na página oficial do projeto.");
+        add(tr("Arquivo JAR ou ZIP possivelmente corrompido", "Possibly corrupted JAR or ZIP"),
+            tr("Procure o nome do arquivo perto do erro e baixe outra cópia da mesma versão na página oficial do projeto.", "Look for the filename near the error. Download the same version again from the official project page."));
     }
     hints
 }

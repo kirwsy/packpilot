@@ -617,7 +617,7 @@ impl App {
                                         .hint_text(tr("Filtrar mods, shaders ou texturas…", "Filter mods, shaders or textures…"))
                                         .desired_width(280.0),
                                 );
-                                if !filter.is_empty() && ui.button("Limpar busca").clicked() {
+                                if !filter.is_empty() && ui.button(crate::i18n::tr("Limpar busca", "Clear search")).clicked() {
                                     filter.clear();
                                 }
                             });

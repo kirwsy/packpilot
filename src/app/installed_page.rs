@@ -164,7 +164,8 @@ impl App {
         let mut do_refresh = false;
         let mut start_delete_survey = false;
         let mut start_health_check = false;
-        let mut start_update_check = false;
+        let mut start_update_check = self.desk.check_updates_for.take().is_some_and(|p|
+            p == std::path::Path::new(&ic.cur_game_dir) && ic.cur_mc.is_some() && ic.cur_loader.is_some());
         let mut start_security_scan = false;
 
         let full_rect = ui.available_rect_before_wrap();

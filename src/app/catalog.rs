@@ -651,7 +651,7 @@ impl Details {
                             ui.label(RichText::new(path).small().color(p.muted));
                         }
                         if count == 0 {
-                            ui.label("Nenhum perfil local corresponde à versão e ao loader deste projeto. Confira os filtros ou localize uma instalação em Meus modpacks.");
+                            ui.label(crate::i18n::tr("Nenhum perfil local corresponde à versão e ao loader deste projeto. Confira os filtros ou localize uma instalação em Meus modpacks.", "No local profile matches this project's game version and loader. Check the filters or locate an installation in My modpacks."));
                         }
                         return;
                     }
@@ -672,7 +672,7 @@ impl Details {
             });
             ui.separator();
             if busy {
-                ui.label("Aguarde a operação em andamento antes de instalar.");
+                ui.label(crate::i18n::tr("Aguarde a operação em andamento antes de instalar.", "Wait for the current operation to finish before installing."));
             } else if let Some(v) = self.selected.and_then(|i| self.choices.get(i)) {
                 match v {
                     Choice::File(b) if b.folder=="modpack" => {
@@ -688,7 +688,7 @@ impl Details {
                         }
                     }
                     Choice::Pack { id, .. } => {
-                        ui.label("O launcher receberá o pack e o loader. Se já existir um perfil com o mesmo nome e versão, os arquivos dele poderão ser alterados.");
+                        ui.label(crate::i18n::tr("O launcher receberá o pack e o loader. Se já existir um perfil com o mesmo nome e versão, os arquivos dele poderão ser alterados.", "This installs the pack and loader. An existing profile with the same name and version may be modified."));
                         if ui.button(tr("Confirmar e instalar modpack", "Confirm and install modpack")).clicked() {
                             action = Some(Action::InstallPack(installed_page::PackSource::Modrinth(id.clone())));
                         }

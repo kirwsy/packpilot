@@ -472,7 +472,7 @@ impl App {
             });
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Exportar relatório").clicked() {
+                if ui.button(crate::i18n::tr("Exportar relatório", "Export report")).clicked() {
                     if let Some(path) = rfd::FileDialog::new().set_file_name("auditoria.md")
                         .add_filter("Markdown", &["md"]).add_filter("JSON", &["json"]).save_file() {
                         self.ex.audit_note = audit::export_audit_report(&path,pack_name,&rep)
@@ -481,10 +481,10 @@ impl App {
                 }
                 ui.small(&self.ex.audit_note);
             });
-            ui.strong("Quarentena");
+            ui.strong(crate::i18n::tr("Quarentena", "Quarantine"));
             match &self.ex.isolated {
                 Err(e)=>{ui.colored_label(p.danger,e);}
-                Ok(items) if items.is_empty()=>{ui.small("Nenhum mod isolado.");}
+                Ok(items) if items.is_empty()=>{ui.small(crate::i18n::tr("Nenhum mod isolado.", "No quarantined mods."));}
                 Ok(items)=>for item in items {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(&item.filename).on_hover_text(item.findings.iter().map(|f|f.message.as_str()).collect::<Vec<_>>().join("\n"));
@@ -492,9 +492,9 @@ impl App {
                             change=Some(audit::restore_quarantined_mod(game,&item.id));
                         }
                         if self.ex.delete_id.as_ref()==Some(&item.id){
-                            if ui.small_button("Excluir definitivamente").clicked(){change=Some(audit::delete_quarantined_mod(game,&item.id));}
+                            if ui.small_button(crate::i18n::tr("Excluir definitivamente", "Delete permanently")).clicked(){change=Some(audit::delete_quarantined_mod(game,&item.id));}
                             if ui.small_button(tr("Cancelar", "Cancel")).clicked(){self.ex.delete_id=None;}
-                        }else if ui.small_button("Excluir").clicked(){self.ex.delete_id=Some(item.id.clone());}
+                        }else if ui.small_button(crate::i18n::tr("Excluir", "Delete")).clicked(){self.ex.delete_id=Some(item.id.clone());}
                     });
                 }
             }

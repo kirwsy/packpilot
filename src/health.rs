@@ -9,8 +9,25 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 
+#[derive(Clone, Debug, Serialize)]
+pub struct VersionConflict {
+    pub owner: String,
+    pub dependency: String,
+    pub required: String,
+    pub installed: String,
+}
+
+impl VersionConflict {
+    pub fn message(&self) -> String {
+        crate::i18n::fmt!("{} requer {} {}. Versão instalada: {}.",
+            "{} requires {} {}. Installed version: {}.",
+            self.owner, self.dependency, self.required, self.installed)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct HealthReport {
+    pub version_conflicts: Vec<VersionConflict>,
     pub score: u8,
     pub mod_count: usize,
     pub disabled_count: usize,
@@ -31,6 +48,7 @@ impl HealthReport {
             "disabledCount": self.disabled_count,
             "loader": self.loader,
             "issues": self.issues,
+            "versionConflicts": self.version_conflicts,
             "warnings": self.warnings,
             "fpsSuggestions": self.fps_suggestions.iter().map(|(m, r)| json!({"mod": m, "reason": r})).collect::<Vec<_>>(),
             "summary": self.summary,
@@ -500,13 +518,17 @@ pub fn inspect_pack(game_dir:&Path,loader_hint:Option<&str>,parsed:&mut Vec<JarM
 
     let mut issues: Vec<String> = vec![];
     let mut warnings: Vec<String> = vec![];
+    let mut version_conflicts = Vec::new();
 
     for jar in &jars {
         for (id,range,fabric) in &jar.ranges {
             if *fabric != matches!(loader.as_str(),"fabric"|"quilt") || !jar.depends_for(&loader).contains(id){continue;}
             if let Some(lib)=jars.iter().find(|j|j.mod_ids.len()==1 && j.mod_ids.contains(id)) {
                 if accepts_version(&lib.version,range)==Some(false){
-                    issues.push(format!("{} requer {id} {range}. Versão instalada: {}.",jar.file,lib.version));
+                    let conflict = VersionConflict { owner: jar.file.clone(), dependency: id.clone(),
+                        required: range.clone(), installed: lib.version.clone() };
+                    issues.push(conflict.message());
+                    version_conflicts.push(conflict);
                 }
             }
         }
@@ -514,16 +536,16 @@ pub fn inspect_pack(game_dir:&Path,loader_hint:Option<&str>,parsed:&mut Vec<JarM
     // 1. Duplicate mod IDs
     for (id, files) in &id_to_files {
         if files.len() > 1 && !BUILTIN_IDS.contains(&id.as_str()) {
-            issues.push(format!("Mod duplicado \"{id}\": aparece em {} arquivos ({}). Remova a cópia mais antiga.", files.len(), files.join(", ")));
+            issues.push(crate::i18n::fmt!("Mod duplicado \"{id}\": aparece em {} arquivos ({}). Remova a cópia mais antiga.", "Duplicate mod \"{id}\" in {} files ({}). Remove the older copy.", files.len(), files.join(", ")));
         }
     }
 
     // 2. Wrong-loader jars
     for j in &jars {
         if loader == "fabric" && !j.has_fabric && (j.has_forge || j.has_neoforge) {
-            issues.push(format!("\"{}\" é de Forge/NeoForge, mas este perfil usa Fabric.", j.file));
+            issues.push(crate::i18n::fmt!("\"{}\" é de Forge/NeoForge, mas este perfil usa Fabric.", "\"{}\" requires Forge/NeoForge. This profile uses Fabric.", j.file));
         } else if (loader == "forge" || loader == "neoforge") && j.has_fabric && !j.has_forge && !j.has_neoforge {
-            issues.push(format!("\"{}\" é de Fabric, mas este perfil usa {}.", j.file, if loader == "neoforge" { "NeoForge" } else { "Forge" }));
+            issues.push(crate::i18n::fmt!("\"{}\" é de Fabric, mas este perfil usa {}.", "\"{}\" requires Fabric. This profile uses {}.", j.file, if loader == "neoforge" { "NeoForge" } else { "Forge" }));
         }
     }
 
@@ -536,7 +558,7 @@ pub fn inspect_pack(game_dir:&Path,loader_hint:Option<&str>,parsed:&mut Vec<JarM
                 continue;
             }
             if !all_present.contains(dep) && missing_reported.insert((owner.clone(), dep.clone())) {
-                issues.push(format!("Biblioteca faltando: \"{owner}\" precisa de \"{dep}\", que não está instalado."));
+                issues.push(crate::i18n::fmt!("Biblioteca faltando: \"{owner}\" precisa de \"{dep}\", que não está instalado.", "Missing library: \"{owner}\" requires \"{dep}\"."));
             }
         }
     }
@@ -548,7 +570,7 @@ pub fn inspect_pack(game_dir:&Path,loader_hint:Option<&str>,parsed:&mut Vec<JarM
         if matches!(loader.as_str(), "fabric" | "quilt") {
             for other in &j.conflicts {
                 if other != &owner && all_present.contains(other) && !j.breaks.contains(other) {
-                    warnings.push(format!("{owner} declara possível incompatibilidade com {other}. É um aviso do Fabric."));
+                    warnings.push(crate::i18n::fmt!("{owner} declara possível incompatibilidade com {other}. É um aviso do Fabric.", "{owner} reports a potential incompatibility with {other}. This is a Fabric warning."));
                 }
             }
         }
@@ -556,7 +578,7 @@ pub fn inspect_pack(game_dir:&Path,loader_hint:Option<&str>,parsed:&mut Vec<JarM
             if brk != &owner && all_present.contains(brk) && !BUILTIN_IDS.contains(&brk.as_str()) {
                 let pair = if owner < *brk { (owner.clone(), brk.clone()) } else { (brk.clone(), owner.clone()) };
                 if conflict_seen.insert(pair) {
-                    issues.push(format!("Conflito declarado: \"{owner}\" é incompatível com \"{brk}\"."));
+                    issues.push(crate::i18n::fmt!("Conflito declarado: \"{owner}\" é incompatível com \"{brk}\".", "Declared conflict: \"{owner}\" is incompatible with \"{brk}\"."));
                 }
             }
         }
@@ -572,7 +594,9 @@ pub fn inspect_pack(game_dir:&Path,loader_hint:Option<&str>,parsed:&mut Vec<JarM
     ];
     for (a, b, msg) in known_conflicts {
         if all_present.contains(*a) && all_present.contains(*b) {
-            issues.push((*msg).to_string());
+            issues.push(if crate::i18n::ui_language() == crate::i18n::Lang::En {
+                format!("Known conflict between {a} and {b}. Choose one of these mods.")
+            } else { (*msg).to_string() });
         }
     }
 
@@ -673,6 +697,7 @@ pub fn inspect_pack(game_dir:&Path,loader_hint:Option<&str>,parsed:&mut Vec<JarM
 
     *parsed=jars;
     HealthReport {
+        version_conflicts,
         score,
         mod_count: parsed.len(),
         disabled_count,
@@ -689,6 +714,23 @@ pub fn inspect_pack(game_dir:&Path,loader_hint:Option<&str>,parsed:&mut Vec<JarM
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn dependency_requirement_is_not_a_loader_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let mods = dir.path().join("mods");
+        std::fs::create_dir(&mods).unwrap();
+        make_fabric_jar(&mods.join("CameraOverhaul-neoforge-1.jar"),
+            json!({"id":"camera", "depends":{"cloth_config":">=16.0.0"}}));
+        make_fabric_jar(&mods.join("cloth.jar"),json!({"id":"cloth_config","version":"15.0.140"}));
+        let report = check_modpack_health(dir.path(),Some("fabric"));
+        assert_eq!(report.version_conflicts.len(),1);
+        let c = &report.version_conflicts[0];
+        assert_eq!((&*c.dependency,&*c.required,&*c.installed),("cloth_config",">=16.0.0","15.0.140"));
+        assert!(crate::packs::analyze_crash("", &report).is_empty());
+        let hints = crate::packs::analyze_crash(&c.message(), &report);
+        assert!(hints.iter().all(|h| !h.cause.contains("loader")));
+    }
 
     fn make_fabric_jar(path: &Path, json_val: Value) {
         let f = std::fs::File::create(path).unwrap();

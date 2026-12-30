@@ -213,7 +213,7 @@ impl Panels {
                 } else if c.loader != "vanilla" {
                     ui.separator();
                     ui.collapsing(tr("Atualizar modpack do servidor", "Update server modpack"), |ui| {
-                        ui.label("Informe a pasta do modpack do cliente ou o arquivo .mrpack.");
+                        ui.label(crate::i18n::tr("Informe a pasta do modpack do cliente ou o arquivo .mrpack.", "Choose the client pack folder or a .mrpack file."));
                         ui.text_edit_singleline(&mut self.path);
                         ui.horizontal(|ui| {
                             if ui.button(tr("Escolher pasta", "Choose folder")).clicked() {
@@ -231,7 +231,7 @@ impl Panels {
                             }
                         });
                         if running {
-                            ui.label("Desligue o servidor para atualizar.");
+                            ui.label(crate::i18n::tr("Desligue o servidor para atualizar.", "Stop the server before updating."));
                         }
                         if ui
                             .add_enabled(
@@ -316,7 +316,7 @@ impl Panels {
             }
         });
         if running {
-            ui.small("Desligue o servidor para restaurar um backup.");
+            ui.small(crate::i18n::tr("Desligue o servidor para restaurar um backup.", "Stop the server before restoring a backup."));
         }
         match self
             .lists
@@ -518,7 +518,7 @@ impl Panels {
                         .on_hover_text(path);
                 }
             });
-        ui.small("Mods exclusivos do cliente são opcionais.");
+        ui.small(crate::i18n::tr("Mods exclusivos do cliente são opcionais.", "Client-only mods are optional."));
         if ui
             .add_enabled(selected.is_some(), Button::new(tr("Comparar mods", "Compare mods")))
             .clicked()
@@ -526,7 +526,7 @@ impl Panels {
             let root = PathBuf::from(&self.client);
             self.action(c, move |c| hosting::sync::compare(c, &root));
         }
-        ui.small("Revise scripts e configurações antes de compartilhar o pacote.");
+        ui.small(crate::i18n::tr("Revise scripts e configurações antes de compartilhar o pacote.", "Review scripts and settings before sharing this pack."));
         if ui.button(tr("Gerar pacote para amigos (.mrpack)", "Create a pack for friends (.mrpack)")).clicked() {
             self.action(c, |c| {
                 hosting::sync::export_pack(c, &serde_json::Value::Null)
@@ -537,7 +537,7 @@ impl Panels {
     fn chunky_panel(&mut self, ui: &mut Ui, c: &ServerCfg, running: bool) {
         if !self.chunky {
             if running {
-                ui.label("Desligue o servidor para instalar o Chunky.");
+                ui.label(crate::i18n::tr("Desligue o servidor para instalar o Chunky.", "Stop the server before installing Chunky."));
             }
             if ui
                 .add_enabled(!running, Button::new(tr("Instalar Chunky (Modrinth)", "Install Chunky (Modrinth)")))
@@ -548,10 +548,10 @@ impl Panels {
             return;
         }
         if hosting::handle(&c.dir).state() != State::Online {
-            ui.label("Chunky instalado. Ligue o servidor para preparar o terreno.");
+            ui.label(crate::i18n::tr("Chunky instalado. Ligue o servidor para preparar o terreno.", "Chunky is installed. Start the server to generate terrain."));
             return;
         }
-        ui.small("Raios maiores exigem mais espaço em disco e tempo de processamento.");
+        ui.small(crate::i18n::tr("Raios maiores exigem mais espaço em disco e tempo de processamento.", "Larger radii require more disk space and processing time."));
         ui.add(egui::Slider::new(&mut self.radius, 500..=5000).text(tr("Raio em blocos", "Radius in blocks")));
         ui.horizontal_wrapped(|ui| {
             for (label, action) in [

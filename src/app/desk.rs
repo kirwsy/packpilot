@@ -31,19 +31,19 @@ enum Action {
 impl Action {
     fn label(&self) -> String {
         match self {
-            Self::Install(b) => format!("Instalar {} em {}/. Um backup será criado antes da instalação.{}", b.file,b.folder,
-                if b.folder=="mods" {" As dependências obrigatórias serão verificadas. Use o reparo em Diagnóstico para resolver pendências."}else{""}),
-            Self::Mark => "Registrar os mods e configurações atuais como a última sessão que funcionou. Faça isso após jogar com sucesso.".into(),
-            Self::Revert(..) => "Guardar o estado atual e restaurar os mods e configurações da sessão funcional. Mundos e versão do launcher ficam intactos.".into(),
+            Self::Install(b) => crate::i18n::fmt!("Instalar {} em {}/. Um backup será criado antes da instalação.{}", "Install {} in {}/. A backup will be created before installation.{}", b.file,b.folder,
+                if b.folder=="mods" {tr(" As dependências obrigatórias serão verificadas. Use o reparo em Diagnóstico para resolver pendências.", " Required dependencies will be checked. Use Diagnostics to fix missing ones.")}else{""}),
+            Self::Mark => tr("Registrar os mods e configurações atuais como a última sessão que funcionou. Faça isso após jogar com sucesso.", "Save the current mods and settings as the last working session after testing the game.").into(),
+            Self::Revert(..) => tr("Guardar o estado atual e restaurar os mods e configurações da sessão funcional. Mundos e versão do launcher ficam intactos.", "Back up the current state and restore the last working mods and settings. Worlds and launcher version stay unchanged.").into(),
             Self::Tune(i) => {
                 let (name,v) = packs::PRESETS[*i];
                 format!("{name} · options.txt\nRenderização {} chunks  ·  Simulação {}  ·  {} FPS\nGráficos {}  ·  Partículas {}. Feche o jogo antes de aplicar.",v[0],v[1],v[4],if v[2]==0 {"rápidos"}else{"detalhados"},["todas","reduzidas","mínimas"][v[3] as usize])
             }
-            Self::Undo(c) => format!("Desfazer apenas esta alteração · {}",c.title),
-            Self::Repair => "Salvar um backup e buscar as bibliotecas ausentes. O reparo pode atualizar o NeoForge do perfil.".into(),
-            Self::Copy(p,set) => format!("Duplicar em {} sem mundos, contas ou logs. Desativar na cópia: {}.",p.display(), if set.is_empty(){"nenhum mod".into()}else{set.iter().cloned().collect::<Vec<_>>().join(", ")}),
-            Self::World(w,restore) => format!("{} · {}. Feche o jogo antes de continuar.", if *restore {"Restaurar o último backup como um novo mundo"}else{tr("Salvar backup individual", "Save individual backup")},w.display()),
-            Self::Update(list) => format!("Criar backup e atualizar {} mods\n{}",list.len(),list.iter().map(|u|format!("{} → {}",u.old_filename,u.new_filename)).collect::<Vec<_>>().join("\n")),
+            Self::Undo(c) => crate::i18n::fmt!("Desfazer apenas esta alteração · {}", "Undo this change only · {}",c.title),
+            Self::Repair => tr("Salvar um backup e buscar as bibliotecas ausentes. O reparo pode atualizar o NeoForge do perfil.", "Back up this profile and find missing libraries. This may update NeoForge.").into(),
+            Self::Copy(p,set) => crate::i18n::fmt!("Duplicar em {} sem mundos, contas ou logs. Desativar na cópia: {}.", "Duplicate in {} without worlds, accounts or logs. Disable in the copy: {}.",p.display(), if set.is_empty(){tr("nenhum mod", "no mods").into()}else{set.iter().cloned().collect::<Vec<_>>().join(", ")}),
+            Self::World(w,restore) => crate::i18n::fmt!("{} · {}. Feche o jogo antes de continuar.", "{} · {}. Close the game before continuing.", if *restore {tr("Restaurar o último backup como um novo mundo", "Restore the last backup as a new world")}else{tr("Salvar backup individual", "Save individual backup")},w.display()),
+            Self::Update(list) => crate::i18n::fmt!("Criar backup e atualizar {} mods\n{}", "Back up and update {} mods\n{}",list.len(),list.iter().map(|u|format!("{} → {}",u.old_filename,u.new_filename)).collect::<Vec<_>>().join("\n")),
         }
     }
     fn run(self,t:Target) -> Result<Reply,String> {
@@ -62,7 +62,7 @@ impl Action {
             Self::Repair => {
                 crate::backup::create_snapshot(root,"Antes do reparo")?;
                 let v=crate::libfix::complete_pack(root,Some(&t.mc),Some(&t.loader),&|_|{})?;
-                let msg=format!("Reparo · {} instaladas, {} pendentes",v["installed"].as_array().map_or(0,Vec::len),v["stillMissing"].as_array().map_or(0,Vec::len));
+                let msg=crate::i18n::fmt!("Reparo · {} instaladas, {} pendentes", "Repair · {} installed, {} pending",v["installed"].as_array().map_or(0,Vec::len),v["stillMissing"].as_array().map_or(0,Vec::len));
                 packs::note(root,msg.clone())?;
                 msg
             }
@@ -73,7 +73,7 @@ impl Action {
             }
             Self::Update(list) => {
                 let res=crate::updater::apply_updates(root,&root.join("mods"),&list)?;
-                format!("{} mods atualizados. Backup salvo.",res.updated_count)
+                crate::i18n::fmt!("{} mods atualizados. Backup salvo.", "{} mods updated. Backup saved.",res.updated_count)
             }
         };
         Ok(Reply::Done(msg))
@@ -94,8 +94,20 @@ pub(super) struct Desk {
     queued_log:bool, split: Vec<String>, testing: Vec<String>, group: BTreeSet<String>,
     pub launch_target: Option<String>,
     pub ask_ai: Option<(Target, String, usize)>,
+    pub check_updates_for: Option<PathBuf>,
+    inspect_owner: Option<String>,
+    needs_recovery: bool,
 }
 impl Desk {
+    pub(super) fn refresh_recovered(&mut self, root: &Path) {
+        if root == self.target.root {
+            self.needs_recovery = false;
+            self.confirm = None;
+            self.retry = None;
+            self.tab = Diagnose;
+            self.check();
+        }
+    }
     pub(super) fn review_catalog_file(&mut self, target: Target, build: Build) {
         self.go(target, Downloads, None);
         self.confirm = Some(Action::Install(build));
@@ -108,7 +120,11 @@ impl Desk {
         self.status=label.into();
         let (tx,rx)=channel();
         self.working=Some(rx);
-        std::thread::spawn(move || { let _=tx.send(f()); });
+        let language = crate::i18n::ui_language();
+        std::thread::spawn(move || {
+            crate::i18n::set_ui(language);
+            let _ = tx.send(f());
+        });
     }
     fn check(&mut self) {
         self.report=None;
@@ -150,11 +166,11 @@ impl Desk {
         match result {
             Err(e)=>self.status=e,
             Ok(Reply::WorldSaved(msg,list))=>{self.status=msg;self.worlds=Some(list);}
-            Ok(Reply::Shared(file,folder))=>{self.status=format!("ZIP pronto em {file}");self.zip_folder=Some(folder);}
+            Ok(Reply::Shared(file,folder))=>{self.status=crate::i18n::fmt!("ZIP pronto em {file}", "ZIP saved to {file}");self.zip_folder=Some(folder);}
             Ok(Reply::Scan(d))=>self.report=Some(d),
             Ok(Reply::Worlds(v))=>self.worlds=Some(v),
             Ok(Reply::Diff(v))=>self.differences=Some(v),
-            Ok(Reply::Copy(p))=>{self.status=format!("Cópia pronta em {}",p.display());self.copy=Some(p);self.reload();}
+            Ok(Reply::Copy(p))=>{self.status=crate::i18n::fmt!("Cópia pronta em {}", "Copy saved to {}",p.display());self.copy=Some(p);self.reload();}
             Ok(Reply::Installed(s,deps))=>{
                 self.status=s; self.missing=deps; self.retry=None;self.report=None;self.differences=None;
                 self.reload();refresh=true;
@@ -180,6 +196,7 @@ impl Desk {
     pub(super) fn dismiss(&mut self) -> bool { self.confirm.take().is_some() || self.dropped.take().is_some() }
     pub(super) fn go(&mut self,t:Target,tab:Tab,log:Option<PathBuf>) {
         if self.working.is_some(){return;}
+        self.needs_recovery = !t.root.as_os_str().is_empty() && crate::backup::interrupted(&t.root);
         if self.copy.as_ref()==Some(&t.root) && !self.split.is_empty(){
             self.trial=Some((self.target.clone(),self.split.clone(),self.group.clone(),t.root.clone()));
         }
@@ -230,11 +247,29 @@ impl Desk {
             let warnings = d.health.warnings.len();
             ui.heading(format!("{} {}   ·   {issues} {}   ·   {warnings} {}", d.files.len(),
                 if d.files.len() == 1 { tr("mod ativo", "active mod") } else { tr("mods ativos", "active mods") },
-                if issues == 1 { "problema" } else { "problemas" },
-                if warnings == 1 { "aviso" } else { "avisos" }));
-            for x in &d.health.issues {ui.colored_label(p.danger,x);}
+                if issues == 1 { tr("problema","issue") } else { tr("problemas","issues") },
+                if warnings == 1 { tr("aviso","warning") } else { tr("avisos","warnings") }));
+            for c in &d.health.version_conflicts {
+                ui.separator();
+                ui.colored_label(p.danger, crate::i18n::fmt!("Versão incompatível · {}", "Incompatible version · {}", c.dependency));
+                ui.label(crate::i18n::fmt!("Instalada  {}     Exigida  {}", "Installed  {}     Required  {}", c.installed, c.required));
+                ui.label(crate::i18n::fmt!("Exigida por {}", "Required by {}", c.owner));
+                ui.small(tr("Confirmado pelos arquivos do modpack", "Confirmed by modpack metadata"));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(tr("Verificar atualizações", "Check for updates")).clicked() {
+                        self.check_updates_for = Some(self.target.root.clone());
+                    }
+                    if ui.button(tr("Ver mod que exige a biblioteca", "View dependent mod")).clicked() {
+                        self.inspect_owner = Some(c.owner.clone());
+                    }
+                });
+            }
+            // The first entries are rendered above from structured version data.
+            for x in d.health.issues.iter().skip(d.health.version_conflicts.len()) {
+                ui.colored_label(p.danger, x);
+            }
             for x in &d.health.warnings {ui.label(x);}
-            if !d.unknown.is_empty(){ui.collapsing(format!("{} sem identificação",d.unknown.len()),|ui|{ui.label(d.unknown.join("\n"));});}
+            if !d.unknown.is_empty(){ui.collapsing(crate::i18n::fmt!("{} sem identificação", "{} unidentified",d.unknown.len()),|ui|{ui.label(d.unknown.join("\n"));});}
             if !d.hints.is_empty() {
                 ui.separator();
                 ui.strong(tr("Causas prováveis · análise local", "Likely causes · local analysis"));
@@ -277,15 +312,15 @@ impl Desk {
                     }
                 });
             }
-            if !d.suspects.is_empty(){ui.colored_label(p.accent,crate::i18n::fmt!("Citados nos erros · {}", "Mentioned in errors · {}",d.suspects.join(", ")));ui.small("São pistas, não uma causa comprovada.");}
+            if !d.suspects.is_empty(){ui.colored_label(p.accent,crate::i18n::fmt!("Citados nos erros · {}", "Mentioned in errors · {}",d.suspects.join(", ")));ui.small(crate::i18n::tr("São pistas, não uma causa comprovada.", "These are clues. Further testing is needed to confirm the cause."));}
             if !d.errors.is_empty(){ui.collapsing(tr("Trechos do log", "Log excerpts"),|ui|{ui.monospace(d.errors.join("\n"));});}
         });
         ui.add_space(10.0);
         card(ui,p,|ui|{
             ui.strong(tr("Última sessão funcional", "Last working session"));
-            if self.notes.good.is_empty(){ui.label("Após abrir e testar o jogo, marque esta configuração para poder voltar a ela.");}
+            if self.notes.good.is_empty(){ui.label(crate::i18n::tr("Após abrir e testar o jogo, marque esta configuração para poder voltar a ela.", "After testing the game, mark this setup as working so you can restore it later."));}
             else {
-                ui.label(format!("{}   ·   {} diferenças nos mods ativos",self.notes.loader,d.changes.len()));
+                ui.label(crate::i18n::fmt!("{}   ·   {} diferenças nos mods ativos", "{}   ·   {} changes in active mods",self.notes.loader,d.changes.len()));
                 if !d.changes.is_empty(){ui.collapsing(tr("O que mudou", "What changed"),|ui|{ui.label(d.changes.join("\n"));});}
                 if ui.button(tr("Voltar à sessão funcional", "Restore working session")).clicked(){self.confirm=Some(Action::Revert(self.notes.good.clone(), super::RestorePreview::start(&self.target.root, &self.notes.good)));}
             }
@@ -294,7 +329,7 @@ impl Desk {
         ui.add_space(10.0);
         card(ui,p,|ui|{
             ui.strong(tr("Isolar falha em cópias", "Isolate issue in copies"));
-            ui.label("Teste uma cópia sem o grupo indicado. Informe o resultado para dividir os suspeitos. O original não muda.");
+            ui.label(crate::i18n::tr("Teste uma cópia sem o grupo indicado. Informe o resultado para dividir os suspeitos. O original não muda.", "Test a copy with the selected group disabled. Report the result to narrow down the suspects. Your original stays intact."));
             if self.split.is_empty() && ui.button(tr("Separar suspeitos", "Split suspects")).clicked(){
                 self.split=if d.suspects.len()>1 {d.suspects.clone()}else{d.files.iter().map(|f|f.name.clone()).collect()};
                 self.copy=None;
@@ -310,14 +345,14 @@ impl Desk {
                         }
                     }
                 }
-                ui.label(format!("{} candidatos · {} desativados com dependentes",self.split.len(),self.group.len()));
-                if self.split.len()==1 {ui.strong(format!("Candidato para conferir · {}",self.split[0]));}
+                ui.label(crate::i18n::fmt!("{} candidatos · {} desativados com dependentes", "{} candidates · {} disabled including dependents",self.split.len(),self.group.len()));
+                if self.split.len()==1 {ui.strong(crate::i18n::fmt!("Candidato para conferir · {}", "Check this candidate · {}",self.split[0]));}
                 ui.collapsing(tr("Ver grupo", "View group"),|ui|{ui.label(self.group.iter().cloned().collect::<Vec<_>>().join("\n"));});
                 if ui.button(tr("Testar em uma cópia", "Test on a copy")).clicked(){
                     if let Some(path)=rfd::FileDialog::new().set_title(tr("Pasta onde criar o teste", "Test folder")).pick_folder(){ self.confirm=Some(Action::Copy(path,self.group.clone())); }
                 }
                 if self.copy.is_some() && self.split.len()>1 && self.split.iter().all(|f|self.group.contains(f)){
-                    ui.label("Estes mods dependem uns dos outros. Trate o grupo como um único candidato.");
+                    ui.label(crate::i18n::tr("Estes mods dependem uns dos outros. Trate o grupo como um único candidato.", "These mods depend on each other. Test them as a group."));
                 } else if self.copy.is_some() && self.split.len()>1 {
                     ui.horizontal_wrapped(|ui|{
                         if ui.button(tr("Funcionou sem o grupo", "Worked without the group")).clicked(){
@@ -335,7 +370,7 @@ impl Desk {
         });
     }
     fn memory(&mut self,ui:&mut egui::Ui,p:&Palette) {
-        ui.label("Estas notas acompanham as mensagens enviadas à IA neste pack.");
+        ui.label(crate::i18n::tr("Estas notas acompanham as mensagens enviadas à IA neste pack.", "These notes are included in AI requests for this modpack."));
         for (label,s) in [(tr("Objetivo e estilo", "Goal and style"),&mut self.notes.goal),(tr("Preferências", "Preferences"),&mut self.notes.preferences),(tr("Problemas e soluções", "Issues and fixes"),&mut self.notes.fixes)] {
             ui.strong(label);
             ui.add(egui::TextEdit::multiline(s).desired_rows(2).desired_width(f32::INFINITY).char_limit(1800));
@@ -349,7 +384,7 @@ impl Desk {
         }});
         ui.add_space(10.0);
         ui.strong(tr("Versões fixadas", "Pinned versions"));
-        ui.label(RichText::new("Mantém o arquivo atual ao procurar atualizações.").color(p.secondary));
+        ui.label(RichText::new(tr("Mantém o arquivo atual ao procurar atualizações.", "Keep the current file when checking for updates.")).color(p.secondary));
         ui.add(egui::TextEdit::singleline(&mut self.pin_filter).hint_text(tr("Filtrar arquivos", "Filter files")));
         let mut changed=false;
         if let Some(d)=&self.report {
@@ -398,12 +433,12 @@ impl Desk {
             }
             Worlds=>{
                 if ui.button(tr("Atualizar mundos", "Refresh worlds")).clicked(){self.worlds=None;self.switch(Worlds);}
-                ui.small("Feche o mundo no Minecraft antes de copiar ou hospedar.");
+                ui.small(crate::i18n::tr("Feche o mundo no Minecraft antes de copiar ou hospedar.", "Close the world in Minecraft before copying or hosting it."));
                 if let Some(folder)=&self.zip_folder {
                     if ui.button(tr("Abrir pasta do ZIP", "Open ZIP folder")).clicked(){minecraft::open_folder(folder);}
                 }
                 if let Some(list)=&mut self.worlds{
-                    if list.is_empty(){ui.label("Não há mundos locais com level.dat neste pack.");}
+                    if list.is_empty(){ui.label(crate::i18n::tr("Não há mundos locais com level.dat neste pack.", "No local worlds with level.dat were found in this pack."));}
                     for w in list{
                         ui.push_id(w.path.clone(), |ui| card(ui,p,|ui|{
                             ui.horizontal(|ui|{
@@ -417,8 +452,8 @@ impl Desk {
                                         ui.colored_label(p.accent,&w.mode);
                                         if w.hardcore {ui.colored_label(p.danger,"Hardcore");}
                                     });
-                                    ui.small(format!("Pasta {}  ·  Minecraft {}  ·  {}",w.folder,w.version,format_size(w.size)));
-                                    ui.label(format!("Última partida {}  ·  {} backups",crate::backup::format_age(w.last),w.backups));
+                                    ui.small(crate::i18n::fmt!("Pasta {}  ·  Minecraft {}  ·  {}", "Folder {}  ·  Minecraft {}  ·  {}",w.folder,w.version,format_size(w.size)));
+                                    ui.label(crate::i18n::fmt!("Última partida {}  ·  {} backups", "Last played {}  ·  {} backups",crate::backup::format_age(w.last),w.backups));
                                 });
                             });
                             if let Some(seed)=w.seed {ui.horizontal_wrapped(|ui|{
@@ -436,7 +471,7 @@ impl Desk {
                 }
             }
             Compare=>{
-                ui.label("Compare os mods ativos por identificador, versão e SHA-256. O inventário exportado não inclui mundos nem caminhos pessoais.");
+                ui.label(crate::i18n::tr("Compare os mods ativos por identificador, versão e SHA-256. O inventário exportado não inclui mundos nem caminhos pessoais.", "Compare active mods by ID, version and SHA-256. The exported inventory excludes worlds and personal paths."));
                 ui.horizontal_wrapped(|ui|{
                     let t=self.target.clone();
                     if ui.button(tr("Exportar inventário", "Export inventory")).clicked(){
@@ -466,9 +501,9 @@ impl Desk {
                 });
                 if let Some(d)=&self.differences{
                     let lines=d.lines();
-                    ui.strong(format!("{} diferenças",lines.len()));
+                    ui.strong(crate::i18n::fmt!("{} diferenças", "{} differences",lines.len()));
                     if !d.missing_here.is_empty(){
-                        if d.local.is_none(){ui.small("A consulta envia ao Modrinth apenas os hashes dos mods faltantes.");}
+                        if d.local.is_none(){ui.small(crate::i18n::tr("A consulta envia ao Modrinth apenas os hashes dos mods faltantes.", "Only the hashes of missing mods are sent to Modrinth."));}
                         if ui.button(tr("Sincronizar faltantes", "Sync missing mods")).clicked(){self.sync=Some(d.clone())}
                     }
                     egui::ScrollArea::vertical()
@@ -484,7 +519,7 @@ impl Desk {
             }
             Downloads=>{
                 if !self.missing.is_empty() {
-                    ui.label(format!("Bibliotecas obrigatórias ausentes · {}",self.missing.join(", ")));
+                    ui.label(crate::i18n::fmt!("Bibliotecas obrigatórias ausentes · {}", "Missing required libraries · {}",self.missing.join(", ")));
                     if ui.button(tr("Corrigir bibliotecas ausentes", "Fix missing libraries")).clicked(){self.confirm=Some(Action::Repair);}
                     ui.separator();
                 }
@@ -494,7 +529,7 @@ impl Desk {
                     if self.failure && ui.button(tr("Tentar novamente", "Try again")).clicked(){self.confirm=Some(a.clone());}
                 }
                 let downloads=crate::http::transfers();
-                if downloads.is_empty(){ui.label("Nenhuma transferência registrada ainda.");}
+                if downloads.is_empty(){ui.label(crate::i18n::tr("Nenhuma transferência registrada ainda.", "No transfers yet."));}
                 for row in downloads {
                     ui.label(format!("{}  ·  {}  ·  {}/s  ·  {}",row.name,format_size(row.bytes),format_size(row.rate),row.state));
                     if row.total>0 {ui.add(egui::ProgressBar::new(row.bytes as f32/row.total as f32).show_percentage());}
@@ -569,7 +604,7 @@ impl App {
             let mut close=false;
             egui::Window::new(tr("Arquivo recebido", "File received")).collapsible(false).anchor(egui::Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
                 ui.label(file.display().to_string());
-                ui.label("Importar como modpack ou enviar para análise no chat?");
+                ui.label(crate::i18n::tr("Importar como modpack ou enviar para análise no chat?", "Import this modpack or attach it to the chat for analysis?"));
                 ui.horizontal(|ui|{
                     if ui.add_enabled(self.import_pack_rx.is_none(),egui::Button::new(tr("Importar pack", "Import pack"))).clicked(){
                         self.desk.import=Some(file.clone());self.view=View::Installed;close=true;
@@ -631,7 +666,7 @@ impl App {
         if let Some(t)=last {
             card(ui,p,|ui|{
                 ui.horizontal_wrapped(|ui|{
-                    ui.strong(format!("Continuar · {}",t.name));
+                    ui.strong(crate::i18n::fmt!("Continuar · {}", "Continue · {}",t.name));
                     if ui.button(tr("Jogar", "Play")).clicked(){self.desk.go(t.clone(),Diagnose,None);self.view=View::Desk;}
                     if ui.button(tr("+ Adicionar mods", "+ Add mods")).clicked(){self.open_catalog(Some(t.clone()),String::new(),false);}
                     if ui.button(tr("Diagnosticar", "Diagnose")).clicked(){self.desk.go(t.clone(),Diagnose,None);self.view=View::Desk;}
@@ -663,7 +698,7 @@ impl App {
                 d.split=candidates;d.group=disabled;d.copy=Some(path);
                 return;
             }
-            let ready=!busy && d.confirm.is_none() && !t.root.as_os_str().is_empty();
+            let ready=!busy && !d.needs_recovery && d.confirm.is_none() && !t.root.as_os_str().is_empty();
             let tex=self.detection.as_ref().and_then(|det|det.profiles.iter().find(|pr|Target::from(pr).root==t.root))
                 .and_then(|pr|self.pack_icons.get(&Self::pack_icon_key(pr))).and_then(Option::as_ref).cloned();
             let pill=|label:&str,active:bool|egui::Button::new(RichText::new(label).size(13.0)
@@ -714,9 +749,16 @@ impl App {
                 ui.colored_label(if d.failure{p.danger}else{p.accent},&d.status);
             });}
             if d.target.root.as_os_str().is_empty() && d.tab!=Downloads{
-                ui.label("Escolha um pack acima ou abra uma pasta em Meus modpacks.");return;
+                ui.label(crate::i18n::tr("Escolha um pack acima ou abra uma pasta em Meus modpacks.", "Choose a pack above or open a folder in My modpacks."));return;
             }
             if t.root!=d.target.root {return;}
+            if d.needs_recovery {
+                ui.colored_label(p.danger, tr("Uma operação foi interrompida neste perfil.", "An operation was interrupted in this profile."));
+                if ui.button(tr("Revisar recuperação","Review recovery")).clicked(){
+                    self.request_recovery(&t.root);
+                }
+                return;
+            }
             if d.tab==Diagnose {self.support_button(ui);}
             if busy && d.tab==Diagnose{
                 card(ui,&p,|ui|{
@@ -749,6 +791,11 @@ impl App {
         if let Some(diff)=d.sync.take(){self.kits.sync(d.target.clone(),diff);}
         d.preview(ui,&p);
         let ask_ai = d.ask_ai.take();
+        if d.check_updates_for.is_some() || d.inspect_owner.is_some() {
+            open = Some(t.clone());
+            self.installed_filter = d.inspect_owner.take().unwrap_or_default();
+            self.installed_state_filter = ModStateFilter::All;
+        }
         if launch {d.play=Some(t.path());open=Some(t);}
         if let Some(target)=open{self.select_target(&target);}
         self.desk=d;
@@ -823,6 +870,43 @@ pub(super) fn diagnose_ai_prompt(t: &Target, d: &Diagnosis) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_renders_the_confirmed_dependency_in_both_languages() {
+        let ctx = egui::Context::default();
+        let mut desk = Desk::default();
+        let mut health = crate::health::HealthReport::default();
+        let conflict = crate::health::VersionConflict {
+            owner: "CameraOverhaul-neoforge.jar".into(), dependency: "cloth_config".into(),
+            required: ">=16.0.0".into(), installed: "15.0.140".into()
+        };
+        health.issues.push(conflict.message());
+        health.version_conflicts.push(conflict);
+        desk.report = Some(Diagnosis {
+            hints: packs::analyze_crash("", &health), health, files: vec![], changes: vec![],
+            suspects: vec![], errors: vec![], unknown: vec![]
+        });
+        for (lang, button, wrong) in [(Lang::PtBr,"Verificar atualizações","loader pode estar"),
+                                       (Lang::En,"Check for updates","loader may be")] {
+            crate::i18n::set_ui(lang);
+            let out = ctx.run(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.,720.))),
+                ..Default::default()
+            }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| desk.diagnostic(ui,&Palette::for_settings(true,false)));
+            });
+            let labels = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            }).collect::<Vec<_>>().join("\n");
+            for expected in [button,"15.0.140",">=16.0.0","cloth_config","CameraOverhaul-neoforge.jar"] {
+                assert!(labels.contains(expected), "{expected} absent from {labels}");
+            }
+            assert!(!labels.contains(wrong));
+            assert_eq!(labels.matches("cloth_config").count(),1);
+        }
+        crate::i18n::set_ui(Lang::PtBr);
+    }
 
     #[test]
     fn diagnose_prompt_summarizes_issues_suspects_changes_and_logs() {

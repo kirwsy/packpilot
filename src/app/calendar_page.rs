@@ -1344,7 +1344,7 @@ impl App {
                                     ui.add_space(6.0);
 
                                     if items.is_empty() && self.cal.relevant_only {
-                                        ui.small("Nenhum projeto nesta página corresponde aos filtros.");
+                                        ui.small(crate::i18n::tr("Nenhum projeto nesta página corresponde aos filtros.", "No projects on this page match your filters."));
                                     } else if items.is_empty() && self.cal.modrinth_only {
                                         ui.label(RichText::new("Nenhum projeto do Modrinth nesta página — use \"Carregar mais\" ou desative \"Só Modrinth\".").size(12.0).color(p.muted));
                                         ui.add_space(6.0);

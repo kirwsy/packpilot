@@ -1017,7 +1017,7 @@ impl App {
                     login_change = Some(login);
                 }
                 ui.horizontal(|ui| {
-                    ui.label("Endereço para os amigos (Playit ou outro)");
+                    ui.label(crate::i18n::tr("Endereço para os amigos (Playit ou outro)", "Address for friends (Playit or another service)"));
                     ui.add(egui::TextEdit::singleline(&mut e.public_address).hint_text("ex.: algo.joinmc.link").desired_width(240.0));
                 });
                 ui.add_space(6.0);
@@ -1207,7 +1207,7 @@ impl App {
                     if ui.button(tr("Copiar IPv6", "Copy IPv6")).clicked() { ui.ctx().copy_text(addr); }
                 });
             }
-            if d["historyError"] == true { ui.label("Não consegui salvar o histórico desta verificação."); }
+            if d["historyError"] == true { ui.label(crate::i18n::tr("Não consegui salvar o histórico desta verificação.", "Could not save the results of this check.")); }
             let listener = &d["listener"];
             egui::Grid::new("net_grid").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
                 let row = |ui: &mut egui::Ui, k: &str, v: String, c: Option<Color32>| {
@@ -1378,7 +1378,7 @@ impl App {
         card(ui,p,|ui| {
             ui.collapsing("Histórico da rede · últimas 10 verificações", |ui| {
                 let rows = self.srv.history.get_or_insert_with(net::v2::history);
-                if rows.is_empty() { ui.label("Ainda não há verificações salvas."); }
+                if rows.is_empty() { ui.label(crate::i18n::tr("Ainda não há verificações salvas.", "No checks saved yet.")); }
                 for row in rows {
                     let flag = |key:&str| match row[key].as_bool() {Some(true)=>"sim",Some(false)=>"não",None=>"—"};
                     let nat = match row["verdict"].as_str() {Some("cgnat")=>"CGNAT",Some("router_ok")=>tr("Sem CGNAT", "No CGNAT"),Some("double_nat")=>tr("NAT duplo", "Double NAT"),_=>tr("NAT indefinido", "Unknown NAT")};
@@ -1387,7 +1387,7 @@ impl App {
                     ui.small(format!("UPnP {} · Firewall {} · Escuta local {} · Acesso externo {}",flag("upnp"),flag("firewall"),flag("listening"),flag("reachable")));
                     ui.separator();
                 }
-                ui.small("Um traço indica que o resultado não está disponível. O teste de fora é manual.");
+                ui.small(crate::i18n::tr("Um traço indica que o resultado não está disponível. O teste de fora é manual.", "A dash means no result is available. Run the external test manually."));
             });
         });
         // Playit
@@ -1397,7 +1397,7 @@ impl App {
             ui.strong(tr("Mundo aberto para LAN", "World open to LAN"));
             if ui.button(tr("Jogar sem servidor com e4mc", "Play without a server using e4mc")).clicked() { self.srv.tab = SrvTab::Lan; }
             ui.strong(tr("Rede privada com Tailscale ou ZeroTier", "Private network with Tailscale or ZeroTier"));
-            ui.label("Instalem o mesmo aplicativo, entrem na mesma rede e autorizem os dispositivos dos amigos. Compartilhe o IP da rede privada com a porta do servidor.");
+            ui.label(crate::i18n::tr("Instalem o mesmo aplicativo, entrem na mesma rede e autorizem os dispositivos dos amigos. Compartilhe o IP da rede privada com a porta do servidor.", "Install the same app, join the same network and approve your friends' devices. Share the private IP and server port."));
             for addr in d["mesh"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 ui.monospace(format!("{addr}:{port}"));
             }
@@ -1559,11 +1559,11 @@ impl App {
                 if self.srv.closing {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().color(p.accent));
-                        ui.label("Salvando o mundo e desligando o servidor…");
+                        ui.label(crate::i18n::tr("Salvando o mundo e desligando o servidor…", "Saving the world and stopping the server…"));
                     });
                     return;
                 }
-                ui.label("Um servidor está ligado neste computador. Se o Packpilot fechar, o servidor desliga e os amigos caem.");
+                ui.label(crate::i18n::tr("Um servidor está ligado neste computador. Se o Packpilot fechar, o servidor desliga e os amigos caem.", "Closing Packpilot will stop this local server and disconnect all players."));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.add(primary(tr("Minimizar (servidor continua)", "Minimize (keep server running)"), &p)).clicked() {

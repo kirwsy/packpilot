@@ -1,5 +1,6 @@
 //! The tools the AI can call, their descriptions and how each one runs.
 
+mod pack;
 use crate::ai::ToolDef;
 use crate::minecraft::{self, Env, LauncherPrefs};
 use crate::modrinth;
@@ -44,6 +45,11 @@ const TYPE_ENUM: [&str; 4] = ["mod", "shader", "resourcepack", "modpack"];
 pub fn definitions() -> Vec<ToolDef> {
     let d = |name: &'static str, description: &str, schema: Value| ToolDef { name, description: description.to_string(), schema };
     vec![
+        d("read_pack_memory","Read pack goal, preferences, fixes, pinned mods, last working session and recent events.",obj(json!({"game_dir":{"type":"string"}}),&["game_dir"])),
+        d("update_pack_memory","Replace only supplied notes. Pin/unpin exact .jar filenames.",obj(json!({"game_dir":{"type":"string"},"goal":{"type":"string"},"preferences":{"type":"string"},"fixes":{"type":"string"},"pin_mods":{"type":"array","items":{"type":"string"}},"unpin_mods":{"type":"array","items":{"type":"string"}}}),&["game_dir"])),
+        d("run_pack_diagnosis","Check pack health, changes, crash hints, suspects and errors. Optional log_path under logs or crash-reports.",obj(json!({"game_dir":{"type":"string"},"loader":{"type":"string"},"log_path":{"type":"string"}}),&["game_dir"])),
+        d("undo_pack_change","List reversible events first (list_only). Undo by index and/or exact title, respecting pins and file hashes.",obj(json!({"game_dir":{"type":"string"},"event_index":{"type":"integer","minimum":0},"title":{"type":"string"},"list_only":{"type":"boolean"}}),&["game_dir"])),
+        d("apply_graphics_preset","Back up and apply a graphics profile to options.txt.",obj(json!({"game_dir":{"type":"string"},"preset":{"type":"string","enum":["fps","equilibrio","qualidade"]}}),&["game_dir","preset"])),
         d("detect_minecraft_path", "Find the user's Minecraft launcher folder. Returns launcher ('official' or 'prism'), minecraftDir (pass it as minecraft_path to other tools), exists and launcherProfilesExists (official launcher: false means Minecraft was never started; Fabric can't be installed until they open the launcher and play vanilla once).", obj(json!({}), &[])),
         d("detect_mod_loaders", "List the user's loader profiles (Fabric, Forge, NeoForge, Quilt) with each profile's own modsDir, shaderpacksDir and resourcepacksDir. Install into the matching profile's folders.", obj(json!({"minecraft_path": {"type": "string", "description": "minecraftDir from detect_minecraft_path."}}), &["minecraft_path"])),
         d("install_fabric_loader", "Set up the Fabric loader for a Minecraft version as its own profile (official launcher) or instance (Prism). Uses Fabric's latest stable loader. Safe to call again. Returns the new profile's modsDir, shaderpacksDir and resourcepacksDir. pack_name makes a separate named profile for a custom pack.", obj(json!({
@@ -475,6 +481,7 @@ fn need_dir(args: &Value, key: &str) -> Result<String, String> {
 /// tool only after the person says yes there (the AI's word alone is not enough).
 #[derive(Clone, Debug)]
 pub enum Confirmation {
+    Plan { actions: Vec<(String,String)>, selected: Vec<bool> },
     Edit { destination:String, action:String, details:String },
     DeleteModpack(minecraft::DeleteModpackSurvey),
 }
@@ -483,6 +490,7 @@ impl Confirmation {
     /// One line for the developer `--ask` check.
     pub fn summary(&self) -> String {
         match self {
+            Confirmation::Plan { actions,.. } => actions.iter().map(|(a,d)|format!("{a} · {d}")).collect::<Vec<_>>().join("\n"),
             Confirmation::Edit { destination,action,.. } => format!("{action} · {destination}"),
             Confirmation::DeleteModpack(s) => {
                 format!("excluir \"{}\" em {} ({:.0} MB, {} mundo(s))", s.name, s.delete_root, s.size_mb(), s.worlds.len())
@@ -500,7 +508,7 @@ pub fn confirmation_for(name: &str, args: &Value, ctx: &ToolCtx) -> Option<Confi
             let survey = minecraft::survey_delete_modpack(&ctx.env(), Path::new(&gd));
             survey.can_delete.then_some(Confirmation::DeleteModpack(survey))
         }
-        _ if name!="update_mods" && changes_pack(name,args) => {
+        _ if !matches!(name,"update_mods"|"delete_modpack") && changes_pack(name,args) => {
             let destination=pack_root(args).map(|p|p.display().to_string()).unwrap_or_else(||"Instalação do Minecraft".into());
             let details=serde_json::to_string_pretty(args).unwrap_or_default();
             Some(Confirmation::Edit { destination, action:label(name,args), details })
@@ -511,12 +519,14 @@ pub fn confirmation_for(name: &str, args: &Value, ctx: &ToolCtx) -> Option<Confi
 
 pub fn changes_pack(name:&str,args:&Value)->bool {
     match name {
-        "update_mods" => args["confirmed"]==true,
+        "delete_modpack"|"update_mods"|"import_mrpack"|"install_curseforge_modpack" => args["confirmed"]==true,
+        "update_pack_memory"|"apply_graphics_preset"=>true,
+        "undo_pack_change"=>args["list_only"]!=true && (args["event_index"].is_u64() || !arg(args,"title").is_empty()),
         "restore_removed_files"=>!arg(args,"removal_id").is_empty(),
         "remove_mods"|"remove_shaderpack"|"remove_resourcepack"|"download_mod"|"download_shaderpack"|
         "download_resourcepack"|"edit_game_config"|"set_shader_options"|"set_minecraft_ram"|"set_neoforge_version"|
         "write_quests"|"write_ftb_quests"|"edit_quest"|"complete_modpack"|"install_curseforge_mod"|"install_lan_mod"|
-        "import_mrpack"|"install_curseforge_modpack"|"install_fabric_loader"|"install_forge_loader"|"install_neoforge_loader"=>true,
+        "install_fabric_loader"|"install_forge_loader"|"install_neoforge_loader"=>true,
         _=>false,
     }
 }
@@ -536,7 +546,7 @@ pub fn pack_root(args:&Value)->Option<std::path::PathBuf>{
 pub fn declined_result(name: &str) -> Value {
     json!({
         "success": false,
-        "declinedByUser": true,
+        "declinedByUser": true, "cancelled": true,
         "error": "Cancelado por você na janela de confirmação: nada foi alterado.",
         "next": format!("The user said NO in the app's confirmation window, so nothing was done. Tell them nothing was deleted and do not call {name} with confirmed:true again unless they ask for it again.")
     })
@@ -587,6 +597,7 @@ pub fn call_with_preview(
     review_update: &dyn Fn(Confirmation)->bool,
 ) -> Result<Value, String> {
     match name {
+        "read_pack_memory"|"update_pack_memory"|"run_pack_diagnosis"|"undo_pack_change"|"apply_graphics_preset"=>pack::call(name,args,ctx),
         "detect_minecraft_path" => Ok(minecraft::detect_minecraft_path(&ctx.env())),
         "detect_mod_loaders" => Ok(minecraft::detect_profiles(&ctx.env_for(Some(arg(args, "minecraft_path")))).to_json()),
         "install_fabric_loader" => {
@@ -913,6 +924,12 @@ pub fn label(name: &str, args: &Value) -> String {
     let n = arg(args, "name");
     let what = if n.is_empty() { None } else { Some(n) };
     match name {
+        "read_pack_memory"=>"Lendo a memória do modpack".into(),
+        "update_pack_memory"=>"Atualizando a memória do modpack".into(),
+        "run_pack_diagnosis"=>"Verificando a saúde do modpack".into(),
+        "undo_pack_change" if !changes_pack(name,args)=>"Listando alterações reversíveis".into(),
+        "undo_pack_change"=>"Desfazendo uma alteração do modpack".into(),
+        "apply_graphics_preset"=>format!("Aplicando perfil gráfico · {}",arg(args,"preset")),
         "detect_minecraft_path" => "Procurando o seu Minecraft".into(),
         "detect_mod_loaders" => "Vendo suas instalações com mods".into(),
         "install_fabric_loader" => format!("Instalando o Fabric {}", arg(args, "mc_version")),
@@ -1037,6 +1054,10 @@ pub fn summarize(name: &str, ok: bool, result: &str) -> String {
         return e.chars().take(160).collect();
     }
     match name {
+        "read_pack_memory"=>"Memória carregada".into(),
+        "update_pack_memory"=>"Memória atualizada".into(),
+        "run_pack_diagnosis"=>format!("{} problemas e {} avisos",v["issues"].as_array().map_or(0,Vec::len),v["warnings"].as_array().map_or(0,Vec::len)),
+        "undo_pack_change"|"apply_graphics_preset"=>v["message"].as_str().unwrap_or("Histórico consultado").into(),
         "search_modrinth" => format!("{} resultado(s)", v["hits"].as_array().map(|a| a.len()).unwrap_or(0)),
         "browse_mod_calendar" => format!(
             "{} projeto(s) ({} na semana)",

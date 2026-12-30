@@ -576,14 +576,16 @@ impl App {
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
                             ui.set_width(body_w);
+                            let mut action=None;
                             let items = std::mem::take(&mut self.chats[ci].items);
                             for (k, item) in items.iter().enumerate() {
-                                if let Some(prompt) = self.draw_item(ui, 10_000 + k, item, p, body_w) {
+                                if let Some(prompt) = self.draw_item(ui, ci, k, item, p, body_w,&mut action) {
                                     send_prompt = Some(prompt);
                                 }
                                 ui.add_space(6.0);
                             }
                             self.chats[ci].items = items;
+                            if let Some(action) = action { self.replay(ci, action); }
                             if running_here {
                                 ui.horizontal(|ui| {
                                     ui.add(egui::Spinner::new().size(15.0).color(p.accent));
@@ -668,8 +670,8 @@ impl App {
             if self.show_ai_switcher {
                 if crate::cli::cli_spec(&self.settings.provider).is_some() {
                     self.picker_provider = self.settings.provider.clone();
-                } else if self.picker_provider.is_empty() {
-                    self.picker_provider = "cli_gemini".into();
+                } else {
+                    self.picker_provider = "__other".into();
                 }
                 self.picker_search.clear();
             }

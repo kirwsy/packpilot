@@ -36,6 +36,12 @@ O **Packpilot** é um aplicativo desktop nativo feito em Rust (`eframe`/`egui` +
 ## Funcionalidades
 
 ### 1. Início e Chat inteligente
+No chat principal e no chat do modpack, acompanhe a resposta enquanto a IA escreve. Use **Parar** para interromper, **Editar** para corrigir uma pergunta ou **Regenerar** para pedir outra resposta. Reenviar substitui a sequência da conversa a partir daquela pergunta, preserva anexos e mantém as alterações já feitas no jogo.
+
+Em **Configurações** ou na estrela do seletor de IA, escolha um modelo do **Ollama** ou do **LM Studio**. Clique em **Atualizar** depois de baixar ou carregar outro modelo.
+
+Quando a IA propõe duas ou mais alterações de uma vez, o **Plano da IA** permite conferir os detalhes, desmarcar ações e aplicar só as selecionadas. Exclusões de modpacks continuam exigindo confirmação própria.
+
 Descreva o que você quer em português (ou inglês) e o Packpilot executa as etapas automaticamente:
 - **Tela inicial redesenhada**: banner panorâmico em pixel art, 8 atalhos rápidos (*Waystones*, *Tecnologia*, *Shaders*, *Texturas*, *Corrigir crash*, *Mudar versão*, *Enviar mundo* e *Criar missões*), feed de mods populares e cartão **Continuar** para retomar seu último modpack.
 - **Mods, modpacks, shaders e pacotes de textura** buscados no **Modrinth** e no **CurseForge**, escolhendo a versão compatível com o seu Minecraft e baixando dependências obrigatórias automaticamente.
@@ -161,6 +167,14 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 
 ---
 
+## Novidades da versão 0.5.0
+
+- **Respostas em tempo real** nos dois chats, conforme o suporte do provedor. Se a conexão cair antes do primeiro trecho ou o serviço estiver temporariamente indisponível, o Packpilot tenta novamente até duas vezes.
+- **Editar e Regenerar** permitem retomar uma pergunta anterior com seus anexos.
+- **Modelos locais** aparecem automaticamente nas Configurações e no seletor rápido de IA.
+- **Plano da IA** reúne alterações para você aprovar, ajustar ou cancelar antes da execução.
+- **Cinco novas ferramentas** permitem consultar e atualizar a memória do pack, diagnosticar falhas, desfazer uma alteração registrada e aplicar um perfil gráfico com backup. Experimente pedir “O que mudou desde a última vez que funcionou?” ou “Aplique o perfil de FPS”. A reversão verifica o SHA-256 do arquivo e respeita os mods fixados.
+
 ## Novidades da versão 0.4.5
 
 - **Configs** reúne os arquivos do jogo e dos mods. Filtre por nome, edite campos ou use **Texto completo** e confira as linhas alteradas antes de salvar.
@@ -213,11 +227,11 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 ## Como usar
 
 ### Windows
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.4.5-windows-x64.exe`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.5.0-windows-x64.exe`** (ou o `.zip`).
 2. Abra o executável diretamente — não precisa instalar.
 
 ### macOS (Apple Silicon M1–M4 e Intel)
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.4.5-macos-universal.dmg`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.5.0-macos-universal.dmg`** (ou o `.zip`).
 2. Abra o `.dmg` e arraste o **Packpilot.app** para a pasta **Aplicativos** (*Applications*).
 3. Na primeira vez que abrir, se o macOS avisar sobre desenvolvedor não identificado, clique com o botão direito em **Packpilot.app** → **Abrir** → **Abrir** (ou em *Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim*).
 

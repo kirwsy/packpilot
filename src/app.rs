@@ -7,6 +7,8 @@
 mod calendar_page;
 mod catalog;
 mod chat;
+mod local_models;
+mod replay;
 mod desk;
 mod editors;
 mod kits;
@@ -287,7 +289,7 @@ struct Running {
 /// An AI request waiting for the person's yes or no on screen (see `agent::Event::Confirm`).
 struct PendingAiConfirm {
     request: crate::tools::Confirmation,
-    reply: std::sync::mpsc::Sender<bool>,
+    reply: std::sync::mpsc::Sender<Vec<bool>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -464,6 +466,8 @@ pub struct App {
     launch_status: Option<String>,
     pending_delete_pack: Option<minecraft::DeleteModpackSurvey>,
     delete_pack_rx: Option<Receiver<Result<serde_json::Value, String>>>,
+    local_discovery: std::collections::HashMap<&'static str,local_models::Discovery>,
+    streaming: bool,
     pending_ai_confirm: Option<PendingAiConfirm>,
     new_pack: Option<minecraft::NewPack>,
     import_pack_rx: Option<Receiver<Result<(serde_json::Value,minecraft::Detection), String>>>,
@@ -733,6 +737,8 @@ impl App {
             launch_status: None,
             pending_delete_pack: None,
             delete_pack_rx: None,
+            local_discovery:Default::default(),
+            streaming:false,
             pending_ai_confirm: None,
             new_pack: None,
             import_pack_rx: None,
@@ -1245,7 +1251,20 @@ impl App {
             while let Ok(ev) = run.rx.try_recv() {
                 let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { continue };
                 match ev {
-                    Event::Text(t) => chat.items.push(Item::Assistant(t)),
+                    Event::TextDelta(delta) => {
+                        if run.abort.load(Ordering::Relaxed) { continue; }
+                        if !self.streaming { chat.items.push(Item::Assistant(String::new())); }
+                        self.streaming = true;
+                        if let Some(Item::Assistant(t)) = chat.items.last_mut() { t.push_str(&delta); }
+                        self.progress = None;
+                        ctx.request_repaint();
+                    }
+                    Event::Text(t) => {
+                        if self.streaming { chat.items.pop(); }
+                        self.streaming = false;
+                        self.progress = None;
+                        if !t.trim().is_empty() { chat.items.push(Item::Assistant(t)); }
+                    }
                     Event::ToolStart { label } => chat.items.push(Item::Tool { label, ok: None, detail: String::new() }),
                     Event::ToolEnd { ok, detail } => {
                         if let Some(Item::Tool { ok: o, detail: d, .. }) = chat.items.iter_mut().rev().find(|i| matches!(i, Item::Tool { ok: None, .. })) {
@@ -1307,9 +1326,10 @@ impl App {
                     break;
                 }
             }
-            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            ctx.request_repaint_after(std::time::Duration::from_millis(32));
         }
         if finished {
+            self.streaming = false;
             self.running = None;
             self.pending_ai_confirm = None;
             self.progress = None;
@@ -1803,21 +1823,44 @@ impl App {
     /// The AI asked to do something that can't be undone: it only happens after a yes here,
     /// whatever page is open. Stopping the run closes the window (the run takes it as a no).
     fn ai_confirm_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
-        let Some(pending) = &self.pending_ai_confirm else { return };
+        let Some(pending) = &mut self.pending_ai_confirm else { return };
         if self.running.as_ref().is_none_or(|r| r.abort.load(Ordering::SeqCst)) {
             self.pending_ai_confirm = None;
             return;
         }
-        let answer = match &pending.request {
+        let answer = match &mut pending.request {
+            crate::tools::Confirmation::Plan{actions,selected}=>{
+                let mut decision=None;
+                egui::Modal::new(egui::Id::new("ai_plan")).show(ctx,|ui|{
+                    ui.set_width(480.0_f32.min(ctx.screen_rect().width()-48.0));
+                    ui.heading("Plano da IA");
+                    ui.label(format!("{} alterações propostas. Confira antes de aplicar.",actions.len()));
+                    egui::ScrollArea::vertical().max_height(ctx.screen_rect().height()*0.55).show(ui,|ui|{
+                        for (i,((label,details),checked)) in actions.iter().zip(selected.iter_mut()).enumerate(){
+                            ui.push_id(i,|ui|{
+                                ui.checkbox(checked,label.as_str());
+                                ui.collapsing("Ver detalhes",|ui|{ui.monospace(details);});
+                            });
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.button("Cancelar").clicked(){decision=Some(false);}
+                        let n=selected.iter().filter(|x|**x).count();
+                        if n>0 && n<selected.len() && ui.button("Aplicar selecionadas").clicked(){decision=Some(true);}
+                        if ui.button("Aprovar tudo").clicked(){selected.fill(true);decision=Some(true);}
+                    });
+                });
+                decision
+            }
             crate::tools::Confirmation::DeleteModpack(survey) => Self::delete_pack_window(ctx, p, survey, true),
             crate::tools::Confirmation::Edit { destination, action, details } => {
                 let mut decision=None;
                 egui::Window::new("Revisar pedido da IA").anchor(egui::Align2::CENTER_CENTER,Vec2::ZERO)
                     .collapsible(false).default_width(460.0).show(ctx,|ui|{
-                        ui.heading(action);
-                        ui.label(destination);
+                        ui.heading(action.as_str());
+                        ui.label(destination.as_str());
                         ui.separator();
-                        egui::ScrollArea::vertical().max_height(260.0).show(ui,|ui|{ui.monospace(details);});
+                        egui::ScrollArea::vertical().max_height(260.0).show(ui,|ui|{ui.monospace(details.as_str());});
                         ui.horizontal(|ui|{
                             if ui.button("Cancelar").clicked(){decision=Some(false);}
                             if ui.add(egui::Button::new(RichText::new("Permitir alteração").color(p.on_accent)).fill(p.accent)).clicked(){decision=Some(true);}
@@ -1828,7 +1871,11 @@ impl App {
         };
         if let Some(yes) = answer {
             if let Some(pending) = self.pending_ai_confirm.take() {
-                let _ = pending.reply.send(yes);
+                let answers=match pending.request{
+                    crate::tools::Confirmation::Plan{selected,..} if yes=>selected,
+                    _=>vec![yes],
+                };
+                let _ = pending.reply.send(answers);
             }
             ctx.request_repaint();
         }
@@ -4057,6 +4104,7 @@ impl App {
             return;
         }
 
+        let mut editing_url = false;
         egui::Grid::new("ai_grid").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
             ui.label("Serviço");
             let before = self.settings.provider.clone();
@@ -4080,7 +4128,7 @@ impl App {
             let show_key = self.show_key;
             let cfg = self.settings.current_mut();
             ui.label("Endereço");
-            ui.add(egui::TextEdit::singleline(&mut cfg.base_url).desired_width(420.0));
+            editing_url = ui.add(egui::TextEdit::singleline(&mut cfg.base_url).desired_width(420.0)).has_focus();
             ui.end_row();
             ui.label("Chave da API");
             ui.horizontal(|ui| {
@@ -4095,7 +4143,7 @@ impl App {
             ui.label("Modelo");
             ui.add(egui::TextEdit::singleline(&mut cfg.model).hint_text(preset.model_hint).desired_width(330.0));
             ui.end_row();
-            if !self.models.is_empty() {
+            if !matches!(self.settings.provider.as_str(),"ollama"|"lmstudio") && !self.models.is_empty() {
                 ui.label("");
                 let cfg = self.settings.current_mut();
                 egui::ComboBox::from_id_salt("models").width(330.0).height(360.0).selected_text("Escolher da lista…").show_ui(ui, |ui| {
@@ -4120,10 +4168,12 @@ impl App {
             });
             ui.end_row();
         });
+        let local=match self.settings.provider.as_str(){"ollama"=>Some("ollama"),"lmstudio"=>Some("lmstudio"),_=>None};
+        if let Some(id) = local.filter(|_| !editing_url) { self.local_chips(ui, id); }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let busy = self.models_rx.is_some() || self.test_rx.is_some();
-            if ui.add_enabled(!busy, egui::Button::new("Carregar modelos")).clicked() {
+            if local.is_none() && ui.add_enabled(!busy, egui::Button::new("Carregar modelos")).clicked() {
                 let cfg = self.ai_config();
                 let (tx, rx) = channel();
                 std::thread::spawn(move || {
@@ -4343,7 +4393,7 @@ impl App {
         None
     }
 
-    fn draw_item(&mut self, ui: &mut egui::Ui, idx: usize, item: &Item, p: &Palette, width: f32) -> Option<String> {
+    fn draw_item(&mut self, ui: &mut egui::Ui, ci:usize, idx: usize, item: &Item, p: &Palette, width: f32, replay:&mut Option<replay::Action>) -> Option<String> {
         let mut quick_prompt = None;
         match item {
             Item::User(t) => {
@@ -4440,6 +4490,7 @@ impl App {
                         let recently_copied = copied_at.map(|ts| now - ts < 2.0).unwrap_or(false);
                         let copy_lbl = if recently_copied { "Copiado ✔" } else { "Copiar" };
                         let copy_col = if recently_copied { p.accent } else { p.muted };
+                        ui.horizontal(|ui| {
                         if ui.add(egui::Button::new(RichText::new(copy_lbl).size(11.5).color(copy_col)).frame(false))
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
@@ -4447,6 +4498,10 @@ impl App {
                             ui.ctx().copy_text(t.clone());
                             ui.data_mut(|d| d.insert_temp(copy_id, now));
                         }
+                        if self.running.is_none() && ui.add(egui::Button::new(RichText::new("Regenerar").size(11.5).color(p.muted)).frame(false)).on_hover_text("Reenviar a pergunta e substituir as respostas seguintes. Alterações no modpack serão mantidas.").clicked(){
+                            *replay=Some((idx,None));
+                        }
+                        });
                     });
                 });
             }
@@ -4485,6 +4540,11 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.label(RichText::new(n).italics().size(12.5).color(p.muted));
                 });
+            }
+        }
+        if self.running.is_none(){
+            if let Item::User(text)|Item::UserMedia{text,..}=item{
+                replay::edit_ui(ui,&self.chats[ci].id,idx,text,p,replay);
             }
         }
         quick_prompt
@@ -5840,6 +5900,8 @@ mod tests {
             launch_status: None,
             pending_delete_pack: None,
             delete_pack_rx: None,
+            local_discovery:Default::default(),
+            streaming:false,
             pending_ai_confirm: None,
             new_pack: None,
             import_pack_rx: None,
@@ -5928,7 +5990,7 @@ mod tests {
             egui::Event::PointerButton { pos: cancel, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
         ]);
         run_frame(&mut app, vec![egui::Event::PointerButton { pos: cancel, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]);
-        assert_eq!(answer.try_recv(), Ok(false));
+        assert_eq!(answer.try_recv(), Ok(vec![false]));
         assert!(app.pending_ai_confirm.is_none());
 
         // Stopping the run closes the window without a yes.

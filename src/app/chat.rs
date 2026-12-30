@@ -361,14 +361,16 @@ impl App {
                     }
                     ui.add_space(14.0);
                     let ci = self.current;
+                    let mut action=None;
                     let items = std::mem::take(&mut self.chats[ci].items);
                     for (idx, item) in items.iter().enumerate() {
-                        if let Some(prompt) = self.draw_item(ui, idx, item, &p, width) {
+                        if let Some(prompt) = self.draw_item(ui, ci, idx, item, &p, width,&mut action) {
                             picked = Some(prompt);
                         }
                         ui.add_space(6.0);
                     }
                     self.chats[ci].items = items;
+                    if let Some(action)=action{self.replay(ci,action);}
                     if running_here {
                         ui.horizontal(|ui| {
                             ui.add(egui::Spinner::new().color(p.accent));
@@ -639,8 +641,8 @@ impl App {
             if self.show_ai_switcher {
                 if crate::cli::cli_spec(&self.settings.provider).is_some() {
                     self.picker_provider = self.settings.provider.clone();
-                } else if self.picker_provider.is_empty() {
-                    self.picker_provider = "cli_gemini".into();
+                } else {
+                    self.picker_provider = "__other".into();
                 }
                 self.picker_search.clear();
             }
@@ -663,8 +665,7 @@ impl App {
         let mut close_now = ctx.input(|i| i.key_pressed(egui::Key::Escape));
 
         let rail_order: &[&str] = &["cli_claude", "cli_chatgpt", "cli_opencode", "cli_gemini"];
-        let has_other = !self.settings.favorites.is_empty() || !self.settings.ready_providers().is_empty();
-        if self.picker_provider.is_empty() || (self.picker_provider == "__other" && !has_other) {
+        if self.picker_provider.is_empty() {
             self.picker_provider = if crate::cli::cli_spec(&self.settings.provider).is_some() {
                 self.settings.provider.clone()
             } else {
@@ -764,7 +765,7 @@ impl App {
                                         }
                                     }
 
-                                    if has_other {
+                                    {
                                         let selected = self.picker_provider == "__other";
                                         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::click());
                                         let painter = ui.painter();
@@ -865,6 +866,10 @@ impl App {
                                                     }
                                                 }
                                                 ui.add_space(8.0);
+                                            }
+                                            for id in ["ollama","lmstudio"]{
+                                                close_now |= self.local_chips(ui,id);
+                                                ui.add_space(6.0);
                                             }
                                             if !ready_api.is_empty() {
                                                 ui.label(RichText::new("API / IA LOCAL").size(10.5).color(p.muted));

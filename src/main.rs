@@ -159,6 +159,7 @@ fn main() -> eframe::Result<()> {
         agent::spawn(input, tx, abort);
         for ev in rx {
             match ev {
+                agent::Event::TextDelta(_) => (),
                 agent::Event::Text(t) => println!("AI: {t}"),
                 agent::Event::ToolStart { label } => println!("[tool] {label}"),
                 agent::Event::ToolEnd { ok, detail } => println!("[tool {}] {detail}", if ok { "ok" } else { "FAIL" }),
@@ -170,7 +171,8 @@ fn main() -> eframe::Result<()> {
                     let _ = std::io::stdout().flush();
                     let mut answer = String::new();
                     let _ = std::io::stdin().read_line(&mut answer);
-                    let _ = reply.send(matches!(answer.trim().to_lowercase().as_str(), "s" | "sim" | "y" | "yes"));
+                    let count=match request { tools::Confirmation::Plan{actions,..}=>actions.len(), _=>1 };
+                    let _ = reply.send(vec![matches!(answer.trim().to_lowercase().as_str(), "s" | "sim" | "y" | "yes"); count]);
                 }
                 agent::Event::Done { history, note } => {
                     println!("DONE ({} messages) {}", history.len(), note.unwrap_or_default());

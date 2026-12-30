@@ -1216,24 +1216,7 @@ fn strip_think_tags(text: &str) -> String {
     s.trim().to_string()
 }
 
-fn run_direct_with_stdin(bin: &str, args: &[String], stdin_text: &str) -> Result<(bool, String, String), String> {
-    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    let mut child = direct_cmd(bin, &arg_refs)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(stdin_text.as_bytes());
-    }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    Ok((
-        out.status.success(),
-        String::from_utf8_lossy(&out.stdout).to_string(),
-        String::from_utf8_lossy(&out.stderr).to_string(),
-    ))
-}
+mod live;
 
 /// Extract the final assistant text (or friendly error) from `agy --output-format stream-json` NDJSON.
 fn parse_agy_stream_json_output(ok: bool, stdout: &str, stderr: &str, label: &str) -> Result<String, String> {
@@ -1286,7 +1269,7 @@ fn parse_agy_stream_json_output(ok: bool, stdout: &str, stderr: &str, label: &st
         let err = if !stderr.trim().is_empty() { stderr } else { stdout };
         return Err(friendly_cli_error(label, err));
     }
-    Ok(stdout.to_string())
+    Err(format!("{label} terminou sem enviar uma resposta de texto."))
 }
 
 fn run_with_stdin(bin: &str, args: &[String], stdin_text: &str) -> Result<(bool, String, String), String> {
@@ -1347,11 +1330,11 @@ fn parse_claude_stream_json_output(ok: bool, stdout: &str, stderr: &str, label: 
         let err = if !stderr.trim().is_empty() { stderr } else { stdout };
         return Err(friendly_cli_error(label, err));
     }
-    Ok(stdout.to_string())
+    Err(format!("{label} terminou sem enviar uma resposta de texto."))
 }
 
 /// Run one turn through the chosen CLI provider (`cli_chatgpt`, `cli_claude`, `cli_gemini`, `cli_opencode`).
-pub fn chat_cli(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) -> Result<Reply, String> {
+pub fn chat_cli(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef], tx:&std::sync::mpsc::Sender<crate::agent::Event>, abort:&std::sync::atomic::AtomicBool) -> Result<Reply, String> {
     let id = cfg.cli_id.as_str();
     let spec = cli_spec(id).ok_or_else(|| format!("Provedor CLI \"{id}\" não reconhecido."))?;
     let recent_images = collect_recent_images(msgs);
@@ -1370,16 +1353,8 @@ pub fn chat_cli(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) -
                 args.push("--effort".into());
                 args.push(effort.into());
             }
-            if recent_images.is_empty() {
-                args.push("--output-format".into());
-                args.push("text".into());
-                let (ok, stdout, stderr) = run_with_stdin("claude", &args, &prompt)?;
-                if !ok && stdout.trim().is_empty() {
-                    let err = if !stderr.trim().is_empty() { stderr } else { stdout };
-                    return Err(friendly_cli_error(spec.label, &err));
-                }
-                stdout
-            } else {
+            {
+                args.push("--include-partial-messages".into());
                 args.push("--input-format".into());
                 args.push("stream-json".into());
                 args.push("--output-format".into());
@@ -1398,7 +1373,7 @@ pub fn chat_cli(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) -
                     "{}\n",
                     json!({"type": "user", "message": {"role": "user", "content": content}})
                 );
-                let (ok, stdout, stderr) = run_with_stdin("claude", &args, &payload)?;
+                let (ok, stdout, stderr) = live::run("claude", &args, &payload, id, tx, abort)?;
                 parse_claude_stream_json_output(ok, &stdout, &stderr, spec.label)?
             }
         }
@@ -1430,9 +1405,10 @@ pub fn chat_cli(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) -
                 args.push(img.path.clone());
             }
             args.push("-".into());
-            let (ok, stdout, stderr) = run_with_stdin("codex", &args, &prompt)?;
+            let result = live::run("codex", &args, &prompt, id, tx, abort);
             let file_text = std::fs::read_to_string(&tmp_out).ok();
             let _ = std::fs::remove_file(&tmp_out);
+            let (ok, stdout, stderr) = result?;
             match file_text {
                 Some(t) if !t.trim().is_empty() => t,
                 _ if ok && !stdout.trim().is_empty() => stdout,
@@ -1474,7 +1450,7 @@ pub fn chat_cli(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) -
                     }
                 })
             );
-            let (ok, stdout, stderr) = run_direct_with_stdin(&bin, &args, &payload)
+            let (ok, stdout, stderr) = live::run(&bin, &args, &payload, id, tx, abort)
                 .map_err(|e| format!("Não consegui executar o Antigravity CLI (agy): {e}. Confira em Configurações se ele está instalado."))?;
             parse_agy_stream_json_output(ok, &stdout, &stderr, spec.label)?
         }
@@ -1503,8 +1479,9 @@ pub fn chat_cli(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) -
                 args.push(img.path.clone());
             }
             args.push("Siga exatamente as instruções e a conversa do arquivo anexado.".into());
-            let (ok, stdout, stderr) = run_with_stdin("opencode", &args, "")?;
+            let result = live::run("opencode", &args, "", id, tx, abort);
             let _ = std::fs::remove_file(&tmp_in);
+            let (ok, stdout, stderr) = result?;
             if !ok && stdout.trim().is_empty() {
                 let err = if !stderr.trim().is_empty() { stderr } else { stdout };
                 return Err(friendly_cli_error(spec.label, &err));

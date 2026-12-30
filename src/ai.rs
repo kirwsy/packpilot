@@ -1,7 +1,9 @@
 //! Talking to the AI the person chose: OpenAI-style chat completions or the
 //! Anthropic Messages API. Both are turned into the same `Reply`.
 
-use crate::agent::{Msg, ToolCall};
+mod stream;
+use crate::agent::{Event, Msg, ToolCall};
+use std::sync::{atomic::AtomicBool, mpsc::Sender, Arc};
 use crate::http::{self, HttpError};
 use crate::storage::ApiFormat;
 use serde_json::{json, Value};
@@ -45,14 +47,18 @@ fn anthropic_url(cfg: &AiConfig, tail: &str) -> String {
 }
 
 pub fn chat(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) -> Result<Reply, String> {
+    chat_live(cfg,system,msgs,tools,&std::sync::mpsc::channel().0,&Arc::default())
+}
+
+pub fn chat_live(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef], tx:&Sender<Event>, abort:&Arc<AtomicBool>) -> Result<Reply,String> {
     match cfg.format {
-        ApiFormat::Cli => crate::cli::chat_cli(cfg, system, msgs, tools),
-        ApiFormat::OpenAi => chat_openai(cfg, system, msgs, tools).map_err(|e| friendly_error(cfg, &e)),
-        ApiFormat::Anthropic => chat_anthropic(cfg, system, msgs, tools).map_err(|e| friendly_error(cfg, &e)),
+        ApiFormat::Cli => crate::cli::chat_cli(cfg, system, msgs, tools, tx, abort),
+        ApiFormat::OpenAi => chat_openai(cfg, system, msgs, tools, tx, abort).map_err(|e| friendly_error(cfg, &e)),
+        ApiFormat::Anthropic => chat_anthropic(cfg, system, msgs, tools, tx, abort).map_err(|e| friendly_error(cfg, &e)),
     }
 }
 
-fn chat_openai(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) -> Result<Reply, HttpError> {
+fn chat_openai(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef], tx:&Sender<Event>, abort:&Arc<AtomicBool>) -> Result<Reply, HttpError> {
     let mut messages = vec![json!({"role": "system", "content": system})];
     for m in msgs {
         match m {
@@ -106,11 +112,10 @@ fn chat_openai(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) ->
     if url.contains("openrouter.ai") {
         req = req.set("X-Title", "Packpilot");
     }
-    let resp: Value = req
-        .send_json(body)
-        .map_err(http::from_ureq)?
-        .into_json()
-        .map_err(|e| HttpError { status: 0, body: format!("a resposta da IA não era JSON: {e}") })?;
+    stream::request(req,body,tx,abort)
+}
+
+fn parse_openai(resp: Value)->Result<Reply,HttpError>{
     if let Some(err) = resp.get("error") {
         return Err(HttpError { status: 0, body: err.to_string() });
     }
@@ -155,7 +160,7 @@ fn strip_think(text: &str) -> String {
     s.trim().to_string()
 }
 
-fn chat_anthropic(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) -> Result<Reply, HttpError> {
+fn chat_anthropic(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef], tx:&Sender<Event>, abort:&Arc<AtomicBool>) -> Result<Reply, HttpError> {
     // Anthropic wants strictly alternating user/assistant turns; tool results ride in user turns.
     let mut turns: Vec<(String, Vec<Value>)> = Vec::new();
     let push = |role: &str, block: Value, turns: &mut Vec<(String, Vec<Value>)>| {
@@ -211,15 +216,16 @@ fn chat_anthropic(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef])
     if !tool_list.is_empty() {
         body["tools"] = Value::Array(tool_list);
     }
-    let resp: Value = http::agent(600)
+    let req = http::agent(600)
         .post(&anthropic_url(cfg, "messages"))
         .set("Content-Type", "application/json")
         .set("x-api-key", cfg.api_key.trim())
-        .set("anthropic-version", "2023-06-01")
-        .send_json(body)
-        .map_err(http::from_ureq)?
-        .into_json()
-        .map_err(|e| HttpError { status: 0, body: format!("a resposta da IA não era JSON: {e}") })?;
+        .set("anthropic-version", "2023-06-01");
+    stream::request(req,body,tx,abort)
+}
+
+fn parse_anthropic(resp:Value)->Result<Reply,HttpError>{
+    if let Some(err)=resp.get("error"){return Err(HttpError{status:0,body:err.to_string()});}
     let mut reply = Reply::default();
     if let Some(blocks) = resp["content"].as_array() {
         for b in blocks {
@@ -263,14 +269,40 @@ pub fn list_models(cfg: &AiConfig) -> Result<Vec<String>, String> {
     };
     let resp = result.map_err(|e| friendly_error(cfg, &e))?;
     let v: Value = resp.into_json().map_err(|e| e.to_string())?;
+    Ok(model_names(&v))
+}
+
+fn model_names(v:&Value)->Vec<String>{
     let mut names: Vec<String> = v["data"]
         .as_array()
         .or_else(|| v["models"].as_array())
-        .map(|a| a.iter().filter_map(|m| m["id"].as_str().or_else(|| m["name"].as_str()).map(|s| s.trim_start_matches("models/").to_string())).collect())
+        .map(|a| a.iter().filter_map(|m| m["id"].as_str().or_else(|| m["name"].as_str().or_else(||m["model"].as_str())).map(|s| s.trim_start_matches("models/").to_string())).collect())
         .unwrap_or_default();
     names.sort();
     names.dedup();
-    Ok(names)
+    names
+}
+
+pub fn local_models(provider:&str,url:&str,key:&str)->Result<Vec<String>,String>{
+    let host=url.trim().trim_end_matches('/').trim_end_matches("/v1");
+    let timeout=std::time::Duration::from_secs(2);
+    let client=ureq::AgentBuilder::new().timeout_connect(timeout).timeout_read(timeout).timeout(timeout).build();
+    let get=|path:&str|->Result<Vec<String>,String>{
+        let mut req=client.get(&format!("{host}{path}"));
+        if !key.trim().is_empty(){req=req.set("Authorization",&format!("Bearer {}",key.trim()));}
+        let data:Value=req.call().map_err(|_|"Não consegui conectar. Verifique se o servidor está ligado.")?.into_json().map_err(|_|"Resposta inválida do servidor local.")?;
+        Ok(model_names(&data))
+    };
+    if provider=="ollama"{
+        if let Ok(names)=get("/api/tags"){if !names.is_empty(){return Ok(names);}}
+    }
+    get("/v1/models")
+}
+
+#[test]
+fn local_model_lists(){
+    assert_eq!(model_names(&json!({"models":[{"name":"qwen:7b"},{"model":"qwen:7b"}]})),["qwen:7b"]);
+    assert_eq!(model_names(&json!({"data":[{"id":"local/model"}]})),["local/model"]);
 }
 
 /// Turn an HTTP failure into a sentence a player understands.

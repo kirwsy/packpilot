@@ -30,13 +30,13 @@ pub enum Msg {
 
 pub enum Event {
     Text(String),
+    TextDelta(String),
     ToolStart { label: String },
     ToolEnd { ok: bool, detail: String },
     ModpackPreview(crate::storage::ModpackPreview),
     Progress(String),
-    /// The AI asked for something that can't be undone: the app must ask the person on screen
-    /// and answer on `reply` (true = go ahead). The run waits for that answer.
-    Confirm { request: tools::Confirmation, reply: Sender<bool> },
+    /// One decision per proposed action. Missing answers always mean cancellation.
+    Confirm { request: tools::Confirmation, reply: Sender<Vec<bool>> },
     /// The run finished; carries the full history to keep for the next message.
     Done { history: Vec<Msg>, note: Option<String> },
     Failed { history: Vec<Msg>, error: String },
@@ -83,7 +83,7 @@ pub fn run(input: RunInput, tx: Sender<Event>, abort: Arc<AtomicBool>) {
             return;
         }
         let sent = compact(&msgs);
-        let reply = match ai::chat(&cfg, &system, &sent, &tool_defs) {
+        let reply = match ai::chat_live(&cfg, &system, &sent, &tool_defs, &tx, &abort) {
             Ok(r) => r,
             Err(e) => {
                 if abort.load(Ordering::SeqCst) {
@@ -98,9 +98,7 @@ pub fn run(input: RunInput, tx: Sender<Event>, abort: Arc<AtomicBool>) {
             let _ = tx.send(Event::Done { history: if completed.is_empty(){before_this_run}else{drop_dangling_tool_calls(msgs)}, note: Some(if completed.is_empty(){"Parado.".into()}else{format!("Interrompido. Já concluído: {}", completed.join(" · "))}) });
             return;
         }
-        if !reply.text.trim().is_empty() {
-            let _ = tx.send(Event::Text(reply.text.clone()));
-        }
+        let _ = tx.send(Event::Text(reply.text.clone()));
         let calls = reply.tool_calls;
         msgs.push(Msg::Assistant { text: reply.text.clone(), tool_calls: calls.clone() });
 
@@ -114,16 +112,21 @@ pub fn run(input: RunInput, tx: Sender<Event>, abort: Arc<AtomicBool>) {
             return;
         }
 
-        for call in calls {
+        let plan=review_plan(&calls,&tx,&abort);
+        for (index,call) in calls.into_iter().enumerate() {
             if abort.load(Ordering::SeqCst) {
-                msgs.push(Msg::ToolResult { id: call.id.clone(), name: call.name.clone(), content: "Stopped by the user.".into() });
+                msgs.push(Msg::ToolResult { id: call.id.clone(), name: call.name.clone(), content: tools::declined_result(&call.name).to_string() });
                 continue;
             }
             let label = tools::label(&call.name, &call.args);
             let _ = tx.send(Event::ToolStart { label });
-            let declined = match tools::confirmation_for(&call.name, &call.args, &ctx) {
+            let declined = match plan.get(&index) {
+                Some(false)=>true,
+                Some(true) if call.name!="delete_modpack"=>false,
+                _=>match tools::confirmation_for(&call.name, &call.args, &ctx) {
                 Some(request) => !ask_person(&tx, request, &abort),
                 None => false,
+                }
             };
             let (ok, text) = if declined {
                 (false, tools::declined_result(&call.name).to_string())
@@ -158,8 +161,10 @@ pub fn run(input: RunInput, tx: Sender<Event>, abort: Arc<AtomicBool>) {
                 let files=call.args["filenames"].as_array().map(|a|a.iter().filter_map(|v|v.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
                 let entry=format!("IA · {label} · {files} {detail}");
                 completed.push(entry.clone());
+                if !matches!(call.name.as_str(),"apply_graphics_preset"|"undo_pack_change"|"delete_modpack") {
                 if let Some(root)=tools::pack_root(&call.args).filter(|r|r.join("mods").is_dir()){
                     if let Err(e)=crate::packs::note(&root,entry){detail.push_str(&format!(" · {e}"));}
+                }
                 }
             }
             let _ = tx.send(Event::ToolEnd { ok, detail });
@@ -171,16 +176,31 @@ pub fn run(input: RunInput, tx: Sender<Event>, abort: Arc<AtomicBool>) {
 /// Show `request` on screen and wait for the person's answer. Stopping the run, or the app
 /// going away, counts as no.
 fn ask_person(tx: &Sender<Event>, request: tools::Confirmation, abort: &AtomicBool) -> bool {
+    ask_selection(tx, request, abort)==[true]
+}
+
+fn review_plan(calls:&[ToolCall],tx:&Sender<Event>,abort:&AtomicBool)->std::collections::HashMap<usize,bool>{
+    let indices:Vec<_>=calls.iter().enumerate().filter_map(|(i,c)|tools::changes_pack(&c.name,&c.args).then_some(i)).collect();
+    if indices.len()<2 {return Default::default();}
+    let actions=indices.iter().map(|&i|{
+        let c=&calls[i];
+        (tools::label(&c.name,&c.args),serde_json::to_string_pretty(&c.args).unwrap_or_default())
+    }).collect();
+    let selected=ask_selection(tx,tools::Confirmation::Plan{actions,selected:vec![true;indices.len()]},abort);
+    indices.into_iter().enumerate().map(|(j,i)|(i,selected.get(j).copied().unwrap_or(false))).collect()
+}
+
+fn ask_selection(tx:&Sender<Event>,request:tools::Confirmation,abort:&AtomicBool)->Vec<bool>{
     let (reply_tx, reply_rx) = std::sync::mpsc::channel();
     let _ = tx.send(Event::Progress("Esperando você confirmar na janela…".into()));
     if tx.send(Event::Confirm { request, reply: reply_tx }).is_err() {
-        return false;
+        return vec![];
     }
     loop {
         match reply_rx.recv_timeout(std::time::Duration::from_millis(200)) {
-            Ok(answer) => return answer && !abort.load(Ordering::SeqCst),
+            Ok(answer) if !abort.load(Ordering::SeqCst) => return answer,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !abort.load(Ordering::SeqCst) => continue,
-            Err(_) => return false,
+            _ => return vec![],
         }
     }
 }
@@ -197,7 +217,7 @@ fn clip(s: &str, max: usize) -> String {
 }
 
 /// A tool call with no answer breaks every later request, so drop it.
-fn drop_dangling_tool_calls(history: Vec<Msg>) -> Vec<Msg> {
+pub(crate) fn drop_dangling_tool_calls(history: Vec<Msg>) -> Vec<Msg> {
     let answered: std::collections::HashSet<String> =
         history.iter().filter_map(|m| if let Msg::ToolResult { id, .. } = m { Some(id.clone()) } else { None }).collect();
     let asked: std::collections::HashSet<String> = history
@@ -300,6 +320,7 @@ pub fn system_prompt(ctx: &ToolCtx) -> String {
 Reply in the same language the user writes in (often Brazilian Portuguese).
 
 # How to work
+- Use read_pack_memory before changing a pack. Use update_pack_memory only for preferences, fixes and pins the user requests. Use run_pack_diagnosis for crashes. List undo_pack_change events first, verify the title and index, then undo one requested change. Use apply_graphics_preset for fps, equilibrio or qualidade. Never retry a cancelled action without a new request.
 - Act on the user's behalf and make sensible choices for them. Ask at most ONE question per reply, only when you truly can't decide (usually the Minecraft version when nothing tells you).
 - The setup note below already lists the user's Minecraft folder and loader profiles. Use those folders. Only call detect_minecraft_path / detect_mod_loaders again after you installed a loader or when the note says nothing was found.
 - Always install into a profile's own modsDir / shaderpacksDir / resourcepacksDir from detect_mod_loaders, never a folder you made up.
@@ -394,7 +415,7 @@ mod tests {
             for ev in rx {
                 if let Event::Confirm { reply, .. } = ev {
                     if let Some(a) = answer {
-                        let _ = reply.send(a);
+                        let _ = reply.send(vec![a]);
                     }
                     return true;
                 }
@@ -402,6 +423,29 @@ mod tests {
             false
         });
         (tx, ui)
+    }
+
+    #[test]
+    fn plan_all_partial_and_cancel(){
+        let calls=["download_mod","read_pack_memory","remove_mods"].map(|name|ToolCall{id:name.into(),name:name.into(),args:json!({})});
+        for selection in [vec![true,true],vec![false,true],vec![false,false]]{
+            let (tx,rx)=std::sync::mpsc::channel();
+            let answer=selection.clone();
+            let ui=std::thread::spawn(move||{
+                while let Ok(ev)=rx.recv(){
+                    if let Event::Confirm{request:tools::Confirmation::Plan{actions,selected},reply}=ev{
+                        assert_eq!(actions.len(),2);assert_eq!(selected,[true,true]);reply.send(answer).unwrap();return;
+                    }
+                }
+                panic!("missing plan");
+            });
+            let result=review_plan(&calls,&tx,&AtomicBool::new(false));
+            assert_eq!([result[&0],result[&2]],selection.as_slice());
+            assert!(!result.contains_key(&1));
+            assert!(review_plan(&calls[..2],&tx,&AtomicBool::new(false)).is_empty());
+            ui.join().unwrap();
+        }
+        assert_eq!(tools::declined_result("download_mod")["cancelled"],true);
     }
 
     fn survey() -> tools::Confirmation {

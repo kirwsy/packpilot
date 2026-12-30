@@ -34,7 +34,7 @@ A [página da versão 0.1](https://github.com/kirwsy/packpilot/releases/tag/v0.1
 <details>
 <summary>Instalação no Linux</summary>
 
-Na pasta do download, confira o pacote com `sha256sum --ignore-missing -c SHA256SUMS-linux.txt`. Baixe também o arquivo de verificação para executar esse comando.
+Baixe o pacote e o arquivo `SHA256SUMS-linux.txt` para a mesma pasta. Nela, execute `sha256sum --ignore-missing -c SHA256SUMS-linux.txt` para conferir o download.
 
 - No Debian ou Ubuntu, execute `sudo apt install ./Packpilot-v0.1.0-linux-x86_64.deb`.
 - Para usar a versão portátil, execute `tar -xzf Packpilot-v0.1.0-linux-x86_64.tar.gz` e depois `./packpilot`.
@@ -44,189 +44,214 @@ Na pasta do download, confira o pacote com `sha256sum --ignore-missing -c SHA256
 
 ## Primeiros passos
 
+Na primeira abertura, o **Guia inicial** ajuda a escolher o idioma e o tema, conferir os launchers detectados e conectar uma IA. Você pode pular qualquer etapa. Se já tiver configurações salvas, o app abre direto no painel. Para rever o guia, procure **Reabrir guia inicial** em **Configurações** ou com **Ctrl+K**.
+
 1. Abra **Meus modpacks** e selecione uma instalação detectada ou escolha **+ Novo modpack**. Para importar um pack pronto, arraste um `.mrpack` ou `.zip` para a janela.
 2. Clique em **+ Adicionar mods**. A aba **Buscar** usa a versão do Minecraft e o loader do pack selecionado. No Modrinth, filtre por categoria e ordene pelos mais baixados. No CurseForge, procure pelo nome, slug ou ID.
 3. Abra **Ver versões**, confira o arquivo e o pack de destino e confirme a instalação. Se o jogo fechar, arraste o `latest.log` ou o relatório de erro para a janela e confira o **Diagnóstico**.
 
-Para usar o chat, selecione um provedor em **Configurações**. Experimente pedir “Confira quais bibliotecas faltam neste modpack”. Quando a IA propuser várias mudanças, revise o plano e selecione as que deseja aplicar.
-
 ## Funcionalidades
 
-| Quero… | Onde encontro |
+| Quero… | Ir para |
 | --- | --- |
-| Encontrar mods, modpacks, shaders e texturas | **Buscar** e **Calendário** |
-| Atualizar mods, aplicar coleções ou ajustar configurações | **Meus modpacks** |
-| Investigar erros, comparar packs ou restaurar uma sessão | **Diagnóstico** |
-| Criar e traduzir missões | **Missões** |
-| Levar um pack para outro launcher ou enviar um mundo | **Migrar e compartilhar** e **Diagnóstico → Mundos** |
-| Hospedar um mundo e acompanhar jogadores | **Servidores** |
+| Pedir mudanças, guardar preferências ou revisar um plano | [Início e chat](#início-e-chat) |
+| Encontrar projetos populares ou compatíveis com meu pack | [Catálogo e calendário](#catálogo-e-calendário) |
+| Criar, importar ou atualizar uma instância | [Meus modpacks](#meus-modpacks) |
+| Reutilizar mods, editar arquivos e ajustar gráficos | [Coleções, configs e shaders](#coleções-configs-e-shaders) |
+| Conferir os arquivos que baixei e isolar um mod | [Segurança e quarentena](#segurança-e-quarentena) |
+| Descobrir por que o jogo fechou ou desfazer uma mudança | [Diagnóstico e recuperação](#diagnóstico-e-recuperação) |
+| Salvar um mundo ou comparar duas instalações | [Mundos e comparação de packs](#mundos-e-comparação-de-packs) |
+| Criar e traduzir uma árvore de missões | [Missões e traduções](#missões-e-traduções) |
+| Trocar a versão do Minecraft, exportar ou enviar um pack | [Migrar e compartilhar](#migrar-e-compartilhar) |
+| Hospedar uma partida ou resolver problemas de conexão | [Servidores](#servidores) e [Conexão e portas](#conexão-e-portas) |
+| Configurar um provedor ou rodar um modelo no PC | [IAs suportadas](#ias-suportadas) |
+| Personalizar a interface ou liberar espaço | [Atalhos e preferências](#atalhos-e-preferências) |
+| Atualizar o aplicativo ou preparar um relatório | [Atualizações e suporte](#atualizações-e-suporte) |
 
-Abra uma seção para consultar os controles e exemplos de uso.
+### Início e chat
 
-<details>
-<summary><strong>Início e chat com IA</strong></summary>
+A tela inicial mostra quantas instâncias, mods e conversas você tem, a memória do computador e os projetos populares do Modrinth. Use **Continuar** para retomar o último modpack. Em janelas largas, o monitor mostra CPU, RAM e dicas de uso, inclusive no macOS.
 
-Para guardar uma preferência entre modpacks, diga “Lembra que eu sempre prefiro Fabric e Sodium”. Em **Configurações → Memória global da IA**, consulte, edite ou limpe essas informações. Quando houver conflito, vale a preferência específica do modpack.
+A barra lateral reúne páginas, conversas fixadas e recentes, instâncias e o estado da conexão com a IA. O indicador de atividade acompanha downloads, instalações e atualizações enquanto você navega por outras abas. A barra se adapta a janelas baixas. A interface usa IBM Plex Sans, números localizados e atalhos em pixel art para *Waystones*, *Tecnologia*, *Shaders*, *Texturas*, *Corrigir crash*, *Mudar versão*, *Enviar mundo* e *Criar missões*.
 
-No chat principal e no chat do modpack, acompanhe a resposta enquanto a IA escreve. Use **Parar** para interromper, **Editar** para corrigir uma pergunta ou **Regenerar** para pedir outra resposta. Reenviar substitui a sequência da conversa a partir daquela pergunta, preserva anexos e mantém as alterações já feitas no jogo.
+| Pedido no chat | O que o Packpilot faz |
+| --- | --- |
+| “Monte um pack de exploração com Fabric.” | Procura mods, escolhe arquivos compatíveis e resolve dependências obrigatórias. |
+| “Lembre que prefiro Fabric e Sodium.” | Guarda preferências de loader, versão do jogo, mods, estilo de jogo e hardware. |
+| “O que mudou desde a última vez que funcionou?” | Consulta o histórico e a memória da instância e ajuda a diagnosticar falhas. |
+| “Aplique o perfil de FPS.” | Ajusta as opções gráficas com backup. Também pode editar configs de mods e shaders. |
+| “Desfaça a última alteração.” | Verifica o SHA-256 do arquivo antes de reverter a operação registrada e respeita os mods fixados. |
 
-Em **Configurações** ou na estrela do seletor de IA, escolha um modelo do **Ollama** ou do **LM Studio**. Clique em **Atualizar** depois de baixar ou carregar outro modelo.
+- **Contexto do chat** — use o chat principal para começar um projeto ou o chat de **Meus modpacks** para trabalhar na instância selecionada. Nesse caso, a IA já conhece a pasta, a versão, o loader e os mods instalados.
+- **Modos** — escolha *Auto*, *Mods*, *Modpack*, *Pack personalizado*, *Shaders*, *Pacotes de textura*, *Configurações* ou *Corrigir crash*. Arraste um `.mrpack` ou `.zip` para importar ou anexar e um `.log` ou `crash-*.txt` para abrir o diagnóstico.
+- **Respostas em tempo real** — acompanhe a resposta nos dois chats quando o provedor permitir. Se a conexão cair antes do primeiro trecho ou o serviço estiver temporariamente indisponível, o app tenta novamente até duas vezes.
+- **Parar, Editar e Regenerar** — interrompa uma resposta ou retome uma pergunta com seus anexos. Reenviar substitui a conversa a partir daquela pergunta e mantém as alterações já feitas no jogo. Cada conversa e cada pack têm rascunho próprio. O histórico concluído fica salvo se a resposta parar.
+- **Plano da IA** — quando a IA propõe várias alterações, confira os detalhes, desmarque ações e aprove apenas as desejadas ou cancele o plano. Excluir um modpack exige confirmação separada.
+- **Memória** — em **Configurações → Memória global da IA**, consulte, edite ou apague preferências. A IA também pode ler e atualizar a memória de cada pack. Uma preferência específica do modpack tem prioridade sobre a global.
 
-Quando a IA propõe duas ou mais alterações de uma vez, o **Plano da IA** permite conferir os detalhes, desmarcar ações e aplicar só as selecionadas. Exclusões de modpacks continuam exigindo confirmação própria.
+### Catálogo e calendário
 
-Descreva o que você quer em português (ou inglês) e o Packpilot executa as etapas automaticamente:
-- **Tela inicial redesenhada**: banner panorâmico em pixel art, 8 atalhos rápidos (*Waystones*, *Tecnologia*, *Shaders*, *Texturas*, *Corrigir crash*, *Mudar versão*, *Enviar mundo* e *Criar missões*), feed de mods populares e cartão **Continuar** para retomar seu último modpack.
-- **Mods, modpacks, shaders e pacotes de textura** buscados no **Modrinth** e no **CurseForge**, escolhendo a versão compatível com o seu Minecraft e baixando dependências obrigatórias automaticamente.
-- **Instalação automática de loaders**: instala e cria perfis isolados de **Fabric**, **Forge** (1.13+) e **NeoForge** (1.20.2+) sem precisar baixar instaladores separados.
-- **Ajuste de configurações e shaders por conversa**: peça para mudar opções de mods, arquivos de config ou configurações de shader sem editar texto na mão (com backup antes de alterar).
-- **Arraste e solte na janela**: solte `.mrpack`/`.zip` para importar ou anexar, ou arquivos `.log` / `crash-*.txt` para abrir o diagnóstico imediatamente.
-- **Rascunhos e conversas organizadas**: rascunhos salvos separadamente por conversa e por modpack, conversas fixadas na barra lateral e preservação do histórico já concluído caso uma resposta da IA seja interrompida.
-- **Modos dedicados**: alterne entre *Auto*, *Mods*, *Modpack*, *Pack personalizado*, *Shaders*, *Pacotes de textura*, *Configurações* e *Corrigir crash*.
+Abra **Buscar** e escolha **Mods**, **Modpacks**, **Shaders** ou **Texturas**. A busca manual funciona sem configurar uma IA ou fornecer uma chave do catálogo.
 
-<p align="center">
-  <img src="assets/screenshots/ai-picker.png" alt="Seletor de provedor, modelo e esforço de IA" width="100%" />
-</p>
+| Origem | Como procurar |
+| --- | --- |
+| **Modrinth** | Explore os mais baixados, combine categorias e ordene por popularidade, relevância ou data. |
+| **CurseForge** | Pesquise pelo nome, slug ou ID para consultar até 20 resultados. O app usa a distribuição pública de arquivos e integra a instalação de modpacks com o Prism. |
 
-</details>
+1. Selecione **Pack alvo** para preencher a versão do Minecraft e o loader. Você pode ajustar ou limpar os filtros. Shaders e texturas usam apenas a versão do jogo.
+2. Abra **Ver versões** para conferir os arquivos compatíveis e o destino. Para guardar um mod para depois, use **+ Coleção** em seus detalhes.
+3. Confirme a instalação. Ao adicionar um arquivo ao perfil, o app cria um backup e registra a operação em **Alterações**. Modpacks completos seguem o fluxo de importação do launcher.
 
-<details>
-<summary><strong>Buscar no Modrinth e no CurseForge</strong></summary>
+O **Calendário** exibe lançamentos e atualizações por **Semana** ou em **Lista**. Marque favoritos e use **Meus packs ou compatíveis** para ver projetos instalados ou que anunciam a versão do Minecraft e o loader do perfil ativo. Confira a compatibilidade do arquivo específico antes de instalar pelo catálogo ou enviar o pedido ao chat.
 
-Abra os detalhes de um mod e clique em **+ Coleção** para guardá-lo em uma coleção existente ou criar uma nova. O Packpilot registra o projeto para buscar a versão compatível com cada pack.
+![Busca de projetos no Modrinth e no CurseForge](assets/screenshots/catalog.png)
 
-Escolha **Mods**, **Modpacks**, **Shaders** ou **Texturas**. No CurseForge, digite um nome, slug ou ID para consultar até 20 resultados sem precisar de chave de API. No Modrinth, combine categorias e ordene por popularidade, relevância ou data.
+### Meus modpacks
 
-- **Pack alvo** preenche a versão do Minecraft e o loader. Você pode mudar ou limpar os filtros. Shaders e texturas usam a versão do jogo, sem filtro de loader.
-- **Ver versões** mostra os arquivos compatíveis. Confira o destino e confirme a instalação. O Packpilot cria um backup antes de adicionar o arquivo e registra a operação em **Alterações**. Modpacks completos seguem o fluxo de importação do launcher.
-- **Segurança e dependências** inclui avisos sobre possíveis imitações no CurseForge, análise dos JARs e validação dos ZIPs. Se faltar uma biblioteca, abra **Diagnóstico** e escolha **Corrigir bibliotecas ausentes**.
+O Packpilot procura instâncias do **Launcher oficial**, **Prism Launcher**, **Modrinth App**, **CurseForge App** e **ATLauncher**. No Linux, reconhece também instalações Flatpak do Prism, Modrinth e ATLauncher. Você pode indicar uma pasta manualmente.
 
-<p align="center">
-  <img src="assets/screenshots/catalog.png" alt="Catálogo do Modrinth e CurseForge na aba Buscar" width="100%" />
-</p>
+- **Criar** — em **+ Novo modpack**, escolha o launcher oficial ou o Prism, nome, versão do Minecraft, loader e RAM. É possível criar um perfil Vanilla ou instalar automaticamente Fabric, Forge (1.13+) e NeoForge (1.20.2+) em instâncias isoladas. Use **+ Adicionar mods** para buscar com o perfil selecionado.
+- **Importar** — o app prepara packs do Modrinth e do CurseForge em uma pasta temporária. Reserve espaço para essa cópia. Se um download do manifesto falhar, o processo para antes de instalar o loader. Ao reimportar, o app preserva mundos existentes e configurações personalizadas.
+- **Completar dependências** — depois de instalar um pack pronto, o app procura bibliotecas faltantes e tenta completar o conjunto preservando os mods originais. Na saúde do pack, use **Completar sozinho (sem chave)**. Bibliotecas da FTB podem vir do servidor oficial da FTB. O Prism mantém as correções ao abrir o jogo.
+- **Ativar, desativar ou remover** — desativar troca `.jar` por `.jar.disabled`. A remoção pede confirmação. Mods, shaders e texturas removidos por você ou pela IA ficam disponíveis para recuperação por pelo menos sete dias.
+- **Atualizar em lote** — o Modrinth fornece as versões compatíveis. O app mantém os mods fixados, evita retrocessos de versão e bloqueia alterações simultâneas no perfil. Baixa e valida os arquivos em uma pasta temporária antes da troca e reverte as mudanças se a operação falhar.
+- **Excluir uma instância** — a IA só pode solicitar a exclusão de uma pasta reconhecida como modpack. A pasta pessoal, Documentos, Downloads e as raízes dos launchers ficam protegidas. Confira o caminho na janela de confirmação.
 
-</details>
+![Instâncias e mods instalados](assets/screenshots/installed.png)
 
-<details>
-<summary><strong>Meus modpacks, coleções e configurações</strong></summary>
+### Coleções, configs e shaders
 
-Detecta automaticamente suas instalações do **Launcher oficial do Minecraft**, **Prism Launcher**, **Modrinth App** e **CurseForge App** (ou qualquer pasta escolhida manualmente):
-- Em **Mods → Coleções**, edite kits, adicione observações ou identifique os mods do pack pelos hashes no Modrinth. A tela informa quais arquivos ficaram de fora. **Aplicar neste pack** separa os mods disponíveis para a versão e o loader do perfil dos já instalados, fixados ou indisponíveis. Revise e confirme para criar o backup e instalar.
-- Em **Configs → Datapacks & KubeJS**, confira os pacotes globais e de cada mundo. Ative ou desative arquivos ZIP e leia os scripts. No chat do modpack, peça a instalação de um datapack do Modrinth e informe o mundo ou a pasta global. Para receitas e saques, peça um ajuste no KubeJS. Revise o código antes de aprovar. O app verifica delimitadores e guarda a versão anterior em `.modbot-backup`. Essa verificação não garante que o script funcione no jogo.
-- Em **Configs**, abra `options.txt` ou arquivos de texto em `config/` e `defaultconfigs/`. A edição visual atende a chaves simples e campos de JSON. Para estruturas complexas, use **Texto completo**. **Restaurar backup** recupera a cópia anterior à primeira edição.
-- Em **Shaders → Configurar**, escolha **Leve / FPS**, **Equilibrado** ou **Cinematográfico** e ajuste as opções reconhecidas no ZIP. O perfil equilibrado usa os padrões declarados pelo shader para essas opções. As alterações ficam no arquivo de opções ao lado do ZIP.
-- **+ Novo modpack** cria uma instância isolada no launcher oficial ou no Prism. Escolha nome, versão do Minecraft, Fabric, Forge, NeoForge ou Vanilla e, se quiser, a quantidade de RAM. Depois, use **+ Adicionar mods** para abrir a busca com esse pack selecionado.
-- **Ativar / desativar mods sem apagar** (alternando `.jar` ↔ `.jar.disabled`) e remover arquivos com confirmação. O que você ou a IA remove fica guardado por pelo menos 7 dias e volta com 1 clique.
-- **Chat do modpack integrado**: converse com a IA sobre o modpack selecionado sem sair da aba — ela já conhece pasta, versão, loader, mods instalados e a memória do pack.
-- **Atualização em lote segura** via Modrinth: trava o perfil durante a operação, baixa e valida tudo em staging antes de trocar qualquer arquivo e faz rollback automático se algo falhar (sempre pulando downgrades e respeitando mods fixados).
-- **Saúde do modpack e FPS**: verifica duplicatas, dependências faltando, conflitos conhecidos e sugere melhorias de desempenho.
-- **Pontos de restauração (backups)**: salva snapshots de mods e configs (até 8 por perfil, com backup automático antes de atualizar e proteção especial para a última sessão funcional confirmada).
+- **Mods → Coleções** — comece com os kits de FPS ou qualidade de vida, crie uma seleção com notas ou identifique os mods de um pack por hash no Modrinth. Confira os arquivos sem correspondência. **Aplicar neste pack** separa os compatíveis dos já instalados, fixados ou indisponíveis. Revise a seleção e confirme para criar um backup e instalar.
+- **Configs** — filtre pelo nome e abra `options.txt` ou arquivos de texto em `config/` e `defaultconfigs/`. Edite chaves simples e campos JSON no formulário ou use **Texto completo**. Confira as linhas alteradas antes de salvar. **Restaurar backup** recupera a cópia anterior à primeira edição.
+- **Shaders → Configurar** — compare os valores atuais com os padrões do pacote. Escolha **Leve / FPS**, **Equilibrado** ou **Cinematográfico** e ajuste as opções reconhecidas no ZIP. O perfil equilibrado usa os padrões declarados pelo shader. As mudanças ficam no arquivo de opções ao lado do ZIP.
+- **Configs → Datapacks & KubeJS** — consulte pacotes globais e de cada mundo, ative ou desative ZIPs e leia scripts. Pelo chat, peça um datapack do Modrinth e informe o mundo ou a pasta global. Para ajustar receitas e saques, revise o código KubeJS proposto antes de aprovar. O app verifica delimitadores e guarda a versão anterior em `.modbot-backup`. Teste o script no jogo.
 
-<p align="center">
-  <img src="assets/screenshots/installed.png" alt="Aba Meus modpacks do Packpilot" width="100%" />
-</p>
-- **Importação** prepara os arquivos em uma pasta temporária. Reserve espaço para essa cópia. Ao reimportar um pack, o Packpilot preserva mundos existentes e configurações personalizadas.
-- **Segurança** permite consultar alertas e colocar mods em quarentena. A análise estática pode deixar ameaças passar. Instale apenas mods de fontes confiáveis.
+### Segurança e quarentena
 
-</details>
+O catálogo sinaliza possíveis imitações no CurseForge. A análise dos JARs procura indícios de roubo de dados e execução de comandos. A validação dos ZIPs rejeita caminhos inseguros, expansão acima de 8 GiB, compressão extrema e executáveis nas pastas de substituições. As operações de arquivos incluem proteções contra links simbólicos e junções de diretórios.
 
-<details>
-<summary><strong>Diagnóstico, recuperação e mundos</strong></summary>
+Em **Meus modpacks → Segurança**, consulte os alertas e escolha o que fazer com cada arquivo.
 
-O cabeçalho mostra o ícone, a versão, o loader e a pasta da instância. Use os atalhos para jogar, duplicar o modpack ou abrir **Buscar** com **+ Adicionar mods**. As seis abas reúnem diagnóstico, memória e ajustes, alterações, mundos, comparação e downloads.
+- **Quarentena** move o mod para `.packpilot-backups/quarantine/`, fora da pasta de mods. A restauração confere o SHA-256 e preserva arquivos que já ocupam o destino. A exclusão exige confirmação.
+- **Exportar relatório** gera Markdown ou JSON com data, nome do pack, hashes, alertas e quantidade de arquivos idênticos aos do Modrinth. Confira os nomes antes de compartilhar.
 
-- **Diagnóstico e teste por eliminação**: analisa saúde do pack e logs de crash (`latest.log`, `crash-reports` ou qualquer `.log` arrastado), destaca mods suspeitos e permite testar grupos de mods desativados em uma **cópia isolada (sem mundos)** mantendo dependências consistentes.
-- **Memória e ajustes**: registre *Objetivo*, *Preferências* e *Soluções anteriores* (enviados automaticamente como contexto para a IA naquele pack), **fixe mods** para impedir remoções ou substituições acidentais e aplique **presets gráficos** em `options.txt` (*FPS*, *Equilíbrio* ou *Qualidade*) com backup prévio.
-- **Alterações e sessão funcional**: histórico local de mudanças (suas e da IA) com **desfazer individual** validado por hash SHA-256, além de marcar e restaurar a última sessão que funcionou.
-- **Mundos** — confira a miniatura, o nome e a pasta de cada mundo, a versão, o modo de jogo, o indicador de Hardcore, o tamanho, a última partida e o número de backups. Copie a seed, faça um backup ou restaure uma cópia sem sobrescrever o original. Feche o mundo antes de usar **Mandar para amigos** ou **Hospedar como servidor**. O ZIP preserva o inventário do dono em `playerdata/<uuid>.dat` quando há um personagem local.
-- **Comparar** separa os mods exclusivos de cada pack e as versões divergentes. Exporte o inventário com SHA-1 e SHA-256 ou abra uma pasta ou um JSON recebido. **Sincronizar faltantes** copia os JARs locais ou consulta o Modrinth pelo SHA-1 e lista os arquivos sem correspondência. A instalação verifica os hashes, analisa os JARs e cria um backup. Os mods divergentes permanecem como estão.
-- **Downloads**: acompanha transferências da sessão em tempo real (tamanho, velocidade e barra de progresso) com opção de tentar novamente em caso de falha.
+A análise estática pode deixar ameaças passar. Instale e restaure apenas mods de fontes em que você confia.
 
-<p align="center">
-  <img src="assets/screenshots/diagnose.png" alt="Central de Diagnóstico por modpack do Packpilot" width="100%" />
-</p>
-- **Recuperar arquivos** permite concluir uma troca interrompida. Feche o jogo antes de recuperar o pack. Se você editou os arquivos depois da interrupção, confira os conflitos manualmente.
+### Diagnóstico e recuperação
 
-</details>
+O cabeçalho identifica a instância por ícone, pasta, versão do jogo e loader. Use os atalhos para jogar, duplicar o pack ou abrir a busca em **+ Adicionar mods**. A central tem seis abas para investigar problemas, ajustar o perfil e acompanhar operações.
 
-<details>
-<summary><strong>Calendário de lançamentos</strong></summary>
+**Se o jogo fecha ao abrir**
 
-Acompanhe lançamentos e atualizações recentes de mods em visão de **Semana** ou **Lista**, salve favoritos e escolha entre enviar o pedido para o chat ou instalar diretamente pelo catálogo compatível com o seu pack.
+1. Arraste `latest.log` ou um arquivo de `crash-reports` para a janela. O **diagnóstico offline** reconhece problemas de Java, memória, bibliotecas, mods gráficos, mixins, loader e arquivos corrompidos. Essa análise funciona sem consumir tokens.
+2. Confira a **Saúde do modpack**. Verde indica que a checagem passou, laranja indica avisos e vermelho destaca falhas que podem impedir a abertura. Veja duplicatas, conflitos conhecidos e sugestões de desempenho. O painel distingue a versão exigida de uma biblioteca da versão do loader e aponta o arquivo responsável.
+3. Use **Corrigir bibliotecas ausentes** quando faltar uma dependência. Se um mod exigir um NeoForge mais recente, confira o requisito e peça à IA para ajustar o loader mantendo a versão do jogo. **Resolver com a IA** envia as pistas do diagnóstico junto com o pedido.
+4. Abra o **Mapa dos mods** e filtre por **Bibliotecas**, **Só cliente** ou **Problemas**. Selecione um mod para seguir a cadeia de dependências, fixá-lo, ativá-lo, desativá-lo ou buscá-lo no Modrinth. Se ainda houver dúvida, o **teste por eliminação** desativa grupos em uma cópia isolada, sem mundos, preservando as dependências necessárias.
 
-</details>
+**Para voltar a uma configuração que funcionava**
 
-<details>
-<summary><strong>Missões e traduções</strong></summary>
+- Em **Memória e ajustes**, registre o objetivo, as preferências e as soluções anteriores para orientar a IA. Fixe mods para protegê-los de remoções e trocas. Os perfis **FPS**, **Equilíbrio** e **Qualidade** ajustam `options.txt` com backup prévio.
+- Em **Alterações**, veja o que você e a IA mudaram. Desfaça uma operação individual após a conferência do SHA-256 ou marque a última sessão funcional para restaurá-la depois.
+- Os **pontos de restauração** guardam até oito cópias de mods e configurações por perfil, com backup antes das atualizações e proteção para a última sessão funcional confirmada. A prévia mostra os mods que serão restaurados, removidos, alterados, ativados ou desativados. Os mundos têm backups próprios.
+- Se uma troca de arquivos for interrompida, feche o jogo e use **Recuperar arquivos**. Se escolher **Mais tarde**, retome pelo Diagnóstico. Revise manualmente os conflitos com edições feitas depois da interrupção.
 
-Crie progressões completas para o seu modpack apenas descrevendo o tema ou o ritmo que você quer:
-- **Odyssey Quests (Heracles)** — suporte completo com instalação automática em packs 1.20.1.
-- **FTB Quests (SNBT)** — gera capítulos e missões para 1.20.x e 1.21.x validando os itens e entidades reais dos mods instalados no seu pack.
-- Para corrigir uma missão, selecione o nó, clique em **Mudar missão…** e edite título, subtítulo, descrição e ícone. No FTB, ajuste também o tamanho. Arraste os nós e escolha **Salvar posições** ou **Descartar posições**.
-- **Traduzir missões para PT-BR** mostra a contagem antes de começar. Escolha o capítulo atual ou todos. O app valida os códigos e marcadores de cada lote e só grava após concluir a tradução e criar um backup. Cancele durante a tradução para manter os textos originais.
-- No FTB com arquivos de idioma, a tradução vai para `pt_br`, inclusive quando há um arquivo por capítulo. No FTB com textos embutidos e no Heracles, a tradução altera os arquivos de missão.
-- **Visualizador gráfico interativo**: navegue pela árvore de missões, capítulos e dependências visualmente dentro do próprio app.
+![Diagnóstico e recuperação de uma instância](assets/screenshots/diagnose.png)
 
-</details>
+### Mundos e comparação de packs
 
-<details>
-<summary><strong>Migrar e compartilhar</strong></summary>
+- **Mundos** — veja miniatura, nome, pasta, versão, modo de jogo, indicador de Hardcore, tamanho, última partida e quantidade de backups. Copie a seed, faça um backup individual ou restaure uma cópia sem sobrescrever o original. Feche o mundo antes de usar **Mandar para amigos** ou **Hospedar como servidor**. A segunda opção abre **Novo servidor** com o mundo e o pack já selecionados.
+- **Comparar** — veja os mods exclusivos de cada pack e as versões divergentes. Exporte o inventário com SHA-1 e SHA-256 ou abra uma pasta ou um JSON recebido. Em **Sincronizar faltantes**, selecione o que copiar e escolha se quer ignorar os mods só de cliente. O app usa os JARs locais ou consulta o Modrinth pelo SHA-1, lista itens sem correspondência, verifica os arquivos e cria um backup. As versões divergentes permanecem como estão.
+- **Downloads** — acompanhe tamanho, velocidade e progresso das transferências da sessão. Repita um download com falha diretamente pelo painel.
 
-- **Portar modpack para outra versão**: identifica os mods instalados por hash no Modrinth, mostra o que tem versão nova e o que ficou de fora, e monta o perfil portado preservando mundos e configs.
-- **Exportar `.mrpack`**: empacota seu perfil no formato oficial do Modrinth com manifest, overrides, configs e missões.
-- **Montar pacote de servidor**: separa automaticamente mods exclusivos de cliente (shaders, minimapa, HUD) para gerar uma pasta pronta de servidor.
-- **Compartilhar mundo singleplayer**: prepara um `.zip` seguro para enviar a amigos, separando o inventário/personagem do dono para `playerdata/<uuid>.dat`, ignorando arquivos de lock e incluindo um guia passo a passo (`COMO USAR - LEIA PRIMEIRO.txt`).
+### Missões e traduções
 
-<p align="center">
-  <img src="assets/screenshots/port.png" alt="Aba Migrar e compartilhar do Packpilot" width="100%" />
-</p>
+Descreva o tema e o ritmo da progressão no chat. Depois, abra **Missões** para explorar os capítulos e as dependências na árvore interativa.
 
-</details>
+- **Odyssey Quests (Heracles)** — instalação automática em packs de Minecraft 1.20.1.
+- **FTB Quests (SNBT)** — criação de capítulos e missões para Minecraft 1.20.x e 1.21.x, com validação dos itens e das entidades existentes nos mods do pack.
+- **Edição visual** — selecione um nó e clique em **Mudar missão…** para editar título, subtítulo, descrição e ícone. No FTB, ajuste também o tamanho exibido no mapa. Arraste os nós e escolha **Salvar posições** ou **Descartar posições**. O app faz backup ao salvar e trata coordenadas inválidas nos dois formatos.
+- **Traduzir missões para PT-BR** — confira a contagem, escolha o capítulo ou o livro inteiro e acompanhe o progresso. É possível cancelar e manter os textos originais. O app confere códigos e marcadores em cada lote e só grava depois de concluir a tradução e criar um backup.
+- **Destino da tradução** — no FTB com arquivos de idioma, a tradução vai para `pt_br`, inclusive quando há um arquivo por capítulo. No FTB com textos embutidos e no Heracles, a tradução altera os arquivos de missão.
 
-<details>
-<summary><strong>Servidores e partidas com amigos</strong></summary>
+### Migrar e compartilhar
 
-- **Meus servidores**: crie servidores dedicados a partir de um modpack instalado, do Modrinth, de um `.mrpack` ou do zero — rodando **direto no computador** (baixa o Java certo automaticamente e impede o PC de dormir enquanto ligado) ou via **Docker**. Inclui console ao vivo, comandos rápidos, lista de jogadores, configurações de `server.properties`, auto-restart em caso de queda e início automático com o sistema.
+- **Portar modpack para outra versão** — identifica os mods instalados por hash no Modrinth, mostra o que tem versão nova e o que ficou de fora, e monta o perfil portado preservando mundos e configs.
+- **Exportar `.mrpack`** — empacota seu perfil no formato oficial do Modrinth com manifest, overrides, configs e missões.
+- **Montar pacote de servidor** — separa automaticamente mods exclusivos de cliente (shaders, minimapa, HUD) para gerar uma pasta pronta de servidor.
+- **Compartilhar mundo singleplayer** — prepara um `.zip` para enviar a amigos, separando o inventário/personagem do dono para `playerdata/<uuid>.dat`, ignorando arquivos de lock e incluindo um guia passo a passo (`COMO USAR - LEIA PRIMEIRO.txt`).
+
+![Migração e compartilhamento de um pack](assets/screenshots/port.png)
+
+### Servidores
+
+Crie um servidor dedicado a partir de um pack instalado, de um projeto do Modrinth, de um `.mrpack` ou do zero. No modo direto, o Packpilot baixa o Java adequado e evita que o computador entre em suspensão durante a partida. Também é possível usar **Docker**.
+
+O painel reúne o console ao vivo, comandos rápidos, jogadores e a edição de `server.properties`. Configure a inicialização com o sistema e o reinício automático após uma queda.
+
 - **Sincronizar clientes** — em servidores Fabric, Forge e NeoForge, compare os JARs ativos por identificador, nome e hash. Mods exclusivos do cliente são opcionais. O `.mrpack` usa `mods/`, `config/`, `defaultconfigs/` e `kubejs/`. Os mods identificados usam links do Modrinth e os demais vão em `overrides/`. O filtro ignora arquivos privados conhecidos e configurações com indícios de credenciais. Revise o conteúdo antes de enviar, especialmente scripts personalizados.
 - **Perfil da JVM** — em **Configurações do servidor**, escolha G1GC, Aikar ou ZGC geracional e reinicie. O Aikar ajusta os parâmetros a partir de 12 GB. O ZGC geracional requer Java 21 ou superior. Em versões anteriores, o Packpilot usa G1GC e avisa no console. Vale para Java local e Docker.
 - **Pré-geração de chunks** — instale o Chunky com o servidor desligado. Depois de ligar, escolha um raio de 500 a 5.000 blocos e inicie, pause, continue ou cancele a geração. Acompanhe o progresso no console.
-- **Paper e Purpur** — crie um servidor do zero em modo direto ou Docker. Em **Plugins**, busque no Modrinth ou Hangar, escolha uma versão compatível e clique em **Instalar**. O Packpilot confere o hash e analisa o JAR. Instale apenas plugins de confiança e reinicie para aplicar as mudanças.
-- **Backups** — faça uma cópia agora, ao desligar ou a cada 30 minutos, 1, 3 ou 6 horas com o servidor online no Packpilot. O padrão é manter oito cópias em `.packpilot-server-backups/`. O ZIP inclui o mundo de `level-name`, Nether e End separados quando existirem, propriedades, whitelist, operadores e banidos. Desligue o servidor para restaurar. O app cria outra cópia antes de substituir os arquivos.
+- **Paper e Purpur** — crie um servidor do zero em modo direto ou Docker. Peça a instalação de plugins pelo chat ou use o painel. Em **Plugins**, busque no Modrinth ou Hangar, escolha uma versão compatível e clique em **Instalar**. O Packpilot confere o hash e analisa o JAR. Instale apenas plugins de confiança e reinicie para aplicar as mudanças.
+- **Backups** — faça uma cópia agora, ao desligar ou a cada 30 minutos, 1, 3 ou 6 horas com o servidor online no Packpilot. Escolha quantas cópias manter. O padrão é oito em `.packpilot-server-backups/`. O ZIP inclui o mundo de `level-name`, Nether e End separados quando existirem, propriedades, whitelist, operadores e banidos. Desligue o servidor para restaurar. O app cria outra cópia antes de substituir os arquivos.
 - **Atualizar modpack do servidor** — com o servidor desligado, selecione uma pasta de cliente ou um `.mrpack`. Revise os mods que entram, mudam, saem ou ficam de fora. A atualização preserva o mundo e as listas administrativas. Guarde à parte suas personalizações de `mods/`, `config/`, `defaultconfigs/`, `kubejs/`, `scripts/` e `server-overrides/`. Essas pastas são substituídas e ficam fora do backup do mundo.
-- **Jogadores e desempenho** — gerencie whitelist, permissões de OP e banimentos. Use **Medir TPS** para consultar o desempenho quando o servidor aceitar o comando. No modo direto, acompanhe também a RAM e a CPU do Java.
-- **Jogar sem servidor (LAN pela internet)**: instala o mod gratuito **e4mc** com um clique para abrir seu mundo singleplayer para amigos sem mexer no roteador.
-- **Conexão e portas (diagnóstico completo de rede)**:
-  - **UPnP inteligente**: identifica a placa de rede local do gateway padrão (evitando que VPNs como Tailscale, ZeroTier ou WSL sequestrem a descoberta) + Plano B que varre todas as placas IPv4 ativas da rede local.
-  - **Detecção real de CGNAT**: consulta `GetStatusInfo` e `GetExternalIPAddress` no roteador e compara diretamente com o seu IP público.
-  - **Abertura de porta e regras manuais**: abre a porta via UPnP e reconhece conflitos (como erro SOAP `718`) como regra manual já existente, sem acusar falso erro de UPnP.
-  - **Firewall do Windows**: audita regras existentes (inclusive Docker e Java) para o perfil de rede atual e libera a porta em um clique.
-  - **Teste de fora da rede**: verifica se o servidor está ouvindo localmente e consulta serviços externos de status do Minecraft para confirmar se amigos conseguem entrar.
-  - **IPv6 e histórico** — se o IPv4 estiver atrás de CGNAT, amigos com IPv6 podem tentar `[IPv6]:porta` após conferir as regras de entrada. O histórico local guarda endereços, porta, NAT, UPnP, firewall e resultados de escuta e acesso externo em `net_history.json`. O teste externo é manual.
-  - **Outras opções** — use o e4mc para abrir um mundo para LAN ou crie uma rede privada com Tailscale ou ZeroTier.
-  - **Playit integrado**: orienta e instala o túnel gratuito **Playit** quando a operadora usa CGNAT.
-  - **Log técnico completo**: registra placa usada, respostas SSDP, URL do `rootDesc` e códigos HTTP/SOAP na interface e em `logs/rede.log`.
+- **Jogadores e desempenho** — gerencie whitelist, permissões de OP e banimentos. Acompanhe o tempo ligado e use **Medir TPS** para ver os ticks por segundo e o tempo por tick (MSPT) quando o servidor fornecer esses dados. No modo direto, acompanhe também a RAM e a CPU do Java.
 
-<p align="center">
-  <img src="assets/screenshots/server.png" alt="Painel de servidor dedicado do Packpilot" width="100%" />
-</p>
+![Painel de administração do servidor](assets/screenshots/server.png)
 
-</details>
+### Conexão e portas
+
+Para jogar em um mundo singleplayer, instale o **e4mc** pelo Packpilot e abra o mundo para LAN pela internet. Para um servidor dedicado, consulte **Conexão e portas**.
+
+- **Rede local** — o diagnóstico identifica o adaptador do gateway padrão e diferencia interfaces de VPN e WSL. Se necessário, repete a descoberta UPnP nas interfaces IPv4 ativas.
+- **UPnP e CGNAT** — consulta o estado e o endereço externo do roteador, compara o resultado com o IP público e permite solicitar a abertura da porta. O painel reconhece conflitos com regras já existentes, como o erro SOAP `718`.
+- **Firewall do Windows** — confira as regras do perfil de rede atual, inclusive as de Java e Docker, antes de liberar a porta.
+- **Teste externo** — confira se o servidor está ouvindo localmente e acione o teste manual por serviços externos de status do Minecraft.
+- **IPv6 e alternativas** — se o IPv4 estiver atrás de CGNAT, confira o IPv6 público detectado e as regras de entrada. Amigos com IPv6 podem tentar `[IPv6]:porta`. O app orienta a instalação do túnel Playit. Outra opção é usar uma rede privada com Tailscale ou ZeroTier.
+- **Histórico** — as últimas dez verificações ficam em `net_history.json`, incluindo endereços, porta, NAT, UPnP, firewall e resultados dos testes. O log técnico em `logs/rede.log` registra interface, respostas SSDP, endereço de `rootDesc` e códigos HTTP e SOAP.
 
 ## IAs suportadas
 
 A tradução usa a mesma IA configurada para o chat, via API ou CLI. Os textos das missões são enviados ao provedor escolhido. A memória global fica em `player_memory.json` na pasta de dados do aplicativo e, quando preenchida, acompanha os pedidos do chat.
 
-Você escolhe o provedor e o modelo direto no seletor do chat ou em **Configurações**:
+Escolha o provedor e o modelo no seletor do chat ou em **Configurações**.
 
 | Modo | Provedores | Como funciona |
 | :--- | :--- | :--- |
-| **CLI (sua conta, sem chave de API)** | **Gemini / Antigravity (`agy`)**, **Claude (`claude`)**, **ChatGPT (`codex`)**, **OpenCode (`opencode`)** | Usa a autenticação da sua própria assinatura/conta local, com descoberta automática dos modelos disponíveis e seletor de nível de esforço (*effort*). |
+| **CLI com sua conta** | **Gemini / Antigravity (`agy`)**, **Claude (`claude`)**, **ChatGPT (`codex`)**, **OpenCode (`opencode`)** | Usa a autenticação da sua própria assinatura/conta local, com descoberta automática dos modelos disponíveis e seletor de nível de esforço (*effort*). |
 | **API / Modelos locais** | **OpenAI**, **Anthropic**, **OpenRouter**, **Gemini API**, **Ollama**, **LM Studio** ou qualquer endpoint compatível | Informe sua chave ou URL local e escolha o modelo que preferir. |
 
 > **Chaves de API** ficam protegidas pelo DPAPI no Windows, pelas Chaves do macOS ou pelo Secret Service no Linux. Ao salvar, o Packpilot migra as chaves antigas. Se o cofre estiver indisponível, as alterações ficam só na sessão e o arquivo anterior é preservado. Abra Configurações para conferir o aviso. Referências de outro sistema não funcionam como chaves.
 
+O seletor rápido e as configurações detectam modelos locais do **Ollama** e do **LM Studio**. Use **Atualizar** depois de baixar ou carregar outro modelo.
+
+![Escolha de provedor, modelo e esforço da IA](assets/screenshots/ai-picker.png)
+
 ## Atalhos e preferências
 
-Use **Ctrl+K** para buscar comandos, packs e conversas, **Ctrl+N** para iniciar uma conversa e **Ctrl+,** para abrir as configurações. No macOS, use **Cmd** no lugar de **Ctrl**. Em **Configurações**, escolha português ou inglês, ajuste a escala e o contraste e defina o limite do cache.
+Use **Ctrl** no Windows e no Linux ou **Cmd** no macOS. Os atalhos de navegação funcionam fora dos campos de texto.
+
+| Atalho | Ação |
+| --- | --- |
+| **Ctrl+K** ou **Comandos** | Abrir a paleta de comandos |
+| **Ctrl+N** | Iniciar uma conversa |
+| **Ctrl+1** até **Ctrl+8** | Abrir uma página na ordem do menu |
+| **Ctrl+,** | Abrir as configurações |
+| **Ctrl +**, **Ctrl −** e **Ctrl 0** | Aumentar, diminuir ou restaurar a escala de 100% |
+
+A paleta aceita buscas sem acentos por páginas, diagnósticos, modpacks, conversas e servidores. Navegue com ↑ e ↓, confirme com **Enter** e feche com **Esc**. Você também pode criar um modpack, abrir coleções, escolher a IA ou mudar o tema e o idioma.
+
+- **Idioma / Language** — escolha português do Brasil, inglês ou detecção automática. A interface muda na hora e a próxima resposta da IA segue o idioma selecionado.
+- **Aparência** — ajuste a escala de 90% a 125% e use os temas claro ou escuro. **Alto contraste** reforça as bordas e os contrastes de texto, inclusive em avisos, mapas e missões.
+- **Cache e desempenho** — consulte o espaço usado por ícones e metadados, defina um limite de 64 MB a 1 GB ou use **Limpar cache** aqui ou pela paleta. O app remove primeiro os dados menos usados ao iniciar e preserva configurações, conversas e backups.
+- **Packs grandes** — o cache `jar_meta_cache.json` reaproveita os dados de `fabric.mod.json`, `mods.toml` e `neoforge.mods.toml` quando caminho, tamanho e data de modificação permanecem iguais. O histórico, as comparações, as atualizações e o console desenham apenas as linhas visíveis. O console mantém até 3.000 linhas e oferece **Copiar log**.
+
+## Atualizações e suporte
+
+**Atualizar o Packpilot** — leia a prévia das notas no aviso e escolha **Atualizar agora (SHA-256)** ou abra **Configurações → Verificar atualizações**. Para escolher outra edição disponível no GitHub, use **Instalar outra versão / Rebaixar** e confirme a versão e o destino. É possível cancelar o download. O app bloqueia a instalação se o SHA-256 faltar ou divergir.
+
+As edições portáteis do Windows e Linux podem reiniciar automaticamente quando a pasta permite substituir o arquivo. No macOS, abra o pacote verificado e substitua o aplicativo pelo Finder. Para instalações gerenciadas pelo sistema, siga as instruções de instalação manual.
+
+**Exportar pacote de suporte (.zip)** — use **Diagnóstico**, **Configurações** ou **Ctrl+K** para gerar um arquivo local com dados do sistema, cache, perfis, contagens de mods, histórico de rede filtrado e trechos de logs com dados sensíveis ocultados. Conversas, anexos, mundos, saves e credenciais ficam de fora. Revise o ZIP antes de compartilhá-lo. O envio fica a seu critério.
 
 ## Como compilar
 
@@ -239,3 +264,7 @@ cargo run --release --locked
 ```
 
 O executável fica em `target/release/`. Consulte o [guia de arquitetura](docs/ARCHITECTURE.md) para localizar as telas, as integrações com launchers e o código de recuperação de arquivos.
+
+O Packpilot usa Rust, `eframe`, `egui` e `wgpu`, com sincronização vertical e renderização via DirectX 12 no Windows, Metal no macOS e Vulkan no Linux. A interface, os launchers e as missões têm módulos próprios. Configurações e conversas usam gravação atômica. Para scripts, as variáveis `PACKPILOT_*` têm prioridade sobre os nomes compatíveis `MBL_*`.
+
+A integração contínua verifica o projeto no Windows, macOS e Linux. Os testes cobrem arquivos malformados, migração de dados, restauração de backups e instalação em perfil temporário do Prism. O [roteiro de validação](docs/RELEASE_CANDIDATE.md) descreve as verificações visuais de nove telas, do guia inicial, da paleta e do aviso de atualização, com 48 combinações de tamanho, escala, idioma e aparência.

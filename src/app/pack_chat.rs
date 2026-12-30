@@ -1,6 +1,7 @@
 //! Dedicated AI chat panel docked inside the Instalados tab so the person can
 //! talk about the selected modpack without switching tabs or explaining which pack it is.
 
+use crate::i18n::tr;
 use super::shell::{self, Icon};
 use super::{clipped, draw_cli_icon, draw_cover_image, is_windows_ctrl_v_down, App, ChatAttachment, Palette, View};
 use crate::storage::{self, Chat};
@@ -96,14 +97,14 @@ pub(super) struct PackChatState {
     pub scroll_to_bottom: bool,
 }
 
-const SUGGESTIONS: &[&str] = &[
-    "O que tem nesse modpack? Me explica do que ele se trata",
-    "Por que ele está crashando? Leia o último log e conserte",
-    "Deixe ele mais leve e com mais FPS",
-    "Adicione um minimapa compatível",
-    "Atualize os mods com segurança",
-    "Crie missões para esse pack",
-];
+fn suggestions() -> [&'static str; 6] { [
+    tr("O que tem nesse modpack? Me explica do que ele se trata", "What is this modpack about? Show me what it includes."),
+    tr("Por que ele está crashando? Leia o último log e conserte", "Why is it crashing? Read the latest log and fix it."),
+    tr("Deixe ele mais leve e com mais FPS", "Optimize it for higher FPS"),
+    tr("Adicione um minimapa compatível", "Add a compatible minimap"),
+    tr("Atualize os mods com segurança", "Update the mods safely"),
+    tr("Crie missões para esse pack", "Create quests for this pack"),
+] }
 
 pub(super) fn norm(path: &str) -> String {
     path.trim().replace('\\', "/").trim_end_matches('/').to_lowercase()
@@ -111,7 +112,7 @@ pub(super) fn norm(path: &str) -> String {
 
 /// Toggle pill rendered in the Instalados toolbar to open or close the modpack chat.
 pub(super) fn toggle_button(ui: &mut egui::Ui, p: &Palette, open: bool, has_messages: bool) -> bool {
-    let label = "Chat do pack";
+    let label = tr("Chat do pack", "Pack chat");
     let font = FontId::proportional(13.0);
     let text_w = ui.fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), p.text).size().x);
     let dot_extra = if has_messages && !open { 10.0 } else { 0.0 };
@@ -146,9 +147,9 @@ pub(super) fn toggle_button(ui: &mut egui::Ui, p: &Palette, open: bool, has_mess
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if open {
-            "Fechar o painel de chat deste modpack"
+            tr("Fechar o painel de chat deste modpack", "Close the modpack chat panel")
         } else {
-            "Abrir o chat da IA focado neste modpack"
+            tr("Abrir o chat da IA focado neste modpack", "Chat with AI about this modpack")
         })
         .clicked()
 }
@@ -273,21 +274,21 @@ impl App {
                 // Action buttons on the right
                 let mut right_x = row.max.x;
                 let close_r = Rect::from_center_size(pos2(right_x - 13.0, row.center().y), Vec2::splat(26.0));
-                if shell::icon_button(ui, close_r, egui::Id::new("pack_chat_close"), Icon::Close, p, "Fechar chat do pack") {
+                if shell::icon_button(ui, close_r, egui::Id::new("pack_chat_close"), Icon::Close, p, tr("Fechar chat do pack", "Close pack chat")) {
                     close_panel = true;
                 }
                 right_x -= 28.0;
 
                 if let Some(ci) = active_idx.filter(|&i| !self.chats[i].items.is_empty()) {
                     let exp_r = Rect::from_center_size(pos2(right_x - 13.0, row.center().y), Vec2::splat(26.0));
-                    if shell::icon_button(ui, exp_r, egui::Id::new("pack_chat_expand"), Icon::Expand, p, "Abrir esta conversa em tela cheia no Chat") {
+                    if shell::icon_button(ui, exp_r, egui::Id::new("pack_chat_expand"), Icon::Expand, p, tr("Abrir esta conversa em tela cheia no Chat", "Open this conversation in Chat")) {
                         open_in_chat = Some(ci);
                     }
                     right_x -= 28.0;
 
                     if !running_here {
                         let new_r = Rect::from_center_size(pos2(right_x - 13.0, row.center().y), Vec2::splat(26.0));
-                        if shell::icon_button(ui, new_r, egui::Id::new("pack_chat_new"), Icon::Plus, p, "Nova conversa sobre este modpack") {
+                        if shell::icon_button(ui, new_r, egui::Id::new("pack_chat_new"), Icon::Plus, p, tr("Nova conversa sobre este modpack", "New chat about this modpack")) {
                             start_fresh = true;
                         }
                         right_x -= 28.0;
@@ -316,11 +317,11 @@ impl App {
                 let ready = self.ai_ready_live();
                 let is_cli = self.settings.format() == storage::ApiFormat::Cli;
                 let id = egui::Id::new("pack_chat_input");
-                let focused = ui.memory(|m| m.has_focus(id));
+                let focused = self.commands.is_none() && ui.memory(|m| m.has_focus(id));
                 let edge = if focused { p.border_focus } else { p.border };
 
                 if running_other {
-                    ui.label(RichText::new("A IA está respondendo outra conversa no momento…").size(11.5).color(p.muted));
+                    ui.label(RichText::new(tr("A IA está respondendo outra conversa no momento…", "The AI is replying to another chat…")).size(11.5).color(p.muted));
                     ui.add_space(4.0);
                 }
 
@@ -341,7 +342,7 @@ impl App {
                             }
                             // Ctrl+V clipboard image paste while typing inside the pack chat
                             let (win_focused, has_text_paste, egui_paste_key) = ui.input(|i| {
-                                let focused_win = i.focused;
+                                let focused_win = i.focused && self.commands.is_none();
                                 let text_pasted = i.events.iter().any(|e| matches!(e, egui::Event::Paste(s) if !s.is_empty()));
                                 let key_v = i.events.iter().any(|e| {
                                     matches!(e, egui::Event::Key { key: egui::Key::V, modifiers, .. } if modifiers.command)
@@ -393,7 +394,7 @@ impl App {
                                             ui.painter().circle_filled(x_rect.center(), 7.0, Color32::from_black_alpha(180));
                                             if ui
                                                 .put(x_rect, egui::Button::new(RichText::new("×").size(10.5).color(Color32::WHITE)).frame(false))
-                                                .on_hover_text("Remover imagem")
+                                                .on_hover_text(tr("Remover imagem", "Remove image"))
                                                 .clicked()
                                             {
                                                 remove_att = Some(i);
@@ -427,7 +428,7 @@ impl App {
                             let te = ui.add(
                                 egui::TextEdit::multiline(&mut self.input)
                                     .id(id)
-                                    .hint_text(RichText::new("Pergunte ou peça mudanças neste modpack…").color(p.muted))
+                                    .hint_text(RichText::new(tr("Pergunte ou peça mudanças neste modpack…", "Ask a question or request changes to this modpack…")).color(p.muted))
                                     .desired_rows(2)
                                     .min_size(Vec2::new(0.0, 42.0))
                                     .frame(false)
@@ -456,16 +457,16 @@ impl App {
                                     ui.painter().line_segment([c - Vec2::new(0.0, 4.5), c + Vec2::new(0.0, 4.5)], Stroke::new(1.6_f32, col));
                                     if att_resp
                                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text("Anexar print de erro, log ou config")
+                                        .on_hover_text(tr("Anexar print de erro, log ou config", "Attach a screenshot, log or config"))
                                         .clicked()
                                     {
                                         if let Some(path) = rfd::FileDialog::new()
-                                            .set_title("Anexar imagem ou arquivo ao chat do modpack")
+                                            .set_title(tr("Anexar imagem ou arquivo ao chat do modpack", "Attach an image or file to pack chat"))
                                             .add_filter(
-                                                "Imagens, logs, configs e modpacks",
+                                                tr("Imagens, logs, configs e modpacks", "Images, logs, configs and modpacks"),
                                                 &["png", "jpg", "jpeg", "webp", "txt", "log", "mrpack", "toml", "json", "cfg", "properties", "snbt"],
                                             )
-                                            .add_filter("Imagens (prints de erro)", &["png", "jpg", "jpeg", "webp"])
+                                            .add_filter(tr("Imagens (prints de erro)", "Images (error screenshots)"), &["png", "jpg", "jpeg", "webp"])
                                             .pick_file()
                                         {
                                             self.paste_notice = None;
@@ -473,7 +474,7 @@ impl App {
                                         }
                                     }
                                 }
-                                let paste_btn = egui::Button::new(RichText::new("Colar print").size(11.0).color(p.secondary))
+                                let paste_btn = egui::Button::new(RichText::new(tr("Colar print", "Paste screenshot")).size(11.0).color(p.secondary))
                                     .fill(p.subtle)
                                     .stroke(Stroke::new(1.0_f32, p.border_soft))
                                     .corner_radius(7)
@@ -481,7 +482,7 @@ impl App {
                                 if ui
                                     .add_enabled(self.paste_img_rx.is_none(), paste_btn)
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text("Colar print de erro da área de transferência (Ctrl+V)")
+                                    .on_hover_text(tr("Colar print de erro da área de transferência (Ctrl+V)", "Paste error screenshot (Ctrl+V)"))
                                     .clicked()
                                 {
                                     self.try_paste_clipboard_image(ui.ctx(), true);
@@ -499,7 +500,7 @@ impl App {
                                     };
                                     ui.painter().circle_filled(send_rect.center(), 15.0, send_fill);
                                     if running_here {
-                                        ui.painter().rect_filled(Rect::from_center_size(send_rect.center(), Vec2::splat(9.0)), CornerRadius::same(2), Color32::WHITE);
+                                        ui.painter().rect_filled(Rect::from_center_size(send_rect.center(), Vec2::splat(9.0)), CornerRadius::same(2), p.on_danger);
                                     } else {
                                         let c = send_rect.center();
                                         let stroke = Stroke::new(1.9_f32, if can_send { p.on_accent } else { p.muted });
@@ -509,7 +510,7 @@ impl App {
                                     }
                                     if send_resp
                                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text(if running_here { "Parar resposta" } else { "Enviar (Enter)" })
+                                        .on_hover_text(if running_here { tr("Parar resposta", "Stop response") } else { tr("Enviar (Enter)", "Send (Enter)") })
                                         .clicked()
                                     {
                                         if running_here {
@@ -588,7 +589,7 @@ impl App {
                             if running_here {
                                 ui.horizontal(|ui| {
                                     ui.add(egui::Spinner::new().size(15.0).color(p.accent));
-                                    let t = self.progress.clone().unwrap_or_else(|| "Pensando…".into());
+                                    let t = self.progress.clone().unwrap_or_else(|| tr("Pensando…", "Thinking…").into());
                                     ui.label(RichText::new(t).size(12.5).color(p.muted));
                                 });
                             }
@@ -613,8 +614,8 @@ impl App {
                                 ui.add_space(4.0);
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 1.0;
-                                    ui.label(RichText::new("Converse sobre este modpack").strong().size(14.5).color(p.text));
-                                    ui.label(RichText::new("A sua IA já conhece a pasta, versão e mods.").size(11.5).color(p.muted));
+                                    ui.label(RichText::new(tr("Converse sobre este modpack", "Chat about this modpack")).strong().size(14.5).color(p.text));
+                                    ui.label(RichText::new(tr("A sua IA já conhece a pasta, versão e mods.", "Your AI already knows the folder, version and mods.")).size(11.5).color(p.muted));
                                 });
                             });
                             ui.add_space(8.0);
@@ -632,7 +633,7 @@ impl App {
                             if self.shell.pack.fresh && existing_idx.is_some() {
                                 ui.add_space(6.0);
                                 if ui
-                                    .add(egui::Button::new(RichText::new("↩ Voltar à conversa anterior").size(12.0).color(p.accent)).frame(false))
+                                    .add(egui::Button::new(RichText::new(tr("↩ Voltar à conversa anterior", "↩ Back to previous chat")).size(12.0).color(p.accent)).frame(false))
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .clicked()
                                 {
@@ -640,10 +641,10 @@ impl App {
                                 }
                             }
                             ui.add_space(12.0);
-                            ui.label(RichText::new("IDEIAS RÁPIDAS").size(10.5).strong().color(p.muted));
+                            ui.label(RichText::new(tr("IDEIAS RÁPIDAS", "QUICK IDEAS")).size(10.5).strong().color(p.muted));
                             ui.add_space(4.0);
                             ui.spacing_mut().item_spacing.y = 6.0;
-                            for &s in SUGGESTIONS {
+                            for &s in &suggestions() {
                                 let btn = egui::Button::new(RichText::new(s).size(12.5).color(p.secondary))
                                     .fill(p.soft)
                                     .stroke(Stroke::new(1.0_f32, p.border))

@@ -17,24 +17,24 @@ pub(super) fn edit_ui(
 ) {
     let key = egui::Id::new(("edit_prompt", id, index, text));
     if let Some(mut draft) = ui.data(|d| d.get_temp::<String>(key)) {
-        ui.label("Editar mensagem");
+        ui.label(tr("Editar mensagem", "Edit message"));
         ui.add(
             egui::TextEdit::multiline(&mut draft)
                 .desired_width(f32::INFINITY)
                 .desired_rows(3)
                 .id(key.with("input")),
         );
-        ui.small("O reenvio substitui as respostas seguintes e mantém as alterações no modpack.");
+        ui.small(tr("O reenvio substitui as respostas seguintes e mantém as alterações no modpack.", "Resending replaces later replies and preserves changes to the modpack."));
         let mut close = false;
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(!draft.trim().is_empty(), egui::Button::new("Reenviar"))
+                .add_enabled(!draft.trim().is_empty(), egui::Button::new(tr("Reenviar", "Resend")))
                 .clicked()
             {
                 *action = Some((index, Some(draft.trim().into())));
                 close = true;
             }
-            close |= ui.small_button("Cancelar").clicked();
+            close |= ui.small_button(tr("Cancelar", "Cancel")).clicked();
         });
         ui.data_mut(|d| {
             if close {
@@ -47,7 +47,7 @@ pub(super) fn edit_ui(
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             if ui
                 .add(
-                    egui::Button::new(RichText::new("Editar").size(11.5).color(p.muted))
+                    egui::Button::new(RichText::new(tr("Editar", "Edit")).size(11.5).color(p.muted))
                         .frame(false),
                 )
                 .clicked()
@@ -150,6 +150,7 @@ impl App {
             return;
         };
         let input = RunInput {
+            lang: crate::i18n::Lang::resolve(&self.settings.language),
             cfg,
             history: chat.history.clone(),
             user_message,

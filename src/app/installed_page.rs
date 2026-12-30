@@ -2,11 +2,12 @@
 //! clean pack header + segmented tabs with live counts (Mods · Shaders · Texturas · Missões · Mapa · Saúde & RAM),
 //! virtualized O(visible) mod/resourcepack lists for 144Hz smoothness even with 465+ mods, and full responsiveness.
 
+use crate::i18n::tr;
 use super::PackTask;
 use super::pack_chat;
 use super::shell::{self, bold, fmt_int};
 use super::{
-    card, clipped, fallback_mod_color, format_size, hex, App, InstalledTab, ModStateFilter, Palette, Pending,
+    card, clipped, fallback_mod_color, format_size, App, InstalledTab, ModStateFilter, Palette, Pending,
     PortTab, View,
 };
 use crate::minecraft::{self, FileEntry};
@@ -56,7 +57,7 @@ impl App {
         let (ptx, prx) = channel();
         self.import_pack_rx = Some(rx);
         self.import_pack_progress_rx = Some(prx);
-        self.import_pack_status = Some("Preparando o modpack…".into());
+        self.import_pack_status = Some(tr("Preparando o modpack…", "Preparing modpack…").into());
         self.installed_notice = None;
         std::thread::spawn(move || {
             let progress = |s: String| { let _ = ptx.send(s); };
@@ -72,7 +73,7 @@ impl App {
         });
     }
 
-    fn begin_new_pack(&mut self){
+    pub(super) fn begin_new_pack(&mut self){
         let launcher=match self.settings.play_launcher.as_str(){
             "official"|"prism"=>self.settings.play_launcher.clone(),
             _=>match minecraft::resolve_env(&self.prefs()){
@@ -91,10 +92,10 @@ impl App {
         let dialog=egui::Modal::new(egui::Id::new("new_pack")).show(ctx,|ui|{
             ui.set_width(392.0);
             ui.spacing_mut().item_spacing.y=8.0;
-            ui.heading("Novo modpack");
-            ui.label("Nome");
-            ui.add(egui::TextEdit::singleline(&mut pack.name).desired_width(f32::INFINITY).char_limit(80).hint_text("Meu mundo"));
-            ui.label("Versão do Minecraft");
+            ui.heading(tr("Novo modpack", "New modpack"));
+            ui.label(tr("Nome", "Name"));
+            ui.add(egui::TextEdit::singleline(&mut pack.name).desired_width(f32::INFINITY).char_limit(80).hint_text(tr("Meu mundo", "My world")));
+            ui.label(tr("Versão do Minecraft", "Minecraft version"));
             egui::ComboBox::from_id_salt("new_mc").width(ui.available_width()).selected_text(&pack.mc).show_ui(ui,|ui|{
                 for v in &self.versions {ui.selectable_value(&mut pack.mc,v.clone(),v);}
             });
@@ -106,22 +107,22 @@ impl App {
             });
             ui.label("Launcher");
             ui.horizontal(|ui|{
-                ui.selectable_value(&mut pack.launcher,"official".into(),"Minecraft Launcher oficial");
+                ui.selectable_value(&mut pack.launcher,"official".into(),tr("Minecraft Launcher oficial", "Official Minecraft Launcher"));
                 ui.selectable_value(&mut pack.launcher,"prism".into(),"Prism Launcher");
             });
-            ui.label("Memória RAM (GB)");
+            ui.label(tr("Memória RAM (GB)", "RAM (GB)"));
             static RAM_LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
             let limit = *RAM_LIMIT.get_or_init(|| minecraft::safe_client_ram_max_gb(crate::hosting::total_ram_gb()));
             egui::ComboBox::from_id_salt("new_ram").width(ui.available_width())
-                .selected_text(pack.ram.map_or("Padrão do launcher".into(),|n|format!("{n} GB"))).show_ui(ui,|ui|{
-                    ui.selectable_value(&mut pack.ram,None,"Padrão do launcher");
+                .selected_text(pack.ram.map_or(tr("Padrão do launcher", "Launcher default").into(),|n|format!("{n} GB"))).show_ui(ui,|ui|{
+                    ui.selectable_value(&mut pack.ram,None,tr("Padrão do launcher", "Launcher default"));
                     for n in 2..=limit {ui.selectable_value(&mut pack.ram,Some(n),format!("{n} GB"));}
                 });
             let valid=pack.validate();
             if let Err(msg)=&valid {ui.colored_label(p.muted,msg);}
             ui.horizontal(|ui|{
-                cancel=ui.button("Cancelar").clicked();
-                create=ui.add_enabled(valid.is_ok() && self.import_pack_rx.is_none(),egui::Button::new(RichText::new("Criar modpack").color(p.on_accent)).fill(p.accent)).clicked();
+                cancel=ui.button(tr("Cancelar", "Cancel")).clicked();
+                create=ui.add_enabled(valid.is_ok() && self.import_pack_rx.is_none(),egui::Button::new(RichText::new(tr("Criar modpack", "Create modpack")).color(p.on_accent)).fill(p.accent)).clicked();
             });
         });
         if cancel || dialog.should_close(){self.new_pack=None;}
@@ -272,7 +273,7 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 7.0;
 
                     // Primary green Play CTA
-                    let play_lbl = if self.launch_rx.is_some() { "Preparando…" } else { "▶ Jogar" };
+                    let play_lbl = if self.launch_rx.is_some() { tr("Preparando…", "Preparing…") } else { tr("▶ Jogar", "▶ Play") };
                     let play_btn = egui::Button::new(RichText::new(play_lbl).strong().size(13.0).color(p.on_accent))
                         .fill(p.accent)
                         .corner_radius(14)
@@ -289,7 +290,7 @@ impl App {
                         *start_play = true;
                     }
 
-                    if ui.add_enabled(!play_busy,egui::Button::new(RichText::new("+ Novo modpack").size(13.0).color(p.accent))
+                    if ui.add_enabled(!play_busy,egui::Button::new(RichText::new(tr("+ Novo modpack", "+ New modpack")).size(13.0).color(p.accent))
                         .fill(p.accent_bg).corner_radius(14).min_size(Vec2::new(112.0,29.0))).clicked(){new_requested=true;}
 
                     // Pack Chat toggle pill
@@ -298,10 +299,10 @@ impl App {
                     }
 
                     // Compact "Opções" menu replacing the old 12-button wall
-                    ui.menu_button(RichText::new("Opções").size(12.5).color(p.secondary), |ui| {
+                    ui.menu_button(RichText::new(tr("Opções", "Options")).size(12.5).color(p.secondary), |ui| {
                         ui.set_min_width(220.0);
                         if ic.options.len() > 1 {
-                            ui.menu_button("Trocar instância", |ui| {
+                            ui.menu_button(tr("Trocar instância", "Switch instance"), |ui| {
                                 for (i, o) in ic.options.iter().enumerate() {
                                     if ui.selectable_label(i == *profile_idx, &o.0).clicked() {
                                         *profile_idx = i;
@@ -315,7 +316,7 @@ impl App {
                             format!("Launcher: {}", minecraft::launcher_display_name(&settings.play_launcher)),
                             |ui| {
                                 let prev = settings.play_launcher.clone();
-                                ui.selectable_value(&mut settings.play_launcher, "auto".to_string(), "Auto (do pack)");
+                                ui.selectable_value(&mut settings.play_launcher, "auto".to_string(), tr("Auto (do pack)", "Auto (from pack)"));
                                 for l in &launchers_list {
                                     let lbl = if l.installed {
                                         l.label.to_string()
@@ -333,33 +334,33 @@ impl App {
                         );
                         ui.separator();
                         if ui
-                            .add_enabled(!play_busy, egui::Button::new("Importar pack (.mrpack / .zip)…"))
+                            .add_enabled(!play_busy, egui::Button::new(tr("Importar pack (.mrpack / .zip)…", "Import pack (.mrpack / .zip)…")))
                             .clicked()
                         {
                             *start_import = true;
                             ui.close_menu();
                         }
-                        if ui.button("Escolher outra pasta…").clicked() {
+                        if ui.button(tr("Escolher outra pasta…", "Choose another folder…")).clicked() {
                             *pick_folder = true;
                             ui.close_menu();
                         }
-                        if ui.button("Abrir pasta de mods").clicked() {
+                        if ui.button(tr("Abrir pasta de mods", "Open mods folder")).clicked() {
                             minecraft::open_folder(&ic.mods_dir);
                             ui.close_menu();
                         }
                         if !ic.cur_game_dir.is_empty() {
                             ui.separator();
-                            if ui.add_enabled(running_idle, egui::Button::new("O que tem no pack? (IA)")).clicked() {
+                            if ui.add_enabled(running_idle, egui::Button::new(tr("O que tem no pack? (IA)", "What's in this pack? (AI)"))).clicked() {
                                 out.ask_ai_inspect = Some(ic.cur_game_dir.clone());
                                 ui.close_menu();
                             }
-                            if ui.add_enabled(running_idle, egui::Button::new("Corrigir crash (IA)")).clicked() {
+                            if ui.add_enabled(running_idle, egui::Button::new(tr("Corrigir crash (IA)", "Fix crash (AI)"))).clicked() {
                                 out.ask_ai_crash = Some(ic.cur_game_dir.clone());
                                 ui.close_menu();
                             }
                         }
                         if ic.is_real_profile {
-                            if ui.button("Portar / Exportar modpack").clicked() {
+                            if ui.button(tr("Portar / Exportar modpack", "Migrate / Export modpack")).clicked() {
                                 *port_preselect = Some(ic.cur_game_dir.clone());
                                 *port_tab = PortTab::Port;
                                 *view = View::Port;
@@ -367,10 +368,10 @@ impl App {
                             }
                             ui.separator();
                             let can_del = ic.cur_is_isolated && !ic.cur_game_dir.is_empty() && !play_busy;
-                            let del_btn = egui::Button::new(RichText::new("Excluir modpack…").color(if can_del { p.danger } else { p.muted }));
+                            let del_btn = egui::Button::new(RichText::new(tr("Excluir modpack…", "Delete modpack…")).color(if can_del { p.danger } else { p.muted }));
                             if ui
                                 .add_enabled(can_del, del_btn)
-                                .on_disabled_hover_text("Apenas modpacks isolados podem ser excluídos.")
+                                .on_disabled_hover_text(tr("Apenas modpacks isolados podem ser excluídos.", "Only isolated modpacks can be deleted."))
                                 .clicked()
                             {
                                 *start_delete_survey = true;
@@ -443,11 +444,11 @@ impl App {
                 let tabs: [(InstalledTab, &str, Option<String>); 7] = [
                     (InstalledTab::Mods, "Mods", Some(fmt_int(mods_n))),
                     (InstalledTab::Shaders, "Shaders", Some(fmt_int(shaders_n))),
-                    (InstalledTab::ResourcePacks, "Texturas", Some(fmt_int(packs_n))),
-                    (InstalledTab::Quests, "Missões", quests_count.map(fmt_int)),
-                    (InstalledTab::Map, "Mapa", None),
+                    (InstalledTab::ResourcePacks, tr("Texturas", "Textures"), Some(fmt_int(packs_n))),
+                    (InstalledTab::Quests, tr("Missões", "Quests"), quests_count.map(fmt_int)),
+                    (InstalledTab::Map, tr("Mapa", "Map"), None),
                     (InstalledTab::Configs, "Configs", None),
-                    (InstalledTab::HealthAndTools, "Saúde & RAM", health_badge),
+                    (InstalledTab::HealthAndTools, tr("Saúde & RAM", "Health & RAM"), health_badge),
                 ];
 
                 let draw_tab_pills = |ui: &mut egui::Ui, current_tab: &mut InstalledTab| {
@@ -496,7 +497,7 @@ impl App {
                 };
 
                 let draw_refresh_btn = |ui: &mut egui::Ui, do_refresh: &mut bool| {
-                    let ref_btn = egui::Button::new(RichText::new("Recarregar").size(12.0).color(p.secondary))
+                    let ref_btn = egui::Button::new(RichText::new(tr("Recarregar", "Reload")).size(12.0).color(p.secondary))
                         .fill(p.soft)
                         .stroke(Stroke::new(1.0_f32, p.border))
                         .corner_radius(12)
@@ -504,7 +505,7 @@ impl App {
                     if ui
                         .add(ref_btn)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Recarregar arquivos, ícones e missões deste modpack")
+                        .on_hover_text(tr("Recarregar arquivos, ícones e missões deste modpack", "Reload files, icons and quests for this modpack"))
                         .clicked()
                     {
                         *do_refresh = true;
@@ -560,21 +561,21 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(14.0).color(p.accent));
                         let busy_msg = if self.import_pack_rx.is_some() {
-                            self.import_pack_status.as_deref().unwrap_or("Importando modpack baixado…")
+                            self.import_pack_status.as_deref().unwrap_or(tr("Importando modpack baixado…", "Importing downloaded modpack…"))
                         } else if self.delete_pack_rx.is_some() {
-                            "Excluindo modpack e limpando o perfil no launcher…"
+                            tr("Excluindo modpack e limpando o perfil no launcher…", "Deleting modpack and removing launcher profile…")
                         } else if self.launch_rx.is_some() {
-                            self.launch_status.as_deref().unwrap_or("Preparando o modpack no launcher…")
+                            self.launch_status.as_deref().unwrap_or(tr("Preparando o modpack no launcher…", "Preparing modpack in the launcher…"))
                         } else if let Some(m) = extra_busy {
                             m
                         } else if self.update_apply_rx.is_some() {
-                            "Salvando backup automático e atualizando mods no Modrinth…"
+                            tr("Salvando backup automático e atualizando mods no Modrinth…", "Backing up and updating mods from Modrinth…")
                         } else if self.update_check_rx.is_some() {
-                            "Consultando versões mais novas no Modrinth…"
+                            tr("Consultando versões mais novas no Modrinth…", "Checking Modrinth for newer versions…")
                         } else if self.backup_busy_rx.is_some() {
-                            "Cuidando dos backups…"
+                            tr("Cuidando dos backups…", "Managing backups…")
                         } else {
-                            "Analisando mods, dependências e otimização de FPS…"
+                            tr("Analisando mods, dependências e otimização de FPS…", "Checking mods, dependencies and FPS optimization…")
                         };
                         ui.label(RichText::new(busy_msg).size(12.5).color(p.muted));
                     });
@@ -591,7 +592,7 @@ impl App {
                 match self.installed_tab {
                     InstalledTab::Configs => self.editor.configs(ui, std::path::Path::new(&ic.cur_game_dir)),
                     InstalledTab::Mods => {
-                        if ui.button("Coleções").clicked() {
+                        if ui.button(tr("Coleções", "Collections")).clicked() {
                             self.kits.open(Some(super::desk::Target{name:ic.pack_name.clone(),root:ic.cur_game_dir.clone().into(),mc:ic.cur_mc.clone().unwrap_or_default(),loader:ic.cur_loader.clone().unwrap_or_default(),..Default::default()}),None);
                         }
                         self.draw_installed_mods_tab(
@@ -624,7 +625,7 @@ impl App {
                                 if !ic.cur_game_dir.is_empty() {
                                     self.draw_quests_embedded(ui, &ic.cur_game_dir);
                                 } else {
-                                    ui.label(RichText::new("Selecione um modpack para ver suas missões.").color(p.muted));
+                                    ui.label(RichText::new(tr("Selecione um modpack para ver suas missões.", "Select a modpack to view its quests.")).color(p.muted));
                                 }
                                 ui.add_space(14.0);
                             });
@@ -713,7 +714,7 @@ impl App {
         }
         if start_import || self.desk.import.is_some() {
             if let Some(file) = self.desk.import.take().or_else(||rfd::FileDialog::new()
-                .set_title("Escolha o modpack baixado (.mrpack ou .zip do CurseForge)")
+                .set_title(tr("Escolha o modpack baixado (.mrpack ou .zip do CurseForge)", "Choose a downloaded modpack (.mrpack or CurseForge .zip)"))
                 .add_filter("Modpacks (.mrpack, .zip)", &["mrpack", "zip"])
                 .pick_file())
             {
@@ -721,7 +722,7 @@ impl App {
             }
         }
         if pick_folder {
-            if let Some(d) = rfd::FileDialog::new().set_title("Escolha a pasta do modpack").pick_folder() {
+            if let Some(d) = rfd::FileDialog::new().set_title(tr("Escolha a pasta do modpack", "Choose modpack folder")).pick_folder() {
                 self.installed_custom_dir = d.to_string_lossy().to_string();
                 self.profile_idx = ic.profiles_count;
                 changed = true;
@@ -814,22 +815,22 @@ impl App {
 
         if all_empty {
             card(ui, p, |ui| {
-                ui.label(RichText::new("Nenhum modpack detectado ainda").strong().size(15.5));
+                ui.label(RichText::new(tr("Nenhum modpack detectado ainda", "No modpacks detected yet")).strong().size(15.5));
                 ui.label(
-                    RichText::new("O Packpilot procura automaticamente no Launcher oficial, Prism, Modrinth App, ATLauncher e CurseForge. Você também pode importar um modpack ou montar um novo no Chat.")
+                    RichText::new(tr("O Packpilot procura automaticamente no Launcher oficial, Prism, Modrinth App, ATLauncher e CurseForge. Você também pode importar um modpack ou montar um novo no Chat.", "Packpilot checks the official launcher, Prism, Modrinth App, ATLauncher and CurseForge. You can also import a modpack or build one in Chat."))
                         .size(13.0)
                         .color(p.muted),
                 );
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(self.import_pack_rx.is_none(),egui::Button::new("+ Novo modpack")).clicked(){self.begin_new_pack();}
-                    if ui.add(egui::Button::new(RichText::new("Criar meu primeiro pack no Chat").color(p.on_accent).strong()).fill(p.accent)).clicked() {
+                    if ui.add_enabled(self.import_pack_rx.is_none(),egui::Button::new(tr("+ Novo modpack", "+ New modpack"))).clicked(){self.begin_new_pack();}
+                    if ui.add(egui::Button::new(RichText::new(tr("Criar meu primeiro pack no Chat", "Build my first pack in Chat")).color(p.on_accent).strong()).fill(p.accent)).clicked() {
                         out.ask_ai_new_pack = true;
                     }
-                    if ui.button("Importar pack (.mrpack / .zip)…").clicked() {
+                    if ui.button(tr("Importar pack (.mrpack / .zip)…", "Import pack (.mrpack / .zip)…")).clicked() {
                         *start_import = true;
                     }
-                    if ui.button("Escolher pasta…").clicked() {
+                    if ui.button(tr("Escolher pasta…", "Choose folder…")).clicked() {
                         *pick_folder = true;
                     }
                 });
@@ -838,12 +839,12 @@ impl App {
         }
 
         ui.horizontal_wrapped(|ui|{
-            if ui.button("+ Adicionar mods").clicked(){
+            if ui.button(tr("+ Adicionar mods", "+ Add mods")).clicked(){
                 let target=super::desk::Target{name:ic.pack_name.clone(),root:ic.cur_game_dir.clone().into(),
                     mc:ic.cur_mc.clone().unwrap_or_default(),loader:ic.cur_loader.clone().unwrap_or_default(),..Default::default()};
                 self.open_catalog((!ic.cur_game_dir.is_empty()).then_some(target),String::new(),false);
             }
-            for (label,tab) in [("Diagnóstico",super::desk::Tab::Diagnose),("Mundos",super::desk::Tab::Worlds),("Memória e ajustes",super::desk::Tab::Memory)] {
+            for (label,tab) in [(tr("Diagnóstico", "Diagnostics"),super::desk::Tab::Diagnose),(tr("Mundos", "Worlds"),super::desk::Tab::Worlds),(tr("Memória e ajustes", "Memory and settings"),super::desk::Tab::Memory)] {
                 if ui.button(label).clicked(){self.desk_from_pack(ic,tab);}
             }
         });
@@ -855,7 +856,7 @@ impl App {
         let sec_busy = self.security_scan_busy();
         let upd_busy = self.update_check_rx.is_some() || self.update_apply_rx.is_some();
         let can_upd = ic.cur_mc.is_some() && ic.cur_loader.is_some() && !upd_busy;
-        let search_hint = if width < 500.0 { "Filtrar mods…" } else { "Filtrar mods por nome…" };
+        let search_hint = if width < 500.0 { tr("Filtrar mods…", "Filter mods…") } else { tr("Filtrar mods por nome…", "Filter mods by name…") };
         let search_w = (width * 0.34).clamp(135.0, 280.0);
         let wide_mods_bar = width >= if disabled_cnt > 0 { 680.0 } else { 440.0 };
 
@@ -869,15 +870,15 @@ impl App {
                     .margin(egui::Margin::symmetric(10, 5)),
             );
             if !filter.is_empty() {
-                if ui.add(egui::Button::new(RichText::new("Limpar").size(11.5).color(p.muted)).fill(p.soft).corner_radius(8)).clicked() {
+                if ui.add(egui::Button::new(RichText::new(tr("Limpar", "Clear")).size(11.5).color(p.muted)).fill(p.soft).corner_radius(8)).clicked() {
                     filter.clear();
                 }
             }
             if disabled_cnt > 0 {
                 for (st, lbl) in [
-                    (ModStateFilter::All, format!("Todos ({})", mods_all.len())),
-                    (ModStateFilter::Enabled, format!("Ativos ({enabled_cnt})")),
-                    (ModStateFilter::Disabled, format!("Desligados ({disabled_cnt})")),
+                    (ModStateFilter::All, crate::i18n::fmt!("Todos ({})", "All ({})", mods_all.len())),
+                    (ModStateFilter::Enabled, crate::i18n::fmt!("Ativos ({enabled_cnt})", "Enabled ({enabled_cnt})")),
+                    (ModStateFilter::Disabled, crate::i18n::fmt!("Desligados ({disabled_cnt})", "Disabled ({disabled_cnt})")),
                 ] {
                     let sel = *state_filter == st;
                     let b = egui::Button::new(RichText::new(lbl).size(11.5).color(if sel { p.accent } else { p.muted }))
@@ -896,7 +897,7 @@ impl App {
                                start_security_scan: &mut bool,
                                reverse_order: bool| {
             let mut draw_sec = |ui: &mut egui::Ui| {
-                let sec_btn = egui::Button::new(RichText::new("Segurança").size(12.0).color(p.secondary))
+                let sec_btn = egui::Button::new(RichText::new(tr("Segurança", "Safety")).size(12.0).color(p.secondary))
                     .fill(p.soft)
                     .stroke(Stroke::new(1.0_f32, p.border))
                     .corner_radius(9)
@@ -911,7 +912,7 @@ impl App {
                 }
             };
             let mut draw_upd = |ui: &mut egui::Ui| {
-                let upd_btn = egui::Button::new(RichText::new("Atualizar mods").size(12.0).color(p.secondary))
+                let upd_btn = egui::Button::new(RichText::new(tr("Atualizar mods", "Update mods")).size(12.0).color(p.secondary))
                     .fill(p.soft)
                     .stroke(Stroke::new(1.0_f32, p.border))
                     .corner_radius(9)
@@ -1016,11 +1017,11 @@ impl App {
 
         if mods_all.is_empty() {
             card(ui, p, |ui| {
-                ui.label(RichText::new("Nenhum mod instalado neste perfil ainda.").strong().size(14.5));
+                ui.label(RichText::new(tr("Nenhum mod instalado neste perfil ainda.", "No mods installed in this profile yet.")).strong().size(14.5));
                 ui.add_space(4.0);
                 ui.label(RichText::new("Descreva os mods que você quer no chat e a sua IA procura no Modrinth ou CurseForge (sem chave de API) e instala com todas as dependências.").size(12.5).color(p.muted));
                 ui.add_space(8.0);
-                let btn = egui::Button::new(RichText::new("Pedir mods para minha IA").color(p.on_accent).strong())
+                let btn = egui::Button::new(RichText::new(tr("Pedir mods para minha IA", "Ask my AI for mods")).color(p.on_accent).strong())
                     .fill(p.accent)
                     .corner_radius(10);
                 if ui.add(btn).clicked() {
@@ -1081,7 +1082,7 @@ impl App {
         let shaders = cache.shaders.clone();
 
         let draw_shader_cta = |ui: &mut egui::Ui, out: &mut InstalledOutcome| {
-            let btn = egui::Button::new(RichText::new("+ Instalar shader com IA").size(12.0).color(p.accent))
+            let btn = egui::Button::new(RichText::new(tr("+ Instalar shader com IA", "+ Install shader with AI")).size(12.0).color(p.accent))
                 .fill(p.accent_bg)
                 .stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.55)))
                 .corner_radius(10)
@@ -1098,7 +1099,7 @@ impl App {
                     ui.add_sized(
                         [sw, 28.0],
                         egui::TextEdit::singleline(&mut self.installed_filter)
-                            .hint_text("Filtrar shaders…")
+                            .hint_text(tr("Filtrar shaders…", "Filter shaders…"))
                             .margin(egui::Margin::symmetric(10, 5)),
                     );
                 } else {
@@ -1116,7 +1117,7 @@ impl App {
                     ui.add_sized(
                         [sw, 28.0],
                         egui::TextEdit::singleline(&mut self.installed_filter)
-                            .hint_text("Filtrar shaders…")
+                            .hint_text(tr("Filtrar shaders…", "Filter shaders…"))
                             .margin(egui::Margin::symmetric(10, 5)),
                     );
                 }
@@ -1128,7 +1129,7 @@ impl App {
 
         if shaders.is_empty() {
             card(ui, p, |ui| {
-                ui.label(RichText::new("Nenhum shader instalado ainda").strong().size(14.5));
+                ui.label(RichText::new(tr("Nenhum shader instalado ainda", "No shaders installed yet")).strong().size(14.5));
                 ui.add_space(4.0);
                 ui.label(RichText::new("Peça para a sua IA instalar Iris/Oculus e um shader como Complementary, BSL ou Solas — ela ajusta até a RAM recomendada automaticamente.").size(12.5).color(p.muted));
             });
@@ -1168,7 +1169,7 @@ impl App {
         let packs = cache.packs.clone();
 
         let draw_rp_cta = |ui: &mut egui::Ui, out: &mut InstalledOutcome| {
-            let btn = egui::Button::new(RichText::new("+ Instalar textura com IA").size(12.0).color(p.accent))
+            let btn = egui::Button::new(RichText::new(tr("+ Instalar textura com IA", "+ Install textures with AI")).size(12.0).color(p.accent))
                 .fill(p.accent_bg)
                 .stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.55)))
                 .corner_radius(10)
@@ -1185,10 +1186,10 @@ impl App {
                     ui.add_sized(
                         [sw, 28.0],
                         egui::TextEdit::singleline(&mut self.installed_filter)
-                            .hint_text("Filtrar texturas…")
+                            .hint_text(tr("Filtrar texturas…", "Filter textures…"))
                             .margin(egui::Margin::symmetric(10, 5)),
                     );
-                    if !self.installed_filter.is_empty() && ui.small_button("Limpar").clicked() {
+                    if !self.installed_filter.is_empty() && ui.small_button(tr("Limpar", "Clear")).clicked() {
                         self.installed_filter.clear();
                     }
                 } else {
@@ -1206,10 +1207,10 @@ impl App {
                     ui.add_sized(
                         [sw, 28.0],
                         egui::TextEdit::singleline(&mut self.installed_filter)
-                            .hint_text("Filtrar texturas…")
+                            .hint_text(tr("Filtrar texturas…", "Filter textures…"))
                             .margin(egui::Margin::symmetric(10, 5)),
                     );
-                    if !self.installed_filter.is_empty() && ui.small_button("Limpar").clicked() {
+                    if !self.installed_filter.is_empty() && ui.small_button(tr("Limpar", "Clear")).clicked() {
                         self.installed_filter.clear();
                     }
                 }
@@ -1221,7 +1222,7 @@ impl App {
 
         if packs.is_empty() {
             card(ui, p, |ui| {
-                ui.label(RichText::new("Nenhum pacote de textura instalado ainda").strong().size(14.5));
+                ui.label(RichText::new(tr("Nenhum pacote de textura instalado ainda", "No resource packs installed yet")).strong().size(14.5));
                 ui.add_space(4.0);
                 ui.label(RichText::new("Você pode adicionar texturas HD, animações de mobs ou interfaces estilizadas pedindo para a sua IA.").size(12.5).color(p.muted));
             });
@@ -1356,7 +1357,7 @@ impl App {
                                 let sz = ui.add_sized([56.0, 20.0], egui::Label::new(RichText::new(format_size(f.size)).size(11.5).color(p.muted)));
                                 right_left_x = sz.rect.min.x;
                                 if self.installed_tab == InstalledTab::Shaders && f.name.to_lowercase().ends_with(".zip") {
-                                    let response=ui.button("Configurar");
+                                    let response=ui.button(tr("Configurar", "Configure"));
                                     right_left_x=response.rect.min.x;
                                     if response.clicked() {
                                         if let Some(root)=std::path::Path::new(dir).parent(){self.editor.open_shader(root,&f.name);}
@@ -1364,7 +1365,7 @@ impl App {
                                 }
                                 if allow_toggle {
                                     ui.add_space(6.0);
-                                    let pill_lbl = if disabled { "Desligado" } else { "Ativo" };
+                                    let pill_lbl = if disabled { tr("Desligado", "Off") } else { tr("Ativo", "Active") };
                                     let pill_fill = if disabled { p.subtle } else { p.accent_bg };
                                     let pill_fg = if disabled { p.muted } else { p.accent };
                                     let pill_stroke = if disabled { p.border } else { p.accent_bg };
@@ -1376,7 +1377,7 @@ impl App {
                                     let pill_resp = ui
                                         .add(btn)
                                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text(if disabled { "Clique para ativar este mod" } else { "Clique para desativar sem apagar" });
+                                        .on_hover_text(if disabled { tr("Clique para ativar este mod", "Click to enable this mod") } else { "Clique para desativar sem apagar" });
                                     right_left_x = pill_resp.rect.min.x;
                                     if pill_resp.clicked() {
                                         *toggle_mod = Some((dir.to_string(), f.name.clone()));
@@ -1385,7 +1386,7 @@ impl App {
                                         ui.add_space(6.0);
                                         let col = match lvl {
                                             crate::security::RiskLevel::Critical => p.danger,
-                                            crate::security::RiskLevel::Warning => hex(0xd99a2b),
+                                            crate::security::RiskLevel::Warning => p.warning,
                                             crate::security::RiskLevel::Safe => p.accent,
                                         };
                                         let sb = ui.label(RichText::new(txt).size(11.5).color(col)).on_hover_text(why);
@@ -1496,10 +1497,10 @@ impl App {
 
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-                            ui.label(RichText::new("RAM do Minecraft").strong().size(14.5).color(p.text));
+                            ui.label(RichText::new(tr("RAM do Minecraft", "Minecraft RAM")).strong().size(14.5).color(p.text));
                             let cur_txt = match plan.current_ram_gb() {
                                 Some(g) => format!("Atual: {g} GB"),
-                                None => "Atual: padrão".into(),
+                                None => tr("Atual: padrão", "Current: default").into(),
                             };
                             {
                                 let g = ui.fonts(|f| f.layout_no_wrap(cur_txt, FontId::proportional(12.0), p.secondary));
@@ -1522,10 +1523,10 @@ impl App {
                             ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                             ui.label(RichText::new("Shaders:").size(12.0).color(p.muted));
                             let tier_label = |t: minecraft::ShaderRamTier| match t {
-                                minecraft::ShaderRamTier::Auto => "Automático",
-                                minecraft::ShaderRamTier::None => "Sem shader",
+                                minecraft::ShaderRamTier::Auto => tr("Automático", "Automatic"),
+                                minecraft::ShaderRamTier::None => tr("Sem shader", "No shaders"),
                                 minecraft::ShaderRamTier::Standard => "Normal (+2 GB)",
-                                minecraft::ShaderRamTier::Heavy => "Pesado (+4 GB)",
+                                minecraft::ShaderRamTier::Heavy => tr("Pesado (+4 GB)", "Heavy (+4 GB)"),
                             };
                             let before_tier = self.ram_shader_tier;
                             egui::ComboBox::from_id_salt("ram_shader_tier")
@@ -1544,7 +1545,7 @@ impl App {
                             if self.ram_shader_tier != before_tier {
                                 tier_changed = true;
                             }
-                            ui.label(RichText::new("Alocar:").size(12.0).color(p.muted));
+                            ui.label(RichText::new(tr("Alocar:", "Allocate:")).size(12.0).color(p.muted));
                             let mut choices: Vec<u64> = vec![2, 4, 6, 8, 10, 12, 14, 16];
                             if plan.system_ram_gb >= 24 {
                                 choices.extend([18, 20, 24]);
@@ -1619,7 +1620,7 @@ impl App {
                                     "Aviso: o {other_launcher} ainda está com {other_gb} GB — clique em Sincronizar/Aplicar para igualar os dois."
                                 ))
                                 .size(11.5)
-                                .color(hex(0xd99a2b)),
+                                .color(p.warning),
                             );
                         }
                         ui.add_space(4.0);
@@ -1673,13 +1674,13 @@ impl App {
                     let badge_col = if !rep.issues.is_empty() {
                         p.danger
                     } else if !rep.warnings.is_empty() {
-                        hex(0xd99a2b)
+                        p.warning
                     } else {
                         p.accent
                     };
-                    ui.label(RichText::new(format!("Saúde do modpack · {}/100", rep.score)).strong().size(15.5).color(badge_col));
+                    ui.label(RichText::new(crate::i18n::fmt!("Saúde do modpack · {}/100", "Modpack health · {}/100", rep.score)).strong().size(15.5).color(badge_col));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add_enabled(self.health_rx.is_none(), egui::Button::new("Verificar de novo")).clicked() {
+                        if ui.add_enabled(self.health_rx.is_none(), egui::Button::new(tr("Verificar de novo", "Check again"))).clicked() {
                             *start_health_check = true;
                         }
                         if (!rep.issues.is_empty() || !rep.warnings.is_empty() || !rep.fps_suggestions.is_empty())
@@ -1699,7 +1700,7 @@ impl App {
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         let busy = self.libfix_rx.is_some();
-                        let label = if busy { "Instalando o que falta…" } else { "Completar sozinho (sem chave)" };
+                        let label = if busy { tr("Instalando o que falta…", "Installing missing files…") } else { tr("Completar sozinho (sem chave)", "Auto-complete (no key)") };
                         if ui
                             .add_enabled(!busy, egui::Button::new(RichText::new(label).color(p.on_accent).strong()).fill(p.accent))
                             .on_hover_text("Baixa as bibliotecas que faltam (FTB, Modrinth ou CurseForge sem chave). Não remove nada.")
@@ -1715,17 +1716,17 @@ impl App {
                     });
                 }
                 if let Some((msg, ok)) = &self.libfix_msg {
-                    ui.label(RichText::new(msg).size(12.5).color(if *ok { p.accent } else { hex(0xd99a2b) }));
+                    ui.label(RichText::new(msg).size(12.5).color(if *ok { p.accent } else { p.warning }));
                 }
                 for iss in &rep.issues {
                     ui.label(RichText::new(format!("✖  {iss}")).color(p.danger).size(12.5));
                 }
                 for warn in &rep.warnings {
-                    ui.label(RichText::new(format!("•  {warn}")).color(hex(0xd99a2b)).size(12.5));
+                    ui.label(RichText::new(format!("•  {warn}")).color(p.warning).size(12.5));
                 }
                 if !rep.fps_suggestions.is_empty() {
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Dicas para ganhar mais FPS:").strong().size(13.0));
+                    ui.label(RichText::new(tr("Dicas para ganhar mais FPS:", "Tips for higher FPS:")).strong().size(13.0));
                     for (m, reason) in &rep.fps_suggestions {
                         ui.label(RichText::new(format!("•  {m} — {reason}")).color(p.accent).size(12.5));
                     }
@@ -1735,11 +1736,11 @@ impl App {
             card(ui, p, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("Saúde do modpack e FPS").strong().size(14.5));
+                        ui.label(RichText::new(tr("Saúde do modpack e FPS", "Modpack health and FPS")).strong().size(14.5));
                         ui.label(RichText::new("Procura bibliotecas faltando, mods duplicados, conflitos de loader e sugestões para ganhar FPS.").size(12.5).color(p.muted));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let btn = egui::Button::new(RichText::new("Verificar saúde e FPS").color(p.on_accent).strong())
+                        let btn = egui::Button::new(RichText::new(tr("Verificar saúde e FPS", "Check health and FPS")).color(p.on_accent).strong())
                             .fill(p.accent)
                             .corner_radius(9);
                         if ui.add_enabled(self.health_rx.is_none() && !ic.cur_game_dir.is_empty(), btn).clicked() {
@@ -1758,11 +1759,11 @@ impl App {
             card(ui, p, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("Segurança dos mods").strong().size(14.5));
+                        ui.label(RichText::new(tr("Segurança dos mods", "Mod safety")).strong().size(14.5));
                         ui.label(RichText::new("Analisa todos os .jar procurando sinais de vírus, roubo de conta e compara o hash com o oficial do Modrinth.").size(12.5).color(p.muted));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let btn = egui::Button::new(RichText::new("Verificar segurança").color(p.text))
+                        let btn = egui::Button::new(RichText::new(tr("Verificar segurança", "Check safety")).color(p.text))
                             .fill(p.subtle)
                             .stroke(Stroke::new(1.0_f32, p.border))
                             .corner_radius(9);
@@ -1778,17 +1779,17 @@ impl App {
         ui.add_space(10.0);
         card(ui, p, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Backups e restauração rápida").strong().size(14.5));
+                ui.label(RichText::new(tr("Backups e restauração rápida", "Backups and quick restore")).strong().size(14.5));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let busy = self.backup_busy_rx.is_some();
-                    let btn = egui::Button::new(RichText::new("+ Criar ponto de restauração").color(p.on_accent).size(12.5))
+                    let btn = egui::Button::new(RichText::new(tr("+ Criar ponto de restauração", "+ Create restore point")).color(p.on_accent).size(12.5))
                         .fill(p.accent)
                         .corner_radius(9);
                     if ui.add_enabled(!busy && !ic.cur_game_dir.is_empty(), btn).clicked() {
                         let g_path = std::path::PathBuf::from(&ic.cur_game_dir);
                         let (tx, rx) = channel();
                         std::thread::spawn(move || {
-                            let r = crate::backup::create_snapshot(&g_path, "Backup manual")
+                            let r = crate::backup::create_snapshot(&g_path, tr("Backup manual", "Manual backup"))
                                 .map(|s| format!("Backup salvo ({} mod(s)). Você pode restaurar quando quiser.", s.mod_count));
                             let _ = tx.send(r);
                         });
@@ -1824,7 +1825,7 @@ impl App {
                             if ui.add(egui::Button::new(RichText::new("✖").size(12.0).color(p.muted)).frame(false)).clicked() {
                                 del_id = Some(s.id.clone());
                             }
-                            if ui.small_button("Restaurar").clicked() {
+                            if ui.small_button(tr("Restaurar", "Restore")).clicked() {
                                 self.pending_restore = Some((ic.cur_game_dir.clone(), s.id.clone(), s.label.clone(), super::RestorePreview::start(std::path::Path::new(&ic.cur_game_dir), &s.id)));
                             }
                         });
@@ -1850,7 +1851,7 @@ impl App {
         let mut restore: Option<String> = None;
         ui.add_space(10.0);
         card(ui, p, |ui| {
-            ui.label(RichText::new("Arquivos removidos").strong().size(14.5));
+            ui.label(RichText::new(tr("Arquivos removidos", "Removed files")).strong().size(14.5));
             ui.label(
                 RichText::new("O que você ou a IA tirou deste modpack fica guardado aqui por pelo menos 7 dias.")
                     .size(12.0)
@@ -1860,10 +1861,10 @@ impl App {
             for r in &removals {
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add_enabled(!busy, egui::Button::new(RichText::new("Apagar de vez").size(12.0).color(p.muted)).small()).clicked() {
+                        if ui.add_enabled(!busy, egui::Button::new(RichText::new(tr("Apagar de vez", "Delete permanently")).size(12.0).color(p.muted)).small()).clicked() {
                             self.pending_purge = Some((game_dir.to_string(), r.clone()));
                         }
-                        if ui.add_enabled(!busy, egui::Button::new(RichText::new("Restaurar").size(12.0)).small()).clicked() {
+                        if ui.add_enabled(!busy, egui::Button::new(RichText::new(tr("Restaurar", "Restore")).size(12.0)).small()).clicked() {
                             restore = Some(r.id.clone());
                         }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {

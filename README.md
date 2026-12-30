@@ -184,6 +184,14 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 
 ---
 
+## Novidades da versão 0.8.0
+
+- Em **Configurações → Idioma / Language**, escolha Português (Brasil), English ou detecção automática. A interface muda na hora e a próxima resposta da IA segue o idioma escolhido.
+- Use **Ctrl+K** ou o botão **Comandos** para buscar páginas, modpacks, diagnósticos, conversas e servidores. A busca aceita palavras sem acentos. Navegue com ↑ e ↓, execute com Enter e feche com Esc.
+- A paleta também permite alterar o tema ou o idioma, criar um modpack e abrir as coleções ou o seletor de IA.
+- Fora dos campos de texto, **Ctrl+N** inicia uma conversa, **Ctrl+1** a **Ctrl+8** seguem a ordem do menu e **Ctrl+,** abre as configurações. No macOS, use **Cmd** no lugar de Ctrl.
+- O tema claro ganhou bordas mais definidas e maior contraste em avisos, mapas e missões.
+
 ## Novidades da versão 0.7.5
 
 - **Linux** ganhou seletores de arquivos e pastas, pacotes para x86_64 e detecção de instâncias do ATLauncher, Prism Launcher e Modrinth App, inclusive via Flatpak.
@@ -283,17 +291,17 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 ## Como usar
 
 ### Windows
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.7.5-windows-x64.exe`** (ou o `.zip`).
+1. Quando a versão estiver publicada, acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.8.0-windows-x64.exe`** (ou o `.zip`).
 2. Abra o executável diretamente — não precisa instalar.
 
 ### macOS (Apple Silicon M1–M4 e Intel)
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.7.5-macos-universal.dmg`** (ou o `.zip`).
+1. Quando a versão estiver publicada, acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.8.0-macos-universal.dmg`** (ou o `.zip`).
 2. Abra o `.dmg` e arraste o **Packpilot.app** para a pasta **Aplicativos** (*Applications*).
 3. Na primeira vez que abrir, se o macOS avisar sobre desenvolvedor não identificado, clique com o botão direito em **Packpilot.app** → **Abrir** → **Abrir** (ou em *Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim*).
 
 ### Linux (x86_64)
-1. Quando a versão estiver publicada, baixe `Packpilot-v0.7.5-linux-x86_64.deb` ou `Packpilot-v0.7.5-linux-x86_64.tar.gz` e `SHA256SUMS-linux.txt`. Na pasta do download, confira o arquivo com `sha256sum --ignore-missing -c SHA256SUMS-linux.txt`.
-2. No Debian ou Ubuntu, use `sudo apt install ./Packpilot-v0.7.5-linux-x86_64.deb`. Para a versão portátil, use `tar -xzf Packpilot-v0.7.5-linux-x86_64.tar.gz` e execute `./packpilot`.
+1. Quando a versão estiver publicada, baixe `Packpilot-v0.8.0-linux-x86_64.deb` ou `Packpilot-v0.8.0-linux-x86_64.tar.gz` e `SHA256SUMS-linux.txt`. Na pasta do download, confira o arquivo com `sha256sum --ignore-missing -c SHA256SUMS-linux.txt`.
+2. No Debian ou Ubuntu, use `sudo apt install ./Packpilot-v0.8.0-linux-x86_64.deb`. Para a versão portátil, use `tar -xzf Packpilot-v0.8.0-linux-x86_64.tar.gz` e execute `./packpilot`.
 3. Para escolher arquivos, use o portal XDG do seu ambiente gráfico. Para salvar chaves, instale o `secret-tool` (pacote `libsecret-tools` no Debian e Ubuntu) e desbloqueie um cofre compatível com Secret Service na sessão D-Bus.
 
 ### Primeiros passos

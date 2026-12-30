@@ -4,6 +4,7 @@ mod environment;
 use environment::{env_os, env_var};
 
 mod agent;
+mod i18n;
 mod ai;
 mod app;
 mod app_update;
@@ -149,6 +150,7 @@ fn main() -> eframe::Result<()> {
             _ => s.format(),
         };
         let input = agent::RunInput {
+            lang: crate::i18n::Lang::resolve(&s.language),
             cfg: ai::AiConfig { format, base_url: env("BASE", c.base_url), api_key: env("KEY", c.api_key), model: env("MODEL", c.model), effort: c.effort, max_tokens: s.max_tokens, cli_id: s.provider.clone() },
             history: vec![],
             user_message: message,

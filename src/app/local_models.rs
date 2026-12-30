@@ -23,7 +23,7 @@ impl App {
             } else {
                 "LM Studio"
             });
-            refresh |= ui.small_button("Atualizar").clicked();
+            refresh |= ui.small_button(tr("Atualizar", "Refresh")).clicked();
         });
         if refresh {
             let (tx, rx) = channel();
@@ -44,7 +44,7 @@ impl App {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     state.rx = None;
-                    state.result = Some(Err("Busca interrompida.".into()));
+                    state.result = Some(Err(tr("Busca interrompida.", "Search interrupted.").into()));
                 }
                 Err(_) => {
                     ui.spinner();

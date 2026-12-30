@@ -71,6 +71,9 @@ pub struct AiFavorite {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
+    /// Empty follows the operating system.
+    #[serde(default)]
+    pub language: String,
     #[serde(default)]
     pub last_pack: String,
     #[serde(default)]
@@ -101,6 +104,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            language: String::new(),
             last_pack: String::new(),
             pinned_chats: vec![],
             provider: "openai".into(),

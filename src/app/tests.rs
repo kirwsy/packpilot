@@ -15,11 +15,12 @@ fn checks_never_follow_the_selected_profile() {
     assert!(task.is_none());
 }
 
-fn test_app() -> App {
+pub(super) fn test_app() -> App {
     let settings = Settings::default();
     let chats = vec![Chat::new()];
     let (chat_image_tx, chat_image_rx) = channel();
     App {
+        commands: None,
         editor: Default::default(),
         kits: Default::default(),
         desk: Default::default(),

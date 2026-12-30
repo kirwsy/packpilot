@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use super::{card, hex, Palette};
 use crate::hosting::{self, backups, players, plugins, upgrade, ServerCfg, State};
 use crate::minecraft::Env;
@@ -120,7 +121,7 @@ impl Panels {
                 );
             }
             if ui
-                .add_enabled(self.rx.is_none(), Button::new("Medir TPS"))
+                .add_enabled(self.rx.is_none(), Button::new(tr("Medir TPS", "Measure TPS")))
                 .clicked()
             {
                 self.action(c, |c| {
@@ -151,7 +152,7 @@ impl Panels {
                 }
                 result => {
                     self.rx = None;
-                    match result.unwrap_or_else(|_| Err("A operação foi interrompida.".into())) {
+                    match result.unwrap_or_else(|_| Err(tr("A operação foi interrompida.", "Operation interrupted.").into())) {
                         Ok(Output::Preview(v)) => self.confirm = Some(Confirm::Upgrade(v)),
                         Ok(Output::Results(v)) => self.results = v,
                         Ok(Output::Message(m)) => {
@@ -175,11 +176,11 @@ impl Panels {
         }
         let running = hosting::handle(&c.dir).is_running();
         card(ui, p, |ui| {
-            ui.label(RichText::new("Gerenciar servidor").strong().size(16.));
+            ui.label(RichText::new(tr("Gerenciar servidor", "Manage server")).strong().size(16.));
             if self.rx.is_some() {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Aguarde, processando…");
+                    ui.label(tr("Aguarde, processando…", "Processing…"));
                 });
             }
             if let Some(msg) = &self.message {
@@ -190,7 +191,7 @@ impl Panels {
             }
             ui.add_enabled_ui(self.rx.is_none(), |ui| {
                 if matches!(c.loader.as_str(), "fabric" | "forge" | "neoforge") {
-                    ui.collapsing("Sincronizar clientes", |ui| {
+                    ui.collapsing(tr("Sincronizar clientes", "Sync clients"), |ui| {
                         self.sync_clients(ui, c, clients)
                     });
                     ui.separator();
@@ -198,12 +199,12 @@ impl Panels {
                 if plugins::supported(&c.loader)
                     || matches!(c.loader.as_str(), "fabric" | "forge" | "neoforge")
                 {
-                    ui.collapsing("Pré-geração de chunks (Chunky)", |ui| {
+                    ui.collapsing(tr("Pré-geração de chunks (Chunky)", "Chunk pre-generation (Chunky)"), |ui| {
                         self.chunky_panel(ui, c, running)
                     });
                     ui.separator();
                 }
-                ui.collapsing("Jogadores", |ui| self.players(ui, c, running));
+                ui.collapsing(tr("Jogadores", "Players"), |ui| self.players(ui, c, running));
                 ui.separator();
                 ui.collapsing("Backups", |ui| self.backups(ui, c, running));
                 if plugins::supported(&c.loader) {
@@ -211,16 +212,16 @@ impl Panels {
                     ui.collapsing("Plugins", |ui| self.plugins(ui, c));
                 } else if c.loader != "vanilla" {
                     ui.separator();
-                    ui.collapsing("Atualizar modpack do servidor", |ui| {
+                    ui.collapsing(tr("Atualizar modpack do servidor", "Update server modpack"), |ui| {
                         ui.label("Informe a pasta do modpack do cliente ou o arquivo .mrpack.");
                         ui.text_edit_singleline(&mut self.path);
                         ui.horizontal(|ui| {
-                            if ui.button("Escolher pasta").clicked() {
+                            if ui.button(tr("Escolher pasta", "Choose folder")).clicked() {
                                 if let Some(path) = rfd::FileDialog::new().pick_folder() {
                                     self.path = path.display().to_string()
                                 }
                             }
-                            if ui.button("Abrir .mrpack").clicked() {
+                            if ui.button(tr("Abrir .mrpack", "Open .mrpack")).clicked() {
                                 if let Some(path) = rfd::FileDialog::new()
                                     .add_filter("Modrinth", &["mrpack"])
                                     .pick_file()
@@ -235,7 +236,7 @@ impl Panels {
                         if ui
                             .add_enabled(
                                 !running && !self.path.trim().is_empty(),
-                                Button::new("Ver prévia"),
+                                Button::new(tr("Ver prévia", "Preview")),
                             )
                             .clicked()
                         {
@@ -262,12 +263,12 @@ impl Panels {
         let response=egui::Modal::new("server_confirmation".into()).show(ui.ctx(),|ui|{
  ui.set_max_width(540.);
  let (title,body,button)=match &confirm{
- Confirm::Restore(n)=>("Restaurar backup?",format!("{n}\nO mundo e as listas atuais serão substituídos. Antes, vamos fazer uma cópia de segurança."),"Restaurar"),
- Confirm::Remove(n)=>("Remover plugin?",n.clone(),"Remover"),
- Confirm::Upgrade(plan)=>("Atualizar modpack do servidor?",format!("{}\n\nO backup automático inclui o mundo e as listas. As pastas do modpack serão substituídas.",plan.summary),"Aplicar atualização"),
+ Confirm::Restore(n)=>(tr("Restaurar backup?", "Restore backup?"),format!("{n}\nO mundo e as listas atuais serão substituídos. Antes, vamos fazer uma cópia de segurança."),"Restaurar"),
+ Confirm::Remove(n)=>(tr("Remover plugin?", "Remove plugin?"),n.clone(),tr("Remover", "Remove")),
+ Confirm::Upgrade(plan)=>(tr("Atualizar modpack do servidor?", "Update server modpack?"),format!("{}\n\nO backup automático inclui o mundo e as listas. As pastas do modpack serão substituídas.",plan.summary),"Aplicar atualização"),
  };
  ui.heading(title);egui::ScrollArea::vertical().max_height(360.).show(ui,|ui|{ui.label(body);});
- ui.horizontal(|ui|{cancel=ui.button("Cancelar").clicked();yes=ui.button(button).clicked();});
+ ui.horizontal(|ui|{cancel=ui.button(tr("Cancelar", "Cancel")).clicked();yes=ui.button(button).clicked();});
  });
         if yes {
             self.action(c, move |c| match confirm {
@@ -280,15 +281,15 @@ impl Panels {
         }
     }
     fn backups(&mut self, ui: &mut Ui, c: &ServerCfg, running: bool) {
-        if ui.button("Fazer backup agora").clicked() {
+        if ui.button(tr("Fazer backup agora", "Back up now")).clicked() {
             self.action(c, |c| {
                 backups::manual(c).map(|n| format!("Backup salvo: {n}"))
             });
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label("Backup automático");
+            ui.label(tr("Backup automático", "Automatic backup"));
             for (n, label) in [
-                (0, "Desativado"),
+                (0, tr("Desativado", "Disabled")),
                 (30, "30 min"),
                 (60, "1 h"),
                 (180, "3 h"),
@@ -298,10 +299,10 @@ impl Panels {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.on_stop, "Ao desligar");
-            ui.label("Manter os últimos");
+            ui.checkbox(&mut self.on_stop, tr("Ao desligar", "On shutdown"));
+            ui.label(tr("Manter os últimos", "Keep latest"));
             ui.add(egui::DragValue::new(&mut self.keep).range(1..=100));
-            if ui.button("Salvar programação").clicked() {
+            if ui.button(tr("Salvar programação", "Save schedule")).clicked() {
                 let (interval, keep, stop) = (self.interval, self.keep, self.on_stop);
                 self.action(c, move |c| {
                     let mut cfg =
@@ -310,7 +311,7 @@ impl Panels {
                     cfg.backup_keep = keep;
                     cfg.backup_on_stop = stop;
                     cfg.save()?;
-                    Ok("Programação salva.".into())
+                    Ok(tr("Programação salva.", "Schedule saved.").into())
                 });
             }
         });
@@ -325,11 +326,11 @@ impl Panels {
         {
             Ok(rows) => {
                 if rows.is_empty() {
-                    ui.weak("Ainda não há backups.");
+                    ui.weak(tr("Ainda não há backups.", "No backups yet."));
                 }
                 for n in rows {
                     ui.horizontal_wrapped(|ui| {
-                        if ui.add_enabled(!running, Button::new("Restaurar")).clicked() {
+                        if ui.add_enabled(!running, Button::new(tr("Restaurar", "Restore"))).clicked() {
                             self.confirm = Some(Confirm::Restore(n.clone()));
                         }
                         let (stamp, reason) = n.split_once('-').unwrap_or(("0", &n));
@@ -347,7 +348,7 @@ impl Panels {
         }
     }
     fn plugins(&mut self, ui: &mut Ui, c: &ServerCfg) {
-        ui.strong("Instalados");
+        ui.strong(tr("Instalados", "Installed"));
         match self
             .lists
             .entry("plugins")
@@ -356,23 +357,23 @@ impl Panels {
         {
             Ok(rows) => {
                 if rows.is_empty() {
-                    ui.weak("Nenhum plugin instalado.");
+                    ui.weak(tr("Nenhum plugin instalado.", "No plugins installed."));
                 }
                 for n in rows {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(&n);
                         if ui
                             .small_button(if n.ends_with(".disabled") {
-                                "Ativar"
+                                tr("Ativar", "Enable")
                             } else {
-                                "Desativar"
+                                tr("Desativar", "Disable")
                             })
                             .clicked()
                         {
                             let name = n.clone();
                             self.action(c, move |c| plugins::change(c, &name, false));
                         }
-                        if ui.small_button("Remover").clicked() {
+                        if ui.small_button(tr("Remover", "Remove")).clicked() {
                             self.confirm = Some(Confirm::Remove(n));
                         }
                     });
@@ -385,8 +386,8 @@ impl Panels {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.hangar, false, "Modrinth");
             ui.selectable_value(&mut self.hangar, true, "Hangar");
-            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Nome do plugin"));
-            if ui.button("Buscar plugins").clicked() {
+            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(tr("Nome do plugin", "Plugin name")));
+            if ui.button(tr("Buscar plugins", "Search plugins")).clicked() {
                 let source = if self.hangar { "Hangar" } else { "Modrinth" };
                 let q = self.query.clone();
                 let c = c.clone();
@@ -398,7 +399,7 @@ impl Panels {
         for v in &self.results {
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("{} · {} · {}", v.title, v.label, v.source));
-                if ui.small_button("Instalar").on_hover_text(&v.file).clicked() {
+                if ui.small_button(tr("Instalar", "Install")).on_hover_text(&v.file).clicked() {
                     install = Some(v.clone());
                 }
             });
@@ -412,10 +413,10 @@ impl Panels {
         self.action(c, move |c| players::action(c, cmd, &name));
     }
     fn players(&mut self, ui: &mut Ui, c: &ServerCfg, running: bool) {
-        ui.strong("Online agora");
+        ui.strong(tr("Online agora", "Online now"));
         let online = hosting::handle(&c.dir).players();
         if online.is_empty() {
-            ui.weak("Ninguém online.");
+            ui.weak(tr("Ninguém online.", "Nobody online."));
         }
         let ops = self
             .lists
@@ -429,11 +430,11 @@ impl Panels {
                 let op = ops.iter().any(|s| s.eq_ignore_ascii_case(&n));
                 for (label, cmd) in [
                     (
-                        if op { "Remover OP" } else { "Dar OP" },
+                        if op { tr("Remover OP", "Revoke OP") } else { tr("Dar OP", "Grant OP") },
                         if op { "deop" } else { "op" },
                     ),
-                    ("Expulsar", "kick"),
-                    ("Banir", "ban"),
+                    (tr("Expulsar", "Kick"), "kick"),
+                    (tr("Banir", "Ban"), "ban"),
                 ] {
                     if ui.small_button(label).clicked() {
                         self.player(c, cmd, &n)
@@ -446,7 +447,7 @@ impl Panels {
             if file == "whitelist.json" {
                 ui.horizontal_wrapped(|ui| {
                     let mut enabled = self.whitelist;
-                    if ui.checkbox(&mut enabled, "Ativa").changed() {
+                    if ui.checkbox(&mut enabled, tr("Ativa", "Enabled")).changed() {
                         self.player(
                             c,
                             if enabled {
@@ -459,11 +460,11 @@ impl Panels {
                     }
                     ui.add(
                         egui::TextEdit::singleline(&mut self.player)
-                            .hint_text("Nome no Minecraft")
+                            .hint_text(tr("Nome no Minecraft", "Minecraft name"))
                             .desired_width(160.),
                     );
                     if ui
-                        .add_enabled(running, Button::new("Adicionar"))
+                        .add_enabled(running, Button::new(tr("Adicionar", "Add")))
                         .on_disabled_hover_text("Ligue o servidor para adicionar alguém.")
                         .clicked()
                     {
@@ -480,16 +481,16 @@ impl Panels {
             {
                 Ok(rows) => {
                     if rows.is_empty() {
-                        ui.weak("Lista vazia.");
+                        ui.weak(tr("Lista vazia.", "Empty list."));
                     }
                     for n in rows {
                         ui.horizontal(|ui| {
                             ui.label(&n);
                             if ui
                                 .small_button(match cmd {
-                                    "deop" => "Remover OP",
-                                    "pardon" => "Desbanir",
-                                    _ => "Remover",
+                                    "deop" => tr("Remover OP", "Revoke OP"),
+                                    "pardon" => tr("Desbanir", "Unban"),
+                                    _ => tr("Remover", "Remove"),
                                 })
                                 .clicked()
                             {
@@ -510,7 +511,7 @@ impl Panels {
     fn sync_clients(&mut self, ui: &mut Ui, c: &ServerCfg, clients: &[(String, String)]) {
         let selected = clients.iter().find(|v| v.1 == self.client);
         egui::ComboBox::from_id_salt("sync_client")
-            .selected_text(selected.map_or("Escolha um modpack", |v| v.0.as_str()))
+            .selected_text(selected.map_or(tr("Escolha um modpack", "Choose a modpack"), |v| v.0.as_str()))
             .show_ui(ui, |ui| {
                 for (name, path) in clients {
                     ui.selectable_value(&mut self.client, path.clone(), name)
@@ -519,14 +520,14 @@ impl Panels {
             });
         ui.small("Mods exclusivos do cliente são opcionais.");
         if ui
-            .add_enabled(selected.is_some(), Button::new("Comparar mods"))
+            .add_enabled(selected.is_some(), Button::new(tr("Comparar mods", "Compare mods")))
             .clicked()
         {
             let root = PathBuf::from(&self.client);
             self.action(c, move |c| hosting::sync::compare(c, &root));
         }
         ui.small("Revise scripts e configurações antes de compartilhar o pacote.");
-        if ui.button("Gerar pacote para amigos (.mrpack)").clicked() {
+        if ui.button(tr("Gerar pacote para amigos (.mrpack)", "Create a pack for friends (.mrpack)")).clicked() {
             self.action(c, |c| {
                 hosting::sync::export_pack(c, &serde_json::Value::Null)
                     .map(|file| format!("Pacote salvo em {file}"))
@@ -539,7 +540,7 @@ impl Panels {
                 ui.label("Desligue o servidor para instalar o Chunky.");
             }
             if ui
-                .add_enabled(!running, Button::new("Instalar Chunky (Modrinth)"))
+                .add_enabled(!running, Button::new(tr("Instalar Chunky (Modrinth)", "Install Chunky (Modrinth)")))
                 .clicked()
             {
                 self.action(c, hosting::tuning::install);
@@ -551,13 +552,13 @@ impl Panels {
             return;
         }
         ui.small("Raios maiores exigem mais espaço em disco e tempo de processamento.");
-        ui.add(egui::Slider::new(&mut self.radius, 500..=5000).text("Raio em blocos"));
+        ui.add(egui::Slider::new(&mut self.radius, 500..=5000).text(tr("Raio em blocos", "Radius in blocks")));
         ui.horizontal_wrapped(|ui| {
             for (label, action) in [
-                ("Iniciar", "start"),
-                ("Pausar", "pause"),
-                ("Continuar", "continue"),
-                ("Cancelar", "cancel"),
+                (tr("Iniciar", "Start"), "start"),
+                (tr("Pausar", "Pause"), "pause"),
+                (tr("Continuar", "Resume"), "continue"),
+                (tr("Cancelar", "Cancel"), "cancel"),
             ] {
                 if ui.button(label).clicked() {
                     let radius = self.radius;

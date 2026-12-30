@@ -32,21 +32,21 @@ impl App {
                 let mut decision=None;
                 egui::Modal::new(egui::Id::new("ai_plan")).show(ctx,|ui|{
                     ui.set_width(480.0_f32.min(ctx.screen_rect().width()-48.0));
-                    ui.heading("Plano da IA");
-                    ui.label(format!("{} alterações propostas. Confira antes de aplicar.",actions.len()));
+                    ui.heading(tr("Plano da IA", "AI plan"));
+                    ui.label(crate::i18n::fmt!("{} alterações propostas. Confira antes de aplicar.", "{} proposed changes. Review before applying.",actions.len()));
                     egui::ScrollArea::vertical().max_height(ctx.screen_rect().height()*0.55).show(ui,|ui|{
                         for (i,((label,details),checked)) in actions.iter().zip(selected.iter_mut()).enumerate(){
                             ui.push_id(i,|ui|{
                                 ui.checkbox(checked,label.as_str());
-                                ui.collapsing("Ver detalhes",|ui|{ui.monospace(details);});
+                                ui.collapsing(tr("Ver detalhes", "View details"),|ui|{ui.monospace(details);});
                             });
                         }
                     });
                     ui.horizontal_wrapped(|ui|{
-                        if ui.button("Cancelar").clicked(){decision=Some(false);}
+                        if ui.button(tr("Cancelar", "Cancel")).clicked(){decision=Some(false);}
                         let n=selected.iter().filter(|x|**x).count();
-                        if n>0 && n<selected.len() && ui.button("Aplicar selecionadas").clicked(){decision=Some(true);}
-                        if ui.button("Aprovar tudo").clicked(){selected.fill(true);decision=Some(true);}
+                        if n>0 && n<selected.len() && ui.button(tr("Aplicar selecionadas", "Apply selected")).clicked(){decision=Some(true);}
+                        if ui.button(tr("Aprovar tudo", "Approve all")).clicked(){selected.fill(true);decision=Some(true);}
                     });
                 });
                 decision
@@ -54,15 +54,15 @@ impl App {
             crate::tools::Confirmation::DeleteModpack(survey) => Self::delete_pack_window(ctx, p, survey, true),
             crate::tools::Confirmation::Edit { destination, action, details } => {
                 let mut decision=None;
-                egui::Window::new("Revisar pedido da IA").anchor(egui::Align2::CENTER_CENTER,Vec2::ZERO)
+                egui::Window::new(tr("Revisar pedido da IA", "Review AI request")).anchor(egui::Align2::CENTER_CENTER,Vec2::ZERO)
                     .collapsible(false).default_width(460.0).show(ctx,|ui|{
                         ui.heading(action.as_str());
                         ui.label(destination.as_str());
                         ui.separator();
                         egui::ScrollArea::vertical().max_height(260.0).show(ui,|ui|{ui.monospace(details.as_str());});
                         ui.horizontal(|ui|{
-                            if ui.button("Cancelar").clicked(){decision=Some(false);}
-                            if ui.add(egui::Button::new(RichText::new("Permitir alteração").color(p.on_accent)).fill(p.accent)).clicked(){decision=Some(true);}
+                            if ui.button(tr("Cancelar", "Cancel")).clicked(){decision=Some(false);}
+                            if ui.add(egui::Button::new(RichText::new(tr("Permitir alteração", "Allow change")).color(p.on_accent)).fill(p.accent)).clicked(){decision=Some(true);}
                         });
                     });
                 decision
@@ -90,7 +90,7 @@ impl App {
             format!("{:.0} MB", survey.size_mb())
         };
         let launcher_lbl = minecraft::launcher_display_name(&survey.launcher);
-        egui::Window::new("Excluir modpack?")
+        egui::Window::new(tr("Excluir modpack?", "Delete modpack?"))
             .id(egui::Id::new(if asked_by_ai { "ai_delete_pack_window" } else { "delete_pack_window" }))
             .collapsible(false)
             .resizable(false)
@@ -99,27 +99,26 @@ impl App {
             .show(ctx, |ui| {
                 if asked_by_ai {
                     ui.label(
-                        RichText::new("A sua IA pediu para excluir este modpack. Confira se é o certo antes de confirmar.")
+                        RichText::new(tr("A sua IA pediu para excluir este modpack. Confira se é o certo antes de confirmar.", "Your AI requested deletion of this modpack. Check the name before confirming."))
                             .size(12.5)
                             .color(p.secondary),
                     );
                     ui.add_space(6.0);
                 }
                 ui.label(
-                    RichText::new(format!("Tem certeza que deseja excluir \"{}\"?", survey.name))
+                    RichText::new(crate::i18n::fmt!("Tem certeza que deseja excluir \"{}\"?", "Are you sure you want to delete \"{}\"?", survey.name))
                         .strong()
                         .size(14.5),
                 );
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new(format!(
-                        "Launcher: {launcher_lbl} · {} mod(s) · {size_txt} serão liberados no disco.",
+                    RichText::new(crate::i18n::fmt!("Launcher: {launcher_lbl} · {} mod(s) · {size_txt} serão liberados no disco.", "Launcher: {launcher_lbl} · {} mod(s) · {size_txt} will be freed.",
                         survey.mod_count
                     ))
                     .size(12.5)
                     .color(p.secondary),
                 );
-                ui.label(RichText::new(format!("Pasta: {}", survey.delete_root)).size(11.5).color(p.muted));
+                ui.label(RichText::new(crate::i18n::fmt!("Pasta: {}", "Folder: {}", survey.delete_root)).size(11.5).color(p.muted));
                 if !survey.worlds.is_empty() {
                     ui.add_space(8.0);
                     egui::Frame::new()
@@ -129,8 +128,7 @@ impl App {
                         .inner_margin(egui::Margin::symmetric(10, 8))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new(format!(
-                                    "Atenção: {} mundo(s) salvo(s) serão apagados junto com este modpack:",
+                                RichText::new(crate::i18n::fmt!("Atenção: {} mundo(s) salvo(s) serão apagados junto com este modpack:", "Warning: {} saved world(s) will be deleted with this modpack:",
                                     survey.worlds.len()
                                 ))
                                 .strong()
@@ -144,7 +142,7 @@ impl App {
                             }
                             ui.label(RichText::new(txt).size(12.0).color(p.text));
                             ui.label(
-                                RichText::new("Se quiser guardar algum mundo, use Portar / Exportar antes de excluir.")
+                                RichText::new(tr("Se quiser guardar algum mundo, use Portar / Exportar antes de excluir.", "To keep your worlds, use Migrate / Export before deleting."))
                                     .size(11.5)
                                     .color(p.muted),
                             );
@@ -152,17 +150,17 @@ impl App {
                 } else {
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Nenhum mundo salvo encontrado neste modpack. Esta ação não pode ser desfeita.")
+                        RichText::new(tr("Nenhum mundo salvo encontrado neste modpack. Esta ação não pode ser desfeita.", "No saved worlds found in this modpack. This action cannot be undone."))
                             .size(12.0)
                             .color(p.muted),
                     );
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Cancelar").clicked() {
+                    if ui.button(tr("Cancelar", "Cancel")).clicked() {
                         close = true;
                     }
-                    let btn = egui::Button::new(RichText::new("Excluir permanentemente").strong().color(Color32::WHITE))
+                    let btn = egui::Button::new(RichText::new(tr("Excluir permanentemente", "Delete permanently")).strong().color(p.on_danger))
                         .fill(p.danger)
                         .corner_radius(7);
                     if ui.add(btn).clicked() {
@@ -183,20 +181,20 @@ impl App {
         let Some((gd, snap_id, label, preview)) = self.pending_restore.clone() else { return };
         let mut close = false;
         let mut confirm = false;
-        egui::Window::new("Restaurar backup?")
+        egui::Window::new(tr("Restaurar backup?", "Restore backup?"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(format!("Voltar os mods e configurações para o ponto \"{label}\"?"));
-                ui.label(RichText::new("Seus mundos salvos (saves) não serão alterados.").size(12.5).color(p.muted));
+                ui.label(crate::i18n::fmt!("Voltar os mods e configurações para o ponto \"{label}\"?", "Restore mods and settings to \"{label}\"?"));
+                ui.label(RichText::new(tr("Seus mundos salvos (saves) não serão alterados.", "Your saved worlds will be preserved.")).size(12.5).color(p.muted));
                 ui.add_space(8.0);
                 let ready = preview.show(ui);
                 ui.horizontal(|ui| {
-                    if ui.button("Cancelar").clicked() {
+                    if ui.button(tr("Cancelar", "Cancel")).clicked() {
                         close = true;
                     }
-                    if ui.add_enabled(ready, egui::Button::new(RichText::new("Restaurar agora").color(p.on_accent)).fill(p.accent)).clicked() {
+                    if ui.add_enabled(ready, egui::Button::new(RichText::new(tr("Restaurar agora", "Restore now")).color(p.on_accent)).fill(p.accent)).clicked() {
                         confirm = true;
                     }
                 });
@@ -219,7 +217,7 @@ impl App {
     pub(super) fn purge_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some((gd, removal)) = self.pending_purge.clone() else { return };
         let mut close = false;
-        egui::Window::new("Apagar de vez?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Window::new(tr("Apagar de vez?", "Delete permanently?")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             ui.set_max_width(420.0);
             ui.label(format!("{} ({}):", removal.title(), format_size(removal.size_bytes)));
             ui.label(RichText::new(removal.files.iter().take(6).cloned().collect::<Vec<_>>().join(", ")).size(12.5).color(p.muted));
@@ -227,13 +225,13 @@ impl App {
                 ui.label(RichText::new(format!("e mais {}", removal.files.len() - 6)).size(12.5).color(p.muted));
             }
             ui.add_space(4.0);
-            ui.label("Depois disso não dá mais para restaurar.");
+            ui.label(tr("Depois disso não dá mais para restaurar.", "This action cannot be undone."));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Cancelar").clicked() {
+                if ui.button(tr("Cancelar", "Cancel")).clicked() {
                     close = true;
                 }
-                if ui.add(egui::Button::new(RichText::new("Apagar de vez").color(Color32::WHITE)).fill(p.danger)).clicked() {
+                if ui.add(egui::Button::new(RichText::new(tr("Apagar de vez", "Delete permanently")).color(p.on_danger)).fill(p.danger)).clicked() {
                     if let Err(e) = crate::backup::delete_removal(std::path::Path::new(&gd), &removal.id) {
                         self.installed_notice = Some((false, e));
                     }
@@ -251,15 +249,15 @@ impl App {
         let Some(pend) = &self.pending_remove else { return };
         let mut close = false;
         let mut confirm = false;
-        egui::Window::new("Remover arquivo?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.label(format!("Tirar \"{}\" deste modpack?", pend.file));
-            ui.label(RichText::new("Dá para trazer de volta em Saúde & RAM, na lista \"Arquivos removidos\".").size(12.5).color(p.muted));
+        egui::Window::new(tr("Remover arquivo?", "Remove file?")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.label(crate::i18n::fmt!("Tirar \"{}\" deste modpack?", "Remove \"{}\" from this modpack?", pend.file));
+            ui.label(RichText::new(tr("Dá para trazer de volta em Saúde & RAM, na lista \"Arquivos removidos\".", "You can restore it under Health & RAM in the \"Removed files\" list.")).size(12.5).color(p.muted));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new("Remover").color(Color32::WHITE)).fill(p.danger)).clicked() {
+                if ui.add(egui::Button::new(RichText::new(tr("Remover", "Remove")).color(p.on_danger)).fill(p.danger)).clicked() {
                     confirm = true;
                 }
-                if ui.button("Cancelar").clicked() {
+                if ui.button(tr("Cancelar", "Cancel")).clicked() {
                     close = true;
                 }
             });
@@ -300,7 +298,7 @@ impl RestorePreview {
 
     pub(super) fn show(&self, ui: &mut egui::Ui) -> bool {
         let Some(result) = self.0.get() else {
-            ui.label("Comparando os mods com o backup…");
+            ui.label(tr("Comparando os mods com o backup…", "Comparing mods with backup…"));
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             return false;
         };
@@ -313,7 +311,7 @@ impl RestorePreview {
                 ui.strong(diff.summary());
                 egui::ScrollArea::vertical().id_salt("snapshot_mod_changes").max_height(190.0).show(ui, |ui| {
                     ui.set_max_width(440.0);
-                    for (title, names) in [("Restaurar", &diff.added), ("Remover", &diff.removed), ("Alterar", &diff.changed)] {
+                    for (title, names) in [(tr("Restaurar", "Restore"), &diff.added), (tr("Remover", "Remove"), &diff.removed), (tr("Alterar", "Change"), &diff.changed)] {
                         if !names.is_empty() {
                             ui.strong(title);
                             for name in names { ui.label(name); }

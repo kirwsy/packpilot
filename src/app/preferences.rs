@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use crate::{
     datapacks,
     storage::profile::{self, Player},
@@ -6,7 +7,7 @@ use egui::Ui;
 use std::path::Path;
 
 pub(super) fn memory(ui: &mut Ui) {
-    ui.collapsing("Memória global da IA", |ui| {
+    ui.collapsing(tr("Memória global da IA", "Global AI memory"), |ui| {
         ui.label(
             "Estas preferências vão para a IA em todos os chats. As do modpack têm prioridade.",
         );
@@ -27,10 +28,10 @@ pub(super) fn memory(ui: &mut Ui) {
         let (mut m, mut mods, mut status) = state.unwrap();
         egui::Grid::new("global_preferences").show(ui, |ui| {
             for (label, field) in [
-                ("Loader preferido", &mut m.preferred_loader),
-                ("Versão do Minecraft", &mut m.preferred_mc_version),
-                ("Mods favoritos (separe por vírgulas)", &mut mods),
-                ("Estilo de jogo e regras", &mut m.playstyle_and_rules),
+                (tr("Loader preferido", "Preferred loader"), &mut m.preferred_loader),
+                (tr("Versão do Minecraft", "Minecraft version"), &mut m.preferred_mc_version),
+                (tr("Mods favoritos (separe por vírgulas)", "Favorite mods (comma-separated)"), &mut mods),
+                (tr("Estilo de jogo e regras", "Play style and rules"), &mut m.playstyle_and_rules),
                 ("Hardware", &mut m.hardware_notes),
             ] {
                 ui.label(label);
@@ -40,8 +41,8 @@ pub(super) fn memory(ui: &mut Ui) {
         });
         let mut keep = true;
         ui.horizontal_wrapped(|ui| {
-            let save = ui.button("Salvar preferências").clicked();
-            let clear = ui.button("Limpar memória global").clicked();
+            let save = ui.button(tr("Salvar preferências", "Save preferences")).clicked();
+            let clear = ui.button(tr("Limpar memória global", "Clear global memory")).clicked();
             if save || clear {
                 if clear {
                     m = Player::default();
@@ -54,11 +55,11 @@ pub(super) fn memory(ui: &mut Ui) {
                     .map(String::from)
                     .collect();
                 status = match profile::tool(Some(&serde_json::json!(m))) {
-                    Ok(_) => "Memória atualizada.".into(),
+                    Ok(_) => tr("Memória atualizada.", "Memory updated.").into(),
                     Err(e) => e,
                 };
             }
-            if ui.button("Recarregar").clicked() {
+            if ui.button(tr("Recarregar", "Reload")).clicked() {
                 keep = false
             }
             ui.label(&status);
@@ -85,11 +86,11 @@ impl DataPanel {
     pub(super) fn show(&mut self, ui: &mut Ui, root: &Path) -> bool {
         let mut refresh = false;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.open, false, "Arquivos de configuração");
+            ui.selectable_value(&mut self.open, false, tr("Arquivos de configuração", "Configuration files"));
             refresh = ui
                 .selectable_value(&mut self.open, true, "Datapacks & KubeJS")
                 .clicked();
-            if self.open && ui.button("Atualizar").clicked() {
+            if self.open && ui.button(tr("Atualizar", "Refresh")).clicked() {
                 refresh = true
             }
         });
@@ -109,7 +110,7 @@ impl DataPanel {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.strong("Datapacks");
             if self.packs.is_empty() {
-                ui.label("Nenhum datapack encontrado.");
+                ui.label(tr("Nenhum datapack encontrado.", "No datapacks found."));
             }
             let mut toggle = None;
             for path in &self.packs {
@@ -118,9 +119,9 @@ impl DataPanel {
                     if root.join(path).is_file()
                         && ui
                             .button(if lower.ends_with(".disabled") {
-                                "Ativar"
+                                tr("Ativar", "Enable")
                             } else {
-                                "Desativar"
+                                tr("Desativar", "Disable")
                             })
                             .clicked()
                     {
@@ -131,15 +132,15 @@ impl DataPanel {
             }
             if let Some(rel) = toggle {
                 self.notice = match datapacks::toggle(root, &rel) {
-                    Ok(()) => "Datapack atualizado.".into(),
+                    Ok(()) => tr("Datapack atualizado.", "Datapack updated.").into(),
                     Err(e) => e,
                 };
                 self.packs = datapacks::list(root);
             }
             ui.separator();
-            ui.strong("Scripts do KubeJS");
+            ui.strong(tr("Scripts do KubeJS", "KubeJS scripts"));
             if self.scripts.is_empty() {
-                ui.label("Nenhum script encontrado.");
+                ui.label(tr("Nenhum script encontrado.", "No scripts found."));
             }
             for path in &self.scripts {
                 if ui.selectable_label(self.selected == *path, path).clicked() {

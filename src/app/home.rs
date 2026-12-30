@@ -1,5 +1,6 @@
 //! Empty conversation: the landscape, prompt, quick actions and Modrinth feed.
 
+use crate::i18n::tr;
 use super::{clipped, fallback_mod_color, format_downloads, hex, medium_font, shell, App, Palette, PopularMod, PORT_CHIP, SHARE_CHIP};
 use egui::{pos2, Align2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
@@ -12,10 +13,10 @@ struct Shortcut {
 
 // Original 12×12 sprites. A dot is transparent; the other cells index the palette.
 #[rustfmt::skip]
-const ACTIONS: [Shortcut; 8] = [
+fn actions() -> [Shortcut; 8] { [
     Shortcut {
         label: "Waystones",
-        prompt: "Adicione waystones para viajar rápido",
+        prompt: tr("Adicione waystones para viajar rápido", "Add waystones for fast travel"),
         colors: [0x613593, 0x9757db, 0xc884ff, 0xe6baff, 0xfff4ff],
         pixels: [
             ".....22.....", "....3432....", "...343210...", "..34432110..",
@@ -24,8 +25,8 @@ const ACTIONS: [Shortcut; 8] = [
         ],
     },
     Shortcut {
-        label: "Tecnologia",
-        prompt: "Me ache um bom modpack de tecnologia",
+        label: tr("Tecnologia", "Technology"),
+        prompt: tr("Me ache um bom modpack de tecnologia", "Find me a good tech modpack"),
         colors: [0x8f452b, 0xb26034, 0xe68842, 0xffb56c, 0xffe2ac],
         pixels: [
             ".....33.....", "..4..32..4..", ".4333333321.", "..33444421..",
@@ -35,7 +36,7 @@ const ACTIONS: [Shortcut; 8] = [
     },
     Shortcut {
         label: "Shaders",
-        prompt: "Adicione shaders realistas",
+        prompt: tr("Adicione shaders realistas", "Add realistic shaders"),
         colors: [0xce7315, 0xfc982d, 0xffbe3b, 0xffdf65, 0xfff5ae],
         pixels: [
             ".....22.....", ".3...22...3.", "..3......3..", "....3333....",
@@ -44,8 +45,8 @@ const ACTIONS: [Shortcut; 8] = [
         ],
     },
     Shortcut {
-        label: "Texturas",
-        prompt: "Texturas mais limpas e nítidas",
+        label: tr("Texturas", "Textures"),
+        prompt: tr("Texturas mais limpas e nítidas", "Give me cleaner, sharper textures"),
         colors: [0x73402e, 0xa85f3a, 0xd6935d, 0x40ab54, 0x91e86b],
         pixels: [
             "............", ".4444444444.", ".4344434434.", ".3334333333.",
@@ -54,8 +55,8 @@ const ACTIONS: [Shortcut; 8] = [
         ],
     },
     Shortcut {
-        label: "Corrigir crash",
-        prompt: "Por que meu Minecraft fica crashando?",
+        label: tr("Corrigir crash", "Fix a crash"),
+        prompt: tr("Por que meu Minecraft fica crashando?", "Why does Minecraft keep crashing?"),
         colors: [0x962940, 0xd6384c, 0xf75762, 0xff8c86, 0xffede0],
         pixels: [
             "............", "..333..333..", ".3443323322.", "334332222221",
@@ -64,7 +65,7 @@ const ACTIONS: [Shortcut; 8] = [
         ],
     },
     Shortcut {
-        label: "Mudar versão",
+        label: tr("Mudar versão", "Change version"),
         prompt: PORT_CHIP,
         colors: [0x087469, 0x11b08d, 0x36cd9e, 0x60efb5, 0xb0f9d8],
         pixels: [
@@ -74,7 +75,7 @@ const ACTIONS: [Shortcut; 8] = [
         ],
     },
     Shortcut {
-        label: "Enviar mundo",
+        label: tr("Enviar mundo", "Share world"),
         prompt: SHARE_CHIP,
         colors: [0x3259a4, 0x488de7, 0x5fc6f1, 0x9ddeff, 0xe9f6ff],
         pixels: [
@@ -84,8 +85,8 @@ const ACTIONS: [Shortcut; 8] = [
         ],
     },
     Shortcut {
-        label: "Criar missões",
-        prompt: "Crie missões para o meu modpack",
+        label: tr("Criar missões", "Create quests"),
+        prompt: tr("Crie missões para o meu modpack", "Create quests for my modpack"),
         colors: [0x9c542e, 0xd68146, 0xffbd6d, 0xffdc96, 0xfff3c8],
         pixels: [
             "..222222222.", ".24444444442", ".23333333312", "..344444430.",
@@ -93,7 +94,7 @@ const ACTIONS: [Shortcut; 8] = [
             ".222222223..", "2333333323..", "1222222212..", ".00000000...",
         ],
     },
-];
+] }
 
 fn shortcut(ui: &mut Ui, p: &Palette, action: &Shortcut, size: Vec2) -> bool {
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
@@ -160,7 +161,7 @@ fn popular_card(ui: &mut Ui, p: &Palette, m: &PopularMod, tex: Option<&egui::Tex
     painter.rect_filled(Rect::from_center_size(c, Vec2::splat(29.0)), 8, if hot { p.accent } else { p.accent_bg });
     shell::draw_icon(painter, c, shell::Icon::Plus, if hot { p.on_accent } else { p.accent });
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!("Pedir para instalar {}\n{}\n{}", m.title, m.description, details.join(" · ")))
+        .on_hover_text(crate::i18n::fmt!("Pedir para instalar {}\n{}\n{}", "Ask to install {}\n{}\n{}", m.title, m.description, details.join(" · ")))
         .clicked()
 }
 
@@ -183,10 +184,10 @@ impl App {
             self.composer(ui, &p, compact);
         });
         ui.add_space(section_gap);
-        section(ui, "Ações rápidas", &p);
+        section(ui, tr("Ações rápidas", "Quick actions"), &p);
         let columns = if width >= 580.0 { 4 } else { 2 };
         let size = Vec2::new((width + gap) / columns as f32 - gap, if compact { 44.0 } else { 52.0 });
-        for (i, row) in ACTIONS.chunks(columns).enumerate() {
+        for (i, row) in actions().chunks(columns).enumerate() {
             if i > 0 { ui.add_space(gap); }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -200,9 +201,9 @@ impl App {
 
         ui.add_space(section_gap);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Populares no Modrinth").font(medium_font(ui.ctx(), 18.0)).color(p.text));
+            ui.label(egui::RichText::new(tr("Populares no Modrinth", "Popular on Modrinth")).font(medium_font(ui.ctx(), 18.0)).color(p.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.link(egui::RichText::new("Ver todos →").color(p.accent)).clicked() {
+                if ui.link(egui::RichText::new(tr("Ver todos →", "View all →")).color(p.accent)).clicked() {
                     self.catalog = super::catalog::Catalog::default();
                     self.view = super::View::Catalog;
                 }
@@ -218,7 +219,7 @@ impl App {
                 for (j, m) in row.iter().enumerate() {
                     let tex = self.popular_tex.get(i * columns + j).and_then(Option::as_ref);
                     if popular_card(ui, &p, m, tex, cw) {
-                        picked = Some(format!("Instale o {}", m.title));
+                        picked = Some(crate::i18n::fmt!("Instale o {}", "Install {}", m.title));
                     }
                 }
             });

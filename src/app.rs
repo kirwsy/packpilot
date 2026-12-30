@@ -38,6 +38,8 @@ mod pack_chat;
 mod server_page;
 mod server_panels;
 mod shell;
+mod palette_cmd;
+use crate::i18n::{Lang, tr};
 
 use crate::agent::{self, Event, RunInput};
 use crate::ai::{self, AiConfig};
@@ -59,16 +61,16 @@ const SHARE_CHIP: &str = "Mandar meu mundo para um amigo";
 const PORT_CHIP: &str = "Portar meu modpack e mundo para uma versão nova";
 
 /// Mode id, picker label and the matching question on the home screen.
-const MODES: &[(&str, &str, &str)] = &[
-    ("", "Auto", "Quais mods vamos instalar?"),
-    ("mods", "Mods", "Quais mods vamos instalar?"),
-    ("modpack", "Modpack", "Qual modpack vamos instalar?"),
-    ("custom_pack", "Pack personalizado", "Que pack vamos montar?"),
-    ("shaders", "Shaders", "Quais shaders vamos usar?"),
-    ("resourcepack", "Pacotes de textura", "Quais texturas vamos usar?"),
-    ("settings", "Configurações e configs", "O que vamos configurar?"),
-    ("crash", "Corrigir crash", "Qual erro vamos corrigir?"),
-];
+fn modes() -> [(&'static str, &'static str, &'static str); 8] { [
+    ("", "Auto", tr("Quais mods vamos instalar?", "Which mods should we install?")),
+    ("mods", "Mods", tr("Quais mods vamos instalar?", "Which mods should we install?")),
+    ("modpack", "Modpack", tr("Qual modpack vamos instalar?", "Which modpack should we install?")),
+    ("custom_pack", tr("Pack personalizado", "Custom pack"), tr("Que pack vamos montar?", "What kind of pack should we build?")),
+    ("shaders", "Shaders", tr("Quais shaders vamos usar?", "Which shaders should we use?")),
+    ("resourcepack", tr("Pacotes de textura", "Resource packs"), tr("Quais texturas vamos usar?", "Which textures should we use?")),
+    ("settings", tr("Configurações e configs", "Settings and configs"), tr("O que vamos configurar?", "What should we configure?")),
+    ("crash", tr("Corrigir crash", "Fix a crash"), tr("Qual erro vamos corrigir?", "Which error should we fix?")),
+] }
 
 #[derive(Clone)]
 struct PopularMod {
@@ -201,6 +203,7 @@ impl<T> PackTask<T> {
 }
 
 pub struct App {
+    commands: Option<palette_cmd::Commands>,
     editor: editors::Editor,
     kits: kits::Kits,
     desk: desk::Desk,
@@ -442,6 +445,7 @@ impl App {
         // Ask GitHub once per start for a newer Packpilot (never during a screenshot check).
         let check_release = screenshot.is_none() && crate::env_var("NO_UPDATE_CHECK").is_none();
         App {
+            commands: None,
             editor: Default::default(),
             kits: Default::default(),
             desk: Default::default(),
@@ -1128,7 +1132,7 @@ fn version_older(a: &str, b: &str) -> bool {
 }
 
 fn mode_label(id: &str) -> &'static str {
-    MODES.iter().find(|m| m.0 == id).map(|m| m.1).unwrap_or("Auto")
+    modes().iter().find(|m| m.0 == id).map(|m| m.1).unwrap_or("Auto")
 }
 
 fn loader_label(id: &str) -> &'static str {
@@ -1187,6 +1191,8 @@ fn fetch_game_versions() -> Vec<String> {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::i18n::set_ui(Lang::resolve(&self.settings.language));
+        self.shortcuts(ctx);
         self.apply_style(ctx);
         self.poll(ctx);
         self.desk_poll(ctx);
@@ -1241,6 +1247,7 @@ impl eframe::App for App {
         if self.view == View::Installed && self.ex.show_map && self.ex.map_fullscreen {
             self.mod_map_fullscreen_view(ctx, &p);
             self.ai_confirm_dialog(ctx, &p);
+            self.command_palette(ctx);
             self.handle_screenshot(ctx);
             return;
         }
@@ -1248,7 +1255,7 @@ impl eframe::App for App {
             egui::TopBottomPanel::top("settings_error").show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(ui.visuals().error_fg_color, error);
-                    if !self.settings_readonly && ui.button("Tentar salvar novamente").clicked() {
+                    if !self.settings_readonly && ui.button(tr("Tentar salvar novamente", "Retry saving")).clicked() {
                         self.settings_error = None;
                     }
                 });
@@ -1284,6 +1291,7 @@ impl eframe::App for App {
         });
         self.srv_close_guard(ctx);
         self.draw_lightbox(ctx, &p);
+        self.command_palette(ctx);
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         let dropped:Vec<_> = dropped.into_iter().filter(|f|!self.route_drop(f)).collect();
         if !dropped.is_empty() {
@@ -1308,14 +1316,14 @@ impl eframe::App for App {
             painter.text(
                 box_rect.center() - Vec2::new(0.0, 10.0),
                 egui::Align2::CENTER_CENTER,
-                "Solte o arquivo aqui",
+                tr("Solte o arquivo aqui", "Drop file here"),
                 FontId::proportional(16.0),
                 p.text,
             );
             painter.text(
                 box_rect.center() + Vec2::new(0.0, 14.0),
                 egui::Align2::CENTER_CENTER,
-                "Modpack para importar, log para diagnosticar ou anexo para a IA",
+                tr("Modpack para importar, log para diagnosticar ou anexo para a IA", "Import a modpack, diagnose a log or attach a file for the AI"),
                 FontId::proportional(12.5),
                 p.muted,
             );

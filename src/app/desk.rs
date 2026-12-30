@@ -42,7 +42,7 @@ impl Action {
             Self::Undo(c) => format!("Desfazer apenas esta alteração · {}",c.title),
             Self::Repair => "Salvar um backup e buscar as bibliotecas ausentes. O reparo pode atualizar o NeoForge do perfil.".into(),
             Self::Copy(p,set) => format!("Duplicar em {} sem mundos, contas ou logs. Desativar na cópia: {}.",p.display(), if set.is_empty(){"nenhum mod".into()}else{set.iter().cloned().collect::<Vec<_>>().join(", ")}),
-            Self::World(w,restore) => format!("{} · {}. Feche o jogo antes de continuar.", if *restore {"Restaurar o último backup como um novo mundo"}else{"Salvar backup individual"},w.display()),
+            Self::World(w,restore) => format!("{} · {}. Feche o jogo antes de continuar.", if *restore {"Restaurar o último backup como um novo mundo"}else{tr("Salvar backup individual", "Save individual backup")},w.display()),
             Self::Update(list) => format!("Criar backup e atualizar {} mods\n{}",list.len(),list.iter().map(|u|format!("{} → {}",u.old_filename,u.new_filename)).collect::<Vec<_>>().join("\n")),
         }
     }
@@ -114,7 +114,7 @@ impl Desk {
         self.report=None;
         let t=self.target.clone();
         let log=self.log.clone();
-        self.start("Conferindo arquivos e dependências…",move||packs::diagnose(&t.root,&t.loader,log.as_deref()).map(Reply::Scan));
+        self.start(tr("Conferindo arquivos e dependências…", "Checking files and dependencies…"),move||packs::diagnose(&t.root,&t.loader,log.as_deref()).map(Reply::Scan));
     }
     fn reload(&mut self) {
         match packs::load(&self.target.root) {
@@ -130,7 +130,7 @@ impl Desk {
             Diagnose if self.report.is_none()=>self.check(),
             Worlds if self.worlds.is_none()=>{
                 let root=self.target.root.clone();
-                self.start("Medindo mundos…",move||packs::worlds(&root).map(Reply::Worlds));
+                self.start(tr("Medindo mundos…", "Measuring worlds…"),move||packs::worlds(&root).map(Reply::Worlds));
             }
             History=>self.reload(),
             _=>()
@@ -141,7 +141,7 @@ impl Desk {
         let result=match rx.try_recv() {
             Ok(r)=>r,
             Err(std::sync::mpsc::TryRecvError::Empty)=>{ctx.request_repaint_after(std::time::Duration::from_millis(120));return false;}
-            Err(_)=>Err("Operação interrompida.".into()),
+            Err(_)=>Err(tr("Operação interrompida.", "Operation interrupted.").into()),
         };
         self.working=None;
         self.status.clear();
@@ -173,11 +173,12 @@ impl Desk {
         match packs::change(&self.target.root,|n|{
             n.goal=edited.goal;n.fixes=edited.fixes;n.preferences=edited.preferences;n.pins=edited.pins;
         }) {
-            Ok(())=>{self.status="Memória salva neste pack.".into();self.failure=false;}
+            Ok(())=>{self.status=tr("Memória salva neste pack.", "Memory saved for this pack.").into();self.failure=false;}
             Err(e)=>{self.status=e;self.failure=true;}
         }
     }
-    fn go(&mut self,t:Target,tab:Tab,log:Option<PathBuf>) {
+    pub(super) fn dismiss(&mut self) -> bool { self.confirm.take().is_some() || self.dropped.take().is_some() }
+    pub(super) fn go(&mut self,t:Target,tab:Tab,log:Option<PathBuf>) {
         if self.working.is_some(){return;}
         if self.copy.as_ref()==Some(&t.root) && !self.split.is_empty(){
             self.trial=Some((self.target.clone(),self.split.clone(),self.group.clone(),t.root.clone()));
@@ -195,7 +196,7 @@ impl Desk {
         let Some(action)=self.confirm.clone() else{return};
         let mut cancel=false;
         let mut apply=false;
-        egui::Window::new("Revisar alterações").id(egui::Id::new("pack_review")).collapsible(false)
+        egui::Window::new(tr("Revisar alterações", "Review changes")).id(egui::Id::new("pack_review")).collapsible(false)
             .anchor(egui::Align2::CENTER_CENTER,Vec2::ZERO).default_width(455.0).show(ui.ctx(),|ui|{
                 ui.strong(&self.target.name);
                 ui.label(RichText::new(self.target.path()).small().color(p.muted));
@@ -204,8 +205,8 @@ impl Desk {
                 let ready = match &action { Action::Revert(_, preview) => preview.show(ui), _ => true };
                 ui.add_space(8.0);
                 ui.horizontal(|ui|{
-                    cancel=ui.button("Cancelar").clicked();
-                    apply=ui.add_enabled(ready, egui::Button::new(RichText::new("Confirmar").color(p.on_accent).strong()).fill(p.accent)).clicked();
+                    cancel=ui.button(tr("Cancelar", "Cancel")).clicked();
+                    apply=ui.add_enabled(ready, egui::Button::new(RichText::new(tr("Confirmar", "Confirm")).color(p.on_accent).strong()).fill(p.accent)).clicked();
                 });
             });
         if cancel || apply { self.confirm=None; }
@@ -214,21 +215,21 @@ impl Desk {
             if matches!(action,Action::Install(_)){self.missing.clear();}
             self.retry=matches!(action,Action::Install(_)|Action::Update(_)).then(||action.clone());
             if self.retry.is_some(){self.tab=Downloads;}
-            self.start("Aplicando alterações…",move||action.run(t));
+            self.start(tr("Aplicando alterações…", "Applying changes…"),move||action.run(t));
         }
     }
     fn diagnostic(&mut self,ui:&mut egui::Ui,p:&Palette) {
         if let Some(log)=&self.log {
-            ui.label(format!("Log local · {}",log.display()));
-            if ui.small_button("Usar log do pack").clicked(){self.log=None;self.check();return;}
+            ui.label(crate::i18n::fmt!("Log local · {}", "Local log · {}",log.display()));
+            if ui.small_button(tr("Usar log do pack", "Use pack log")).clicked(){self.log=None;self.check();return;}
         }
-        if ui.button("Verificar novamente").clicked(){self.check();return;}
+        if ui.button(tr("Verificar novamente", "Check again")).clicked(){self.check();return;}
         let Some(d)=&self.report else{return};
         card(ui,p,|ui|{
             let issues = d.health.issues.len();
             let warnings = d.health.warnings.len();
             ui.heading(format!("{} {}   ·   {issues} {}   ·   {warnings} {}", d.files.len(),
-                if d.files.len() == 1 { "mod ativo" } else { "mods ativos" },
+                if d.files.len() == 1 { tr("mod ativo", "active mod") } else { tr("mods ativos", "active mods") },
                 if issues == 1 { "problema" } else { "problemas" },
                 if warnings == 1 { "aviso" } else { "avisos" }));
             for x in &d.health.issues {ui.colored_label(p.danger,x);}
@@ -236,7 +237,7 @@ impl Desk {
             if !d.unknown.is_empty(){ui.collapsing(format!("{} sem identificação",d.unknown.len()),|ui|{ui.label(d.unknown.join("\n"));});}
             if !d.hints.is_empty() {
                 ui.separator();
-                ui.strong("Causas prováveis · análise local");
+                ui.strong(tr("Causas prováveis · análise local", "Likely causes · local analysis"));
                 for hint in &d.hints {
                     ui.add_space(4.0);
                     ui.colored_label(p.accent, &hint.cause);
@@ -250,17 +251,17 @@ impl Desk {
             if !d.health.missing.is_empty() || has_findings {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    if !d.health.missing.is_empty() && ui.button("Corrigir bibliotecas ausentes").clicked() {
+                    if !d.health.missing.is_empty() && ui.button(tr("Corrigir bibliotecas ausentes", "Fix missing libraries")).clicked() {
                         self.confirm = Some(Action::Repair);
                     }
                     if has_findings {
                         let urgent = !d.hints.is_empty() || !d.health.issues.is_empty() || !d.errors.is_empty();
                         let btn = if urgent {
-                            egui::Button::new(RichText::new("Resolver com a IA").color(p.on_accent).strong())
+                            egui::Button::new(RichText::new(tr("Resolver com a IA", "Fix with AI")).color(p.on_accent).strong())
                                 .fill(p.accent)
                                 .corner_radius(8)
                         } else {
-                            egui::Button::new(RichText::new("Pedir ajuda à IA").color(p.text))
+                            egui::Button::new(RichText::new(tr("Pedir ajuda à IA", "Ask AI for help")).color(p.text))
                                 .fill(p.subtle)
                                 .stroke(Stroke::new(1.0_f32, p.border))
                                 .corner_radius(8)
@@ -276,25 +277,25 @@ impl Desk {
                     }
                 });
             }
-            if !d.suspects.is_empty(){ui.colored_label(p.accent,format!("Citados nos erros · {}",d.suspects.join(", ")));ui.small("São pistas, não uma causa comprovada.");}
-            if !d.errors.is_empty(){ui.collapsing("Trechos do log",|ui|{ui.monospace(d.errors.join("\n"));});}
+            if !d.suspects.is_empty(){ui.colored_label(p.accent,crate::i18n::fmt!("Citados nos erros · {}", "Mentioned in errors · {}",d.suspects.join(", ")));ui.small("São pistas, não uma causa comprovada.");}
+            if !d.errors.is_empty(){ui.collapsing(tr("Trechos do log", "Log excerpts"),|ui|{ui.monospace(d.errors.join("\n"));});}
         });
         ui.add_space(10.0);
         card(ui,p,|ui|{
-            ui.strong("Última sessão funcional");
+            ui.strong(tr("Última sessão funcional", "Last working session"));
             if self.notes.good.is_empty(){ui.label("Após abrir e testar o jogo, marque esta configuração para poder voltar a ela.");}
             else {
                 ui.label(format!("{}   ·   {} diferenças nos mods ativos",self.notes.loader,d.changes.len()));
-                if !d.changes.is_empty(){ui.collapsing("O que mudou",|ui|{ui.label(d.changes.join("\n"));});}
-                if ui.button("Voltar à sessão funcional").clicked(){self.confirm=Some(Action::Revert(self.notes.good.clone(), super::RestorePreview::start(&self.target.root, &self.notes.good)));}
+                if !d.changes.is_empty(){ui.collapsing(tr("O que mudou", "What changed"),|ui|{ui.label(d.changes.join("\n"));});}
+                if ui.button(tr("Voltar à sessão funcional", "Restore working session")).clicked(){self.confirm=Some(Action::Revert(self.notes.good.clone(), super::RestorePreview::start(&self.target.root, &self.notes.good)));}
             }
-            if ui.button("Marcar como funcionando").clicked(){self.confirm=Some(Action::Mark);}
+            if ui.button(tr("Marcar como funcionando", "Mark as working")).clicked(){self.confirm=Some(Action::Mark);}
         });
         ui.add_space(10.0);
         card(ui,p,|ui|{
-            ui.strong("Isolar falha em cópias");
+            ui.strong(tr("Isolar falha em cópias", "Isolate issue in copies"));
             ui.label("Teste uma cópia sem o grupo indicado. Informe o resultado para dividir os suspeitos. O original não muda.");
-            if self.split.is_empty() && ui.button("Separar suspeitos").clicked(){
+            if self.split.is_empty() && ui.button(tr("Separar suspeitos", "Split suspects")).clicked(){
                 self.split=if d.suspects.len()>1 {d.suspects.clone()}else{d.files.iter().map(|f|f.name.clone()).collect()};
                 self.copy=None;
             }
@@ -311,45 +312,45 @@ impl Desk {
                 }
                 ui.label(format!("{} candidatos · {} desativados com dependentes",self.split.len(),self.group.len()));
                 if self.split.len()==1 {ui.strong(format!("Candidato para conferir · {}",self.split[0]));}
-                ui.collapsing("Ver grupo",|ui|{ui.label(self.group.iter().cloned().collect::<Vec<_>>().join("\n"));});
-                if ui.button("Testar em uma cópia").clicked(){
-                    if let Some(path)=rfd::FileDialog::new().set_title("Pasta onde criar o teste").pick_folder(){ self.confirm=Some(Action::Copy(path,self.group.clone())); }
+                ui.collapsing(tr("Ver grupo", "View group"),|ui|{ui.label(self.group.iter().cloned().collect::<Vec<_>>().join("\n"));});
+                if ui.button(tr("Testar em uma cópia", "Test on a copy")).clicked(){
+                    if let Some(path)=rfd::FileDialog::new().set_title(tr("Pasta onde criar o teste", "Test folder")).pick_folder(){ self.confirm=Some(Action::Copy(path,self.group.clone())); }
                 }
                 if self.copy.is_some() && self.split.len()>1 && self.split.iter().all(|f|self.group.contains(f)){
                     ui.label("Estes mods dependem uns dos outros. Trate o grupo como um único candidato.");
                 } else if self.copy.is_some() && self.split.len()>1 {
                     ui.horizontal_wrapped(|ui|{
-                        if ui.button("Funcionou sem o grupo").clicked(){
+                        if ui.button(tr("Funcionou sem o grupo", "Worked without the group")).clicked(){
                             self.split.retain(|n|self.group.contains(n));
                             self.copy=None;
                         }
-                        if ui.button("Ainda falhou").clicked(){
+                        if ui.button(tr("Ainda falhou", "Still failed")).clicked(){
                             self.split.retain(|n|!self.group.contains(n));
                             self.copy=None;
                         }
                     });
                 }
-                if ui.small_button("Encerrar teste").clicked(){self.split.clear();self.group.clear();}
+                if ui.small_button(tr("Encerrar teste", "End test")).clicked(){self.split.clear();self.group.clear();}
             }
         });
     }
     fn memory(&mut self,ui:&mut egui::Ui,p:&Palette) {
         ui.label("Estas notas acompanham as mensagens enviadas à IA neste pack.");
-        for (label,s) in [("Objetivo e estilo",&mut self.notes.goal),("Preferências",&mut self.notes.preferences),("Problemas e soluções",&mut self.notes.fixes)] {
+        for (label,s) in [(tr("Objetivo e estilo", "Goal and style"),&mut self.notes.goal),(tr("Preferências", "Preferences"),&mut self.notes.preferences),(tr("Problemas e soluções", "Issues and fixes"),&mut self.notes.fixes)] {
             ui.strong(label);
             ui.add(egui::TextEdit::multiline(s).desired_rows(2).desired_width(f32::INFINITY).char_limit(1800));
         }
         ui.add_space(8.0);
-        if ui.button("Salvar memória").clicked(){self.save();}
+        if ui.button(tr("Salvar memória", "Save memory")).clicked(){self.save();}
         ui.separator();
-        ui.strong("Perfis de desempenho");
+        ui.strong(tr("Perfis de desempenho", "Performance profiles"));
         ui.horizontal_wrapped(|ui|{for (i,(name,_)) in packs::PRESETS.iter().enumerate(){
             if ui.button(*name).clicked(){self.confirm=Some(Action::Tune(i));}
         }});
         ui.add_space(10.0);
-        ui.strong("Versões fixadas");
+        ui.strong(tr("Versões fixadas", "Pinned versions"));
         ui.label(RichText::new("Mantém o arquivo atual ao procurar atualizações.").color(p.secondary));
-        ui.add(egui::TextEdit::singleline(&mut self.pin_filter).hint_text("Filtrar arquivos"));
+        ui.add(egui::TextEdit::singleline(&mut self.pin_filter).hint_text(tr("Filtrar arquivos", "Filter files")));
         let mut changed=false;
         if let Some(d)=&self.report {
             let names:BTreeSet<_>=d.files.iter().map(|f|f.name.clone()).chain(self.notes.pins.clone()).collect();
@@ -361,7 +362,7 @@ impl Desk {
                     changed=true;
                 }
             }
-        } else if ui.button("Carregar mods").clicked(){self.check();}
+        } else if ui.button(tr("Carregar mods", "Load mods")).clicked(){self.check();}
         if changed{self.save();}
     }
     fn body(&mut self,ui:&mut egui::Ui,p:&Palette) {
@@ -369,20 +370,20 @@ impl Desk {
             Diagnose=>self.diagnostic(ui,p),
             Memory=>self.memory(ui,p),
             History=>{
-                if self.notes.events.is_empty(){ui.label("As próximas alterações feitas no Packpilot aparecerão aqui.");}
+                if self.notes.events.is_empty(){ui.label(tr("As próximas alterações feitas no Packpilot aparecerão aqui.", "Future changes made in Packpilot will appear here."));}
                 for c in &self.notes.events{
                     ui.horizontal_wrapped(|ui|{
                         ui.small(crate::backup::format_age(c.at));
                         ui.label(&c.title);
-                        if !c.new.is_empty() && ui.small_button("Desfazer").clicked(){self.confirm=Some(Action::Undo(c.clone()));}
+                        if !c.new.is_empty() && ui.small_button(tr("Desfazer", "Undo")).clicked(){self.confirm=Some(Action::Undo(c.clone()));}
                     });ui.separator();
                 }
             }
             Worlds=>{
-                if ui.button("Atualizar mundos").clicked(){self.worlds=None;self.switch(Worlds);}
+                if ui.button(tr("Atualizar mundos", "Refresh worlds")).clicked(){self.worlds=None;self.switch(Worlds);}
                 ui.small("Feche o mundo no Minecraft antes de copiar ou hospedar.");
                 if let Some(folder)=&self.zip_folder {
-                    if ui.button("Abrir pasta do ZIP").clicked(){minecraft::open_folder(folder);}
+                    if ui.button(tr("Abrir pasta do ZIP", "Open ZIP folder")).clicked(){minecraft::open_folder(folder);}
                 }
                 if let Some(list)=&mut self.worlds{
                     if list.is_empty(){ui.label("Não há mundos locais com level.dat neste pack.");}
@@ -405,13 +406,13 @@ impl Desk {
                             });
                             if let Some(seed)=w.seed {ui.horizontal_wrapped(|ui|{
                                 ui.monospace(format!("Seed  {seed}"));
-                                if ui.button("Copiar seed").clicked(){ui.ctx().copy_text(seed.to_string());self.status="Seed copiada.".into();}
+                                if ui.button(tr("Copiar seed", "Copy seed")).clicked(){ui.ctx().copy_text(seed.to_string());self.status=tr("Seed copiada.", "Seed copied.").into();}
                             });}
                             ui.horizontal_wrapped(|ui|{
-                                if ui.button("Backup agora").clicked(){self.confirm=Some(Action::World(w.path.clone(),false));}
-                                if ui.add_enabled(w.backups>0,egui::Button::new("Restaurar")).on_hover_text("Cria uma cópia do último backup").clicked(){self.confirm=Some(Action::World(w.path.clone(),true));}
-                                if ui.button("Mandar para amigos").clicked(){self.share_save=Some(w.folder.clone());}
-                                if ui.button("Hospedar como servidor").clicked(){self.host_save=Some((w.folder.clone(),w.version.clone()));}
+                                if ui.button(tr("Backup agora", "Back up now")).clicked(){self.confirm=Some(Action::World(w.path.clone(),false));}
+                                if ui.add_enabled(w.backups>0,egui::Button::new(tr("Restaurar", "Restore"))).on_hover_text("Cria uma cópia do último backup").clicked(){self.confirm=Some(Action::World(w.path.clone(),true));}
+                                if ui.button(tr("Mandar para amigos", "Send to friends")).clicked(){self.share_save=Some(w.folder.clone());}
+                                if ui.button(tr("Hospedar como servidor", "Host as server")).clicked(){self.host_save=Some((w.folder.clone(),w.version.clone()));}
                             });
                         }));
                     }
@@ -421,29 +422,29 @@ impl Desk {
                 ui.label("Compare os mods ativos por identificador, versão e SHA-256. O inventário exportado não inclui mundos nem caminhos pessoais.");
                 ui.horizontal_wrapped(|ui|{
                     let t=self.target.clone();
-                    if ui.button("Exportar inventário").clicked(){
+                    if ui.button(tr("Exportar inventário", "Export inventory")).clicked(){
                         if let Some(path)=rfd::FileDialog::new().set_file_name("mods.json").save_file(){
-                            self.start("Gerando inventário…",move||{
+                            self.start(tr("Gerando inventário…", "Generating inventory…"),move||{
                                 let data=packs::inventory(&t.root,&t.loader)?;
                                 storage::atomic_write(&path,&serde_json::to_vec_pretty(&data).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
-                                Ok(Reply::Done("Inventário salvo.".into()))
+                                Ok(Reply::Done(tr("Inventário salvo.", "Inventory saved.").into()))
                             });return;
                         }
                     }
-                    let other=if ui.button("Comparar com pasta").clicked(){rfd::FileDialog::new().pick_folder()}
-                    else if ui.button("Abrir inventário").clicked(){rfd::FileDialog::new().add_filter("Inventário",&["json"]).pick_file()}else{None};
+                    let other=if ui.button(tr("Comparar com pasta", "Compare with folder")).clicked(){rfd::FileDialog::new().pick_folder()}
+                    else if ui.button(tr("Abrir inventário", "Open inventory")).clicked(){rfd::FileDialog::new().add_filter(tr("Inventário", "Inventory"),&["json"]).pick_file()}else{None};
                     if let Some(path)=other{
                         self.differences=None;
-                        self.start("Comparando…",move||packs::compare(&t.root,&path,&t.loader).map(Reply::Diff));
+                        self.start(tr("Comparando…", "Comparing…"),move||packs::compare(&t.root,&path,&t.loader).map(Reply::Diff));
                     }
                 });
                 ui.horizontal_wrapped(|ui|{
-                    ui.add(egui::TextEdit::singleline(&mut self.compare_path).hint_text("Pasta do pack ou inventário JSON"));
-                    if ui.button("Comparar").clicked()&&!self.compare_path.trim().is_empty(){
+                    ui.add(egui::TextEdit::singleline(&mut self.compare_path).hint_text(tr("Pasta do pack ou inventário JSON", "Pack folder or inventory JSON")));
+                    if ui.button(tr("Comparar", "Compare")).clicked()&&!self.compare_path.trim().is_empty(){
                         let path=PathBuf::from(self.compare_path.trim());
                         let t=self.target.clone();
                         self.differences=None;
-                        self.start("Comparando…",move||packs::compare(&t.root,&path,&t.loader).map(Reply::Diff));
+                        self.start(tr("Comparando…", "Comparing…"),move||packs::compare(&t.root,&path,&t.loader).map(Reply::Diff));
                     }
                 });
                 if let Some(d)=&self.differences{
@@ -451,7 +452,7 @@ impl Desk {
                     ui.strong(format!("{} diferenças",lines.len()));
                     if !d.missing_here.is_empty(){
                         if d.local.is_none(){ui.small("A consulta envia ao Modrinth apenas os hashes dos mods faltantes.");}
-                        if ui.button("Sincronizar faltantes").clicked(){self.sync=Some(d.clone())}
+                        if ui.button(tr("Sincronizar faltantes", "Sync missing mods")).clicked(){self.sync=Some(d.clone())}
                     }
                     for s in lines{ui.label(s);}
                 }
@@ -459,13 +460,13 @@ impl Desk {
             Downloads=>{
                 if !self.missing.is_empty() {
                     ui.label(format!("Bibliotecas obrigatórias ausentes · {}",self.missing.join(", ")));
-                    if ui.button("Corrigir bibliotecas ausentes").clicked(){self.confirm=Some(Action::Repair);}
+                    if ui.button(tr("Corrigir bibliotecas ausentes", "Fix missing libraries")).clicked(){self.confirm=Some(Action::Repair);}
                     ui.separator();
                 }
-                ui.strong("Downloads desta sessão");
+                ui.strong(tr("Downloads desta sessão", "Session downloads"));
                 if let Some(a)=&self.retry {
                     ui.label(a.label());
-                    if self.failure && ui.button("Tentar novamente").clicked(){self.confirm=Some(a.clone());}
+                    if self.failure && ui.button(tr("Tentar novamente", "Try again")).clicked(){self.confirm=Some(a.clone());}
                 }
                 let downloads=crate::http::transfers();
                 if downloads.is_empty(){ui.label("Nenhuma transferência registrada ainda.");}
@@ -523,15 +524,15 @@ impl App {
         if self.view!=View::Desk{self.desk.confirm=None;}
         if let Some(file)=self.desk.dropped.clone(){
             let mut close=false;
-            egui::Window::new("Arquivo recebido").collapsible(false).anchor(egui::Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
+            egui::Window::new(tr("Arquivo recebido", "File received")).collapsible(false).anchor(egui::Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
                 ui.label(file.display().to_string());
                 ui.label("Importar como modpack ou enviar para análise no chat?");
                 ui.horizontal(|ui|{
-                    if ui.add_enabled(self.import_pack_rx.is_none(),egui::Button::new("Importar pack")).clicked(){
+                    if ui.add_enabled(self.import_pack_rx.is_none(),egui::Button::new(tr("Importar pack", "Import pack"))).clicked(){
                         self.desk.import=Some(file.clone());self.view=View::Installed;close=true;
                     }
-                    if ui.button("Anexar ao chat").clicked(){self.main_draft();self.attach_path(&file);self.view=View::Chat;close=true;}
-                    close |= ui.button("Cancelar").clicked();
+                    if ui.button(tr("Anexar ao chat", "Attach to chat")).clicked(){self.main_draft();self.attach_path(&file);self.view=View::Chat;close=true;}
+                    close |= ui.button(tr("Cancelar", "Cancel")).clicked();
                 });
             });
             if close{self.desk.dropped=None;}
@@ -574,13 +575,13 @@ impl App {
         let last=self.detection.as_ref().unwrap().profiles.iter().map(Target::from).find(|t|t.path()==self.settings.last_pack);
         if last.is_none() {
             ui.horizontal_wrapped(|ui|{
-                if ui.button("Importar pack").clicked(){
+                if ui.button(tr("Importar pack", "Import pack")).clicked(){
                     if let Some(file)=rfd::FileDialog::new().add_filter("Modpacks",&["mrpack","zip"]).pick_file(){
                         self.desk.dropped=Some(file);
                     }
                 }
-                if ui.button("Localizar instalação").clicked(){self.desk.pick_folder=true;self.view=View::Installed;}
-                if ui.button("Adicionar mods").clicked(){let t=self.active_target(); self.open_catalog(t,String::new(),false);}
+                if ui.button(tr("Localizar instalação", "Locate installation")).clicked(){self.desk.pick_folder=true;self.view=View::Installed;}
+                if ui.button(tr("Adicionar mods", "Add mods")).clicked(){let t=self.active_target(); self.open_catalog(t,String::new(),false);}
             });
             ui.add_space(10.0);
         }
@@ -588,9 +589,9 @@ impl App {
             card(ui,p,|ui|{
                 ui.horizontal_wrapped(|ui|{
                     ui.strong(format!("Continuar · {}",t.name));
-                    if ui.button("Jogar").clicked(){self.desk.go(t.clone(),Diagnose,None);self.view=View::Desk;}
-                    if ui.button("+ Adicionar mods").clicked(){self.open_catalog(Some(t.clone()),String::new(),false);}
-                    if ui.button("Diagnosticar").clicked(){self.desk.go(t.clone(),Diagnose,None);self.view=View::Desk;}
+                    if ui.button(tr("Jogar", "Play")).clicked(){self.desk.go(t.clone(),Diagnose,None);self.view=View::Desk;}
+                    if ui.button(tr("+ Adicionar mods", "+ Add mods")).clicked(){self.open_catalog(Some(t.clone()),String::new(),false);}
+                    if ui.button(tr("Diagnosticar", "Diagnose")).clicked(){self.desk.go(t.clone(),Diagnose,None);self.view=View::Desk;}
                 });
             });
             ui.add_space(10.0);
@@ -613,7 +614,7 @@ impl App {
             ui.set_max_width(ui.available_width().min(1060.0));
             ui.spacing_mut().item_spacing=Vec2::new(8.0,8.0);
             ui.add_space(15.0);
-            if d.trial.is_some() && !busy && ui.button("← Informar o resultado do teste").clicked(){
+            if d.trial.is_some() && !busy && ui.button(tr("← Informar o resultado do teste", "← Report test result")).clicked(){
                 let (parent,candidates,disabled,path)=d.trial.take().unwrap();
                 d.go(parent,Diagnose,None);
                 d.split=candidates;d.group=disabled;d.copy=Some(path);
@@ -632,7 +633,7 @@ impl App {
                     ui.vertical(|ui|{
                         ui.add_enabled_ui(!busy && d.confirm.is_none(),|ui|{
                             egui::ComboBox::from_id_salt("desk_pack").width(ui.available_width().min(460.0)).truncate()
-                                .selected_text(RichText::new(if t.name.is_empty(){"Selecione um modpack"}else{&t.name}).strong().size(18.0)).show_ui(ui,|ui|{
+                                .selected_text(RichText::new(if t.name.is_empty(){tr("Selecione um modpack", "Select a modpack")}else{&t.name}).strong().size(18.0)).show_ui(ui,|ui|{
                                 for entry in targets {
                                     if ui.selectable_label(entry.root==t.root,format!("{} · {}",entry.name,entry.path())).clicked(){
                                         d.go(entry,d.tab,d.log.clone());
@@ -645,22 +646,22 @@ impl App {
                     });
                 });
                 ui.horizontal_wrapped(|ui|{
-                    if ui.add(pill("Meus modpacks",false)).clicked(){open=Some(t.clone());}
-                    let play=if d.report.as_ref().is_some_and(|r|!r.health.issues.is_empty()){"Jogar mesmo assim"}else{"Jogar"};
+                    if ui.add(pill(tr("Meus modpacks", "My modpacks"),false)).clicked(){open=Some(t.clone());}
+                    let play=if d.report.as_ref().is_some_and(|r|!r.health.issues.is_empty()){tr("Jogar mesmo assim", "Play anyway")}else{tr("Jogar", "Play")};
                     if ui.add_enabled(ready && self.launch_rx.is_none(),pill(play,true)).clicked(){launch=true;}
-                    if ui.add_enabled(ready,pill("Duplicar modpack",false)).clicked(){
-                        if let Some(parent)=rfd::FileDialog::new().set_title("Onde criar a cópia?").pick_folder(){d.confirm=Some(Action::Copy(parent,BTreeSet::new()));}
+                    if ui.add_enabled(ready,pill(tr("Duplicar modpack", "Duplicate modpack"),false)).clicked(){
+                        if let Some(parent)=rfd::FileDialog::new().set_title(tr("Onde criar a cópia?", "Where should the copy go?")).pick_folder(){d.confirm=Some(Action::Copy(parent,BTreeSet::new()));}
                     }
                     if let Some(path)=&d.copy {
-                        if ui.button("Abrir cópia").clicked(){open=Some(Target{root:path.clone(),name:"Cópia".into(),..t.clone()});}
+                        if ui.button(tr("Abrir cópia", "Open copy")).clicked(){open=Some(Target{root:path.clone(),name:tr("Cópia", "Copy").into(),..t.clone()});}
                     }
-                    if ui.add_enabled(ready,pill("+ Adicionar mods",true)).clicked(){self.open_catalog(Some(t.clone()),String::new(),false);}
+                    if ui.add_enabled(ready,pill(tr("+ Adicionar mods", "+ Add mods"),true)).clicked(){self.open_catalog(Some(t.clone()),String::new(),false);}
                 });
             });
             egui::Frame::new().fill(p.soft).corner_radius(12).inner_margin(6).show(ui,|ui|{
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui|{
-                    for (tab,label) in [(Diagnose,"Diagnóstico"),(Memory,"Memória e ajustes"),(History,"Alterações"),(Worlds,"Mundos"),(Compare,"Comparar"),(Downloads,"Downloads")]{
+                    for (tab,label) in [(Diagnose,tr("Diagnóstico", "Diagnostics")),(Memory,tr("Memória e ajustes", "Memory and settings")),(History,tr("Alterações", "Changes")),(Worlds,tr("Mundos", "Worlds")),(Compare,tr("Comparar", "Compare")),(Downloads,"Downloads")]{
                         if ui.add_enabled(d.confirm.is_none()&&(!busy||tab==Downloads),pill(label,d.tab==tab)).clicked(){d.switch(tab);}
                     }
                 });
@@ -675,9 +676,9 @@ impl App {
             if t.root!=d.target.root {return;}
             if busy && d.tab==Diagnose{
                 card(ui,&p,|ui|{
-                    ui.strong("Verificação antes de jogar");
-                    ui.label("Lendo os mods ativos, procurando bibliotecas ausentes e conferindo os registros de erro.");
-                    ui.small("Pode navegar para outra página enquanto o diagnóstico termina.");
+                    ui.strong(tr("Verificação antes de jogar", "Pre-launch check"));
+                    ui.label(tr("Lendo os mods ativos, procurando bibliotecas ausentes e conferindo os registros de erro.", "Checking active mods, missing libraries and error logs."));
+                    ui.small(tr("Pode navegar para outra página enquanto o diagnóstico termina.", "You can switch pages while diagnostics run."));
                 });
                 return;
             }
@@ -692,7 +693,7 @@ impl App {
             let env=minecraft::resolve_env(&self.prefs());
             let root=d.target.path();
             d.zip_folder=None;
-            d.start("Preparando o ZIP do mundo…",move||{
+            d.start(tr("Preparando o ZIP do mundo…", "Preparing world ZIP…"),move||{
                 let v=crate::share::share_world(&env,&serde_json::json!({"source_dir":root,"world":world}),&|_|{})?;
                 Ok(Reply::Shared(v["file"].as_str().unwrap_or_default().into(),v["folder"].as_str().unwrap_or_default().into()))
             });

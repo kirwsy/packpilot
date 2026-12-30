@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use super::desk::Target;
 use crate::{
     packs::{self, Plan},
@@ -27,6 +28,11 @@ pub(super) struct Kits {
     failed: bool,
 }
 impl Kits {
+    pub(super) fn dismiss(&mut self) -> bool {
+        if !self.open { return false; }
+        if self.worker.is_none() { self.open = false; }
+        true
+    }
     pub fn open(&mut self, target: Option<Target>, pending: Option<CollectionMod>) {
         *self = Self {
             open: true,
@@ -49,7 +55,7 @@ impl Kits {
             sync: true,
             ..Default::default()
         };
-        self.start("Conferindo mods faltantes…", move || {
+        self.start(tr("Conferindo mods faltantes…", "Checking for missing mods…"), move || {
             Plan::sync(&t.root, d).map(Reply::Review)
         })
     }
@@ -64,7 +70,7 @@ impl Kits {
     fn save(&mut self) -> bool {
         match storage::save_collections(&self.all) {
             Ok(()) => {
-                self.status = "Coleções salvas.".into();
+                self.status = tr("Coleções salvas.", "Collections saved.").into();
                 true
             }
             Err(e) => {
@@ -81,7 +87,7 @@ impl Kits {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 return false;
             }
-            Err(_) => Err("Operação interrompida.".into()),
+            Err(_) => Err(tr("Operação interrompida.", "Operation interrupted.").into()),
         };
         self.worker = None;
         match r {
@@ -114,9 +120,9 @@ impl Kits {
         egui::Modal::new(egui::Id::new("pack_kits")).show(ctx, |ui| {
             ui.set_width((ctx.screen_rect().width() - 70.).clamp(270., 575.));
             ui.heading(if self.sync {
-                "Sincronizar faltantes"
+                tr("Sincronizar faltantes", "Sync missing mods")
             } else {
-                "Coleções"
+                tr("Coleções", "Collections")
             });
             if let Some(t) = &self.target {
                 ui.strong(format!("{} · Minecraft {} · {}", t.name, t.mc, t.loader));
@@ -138,7 +144,7 @@ impl Kits {
                     }
                 });
             ui.separator();
-            if self.worker.is_none() && ui.button("Fechar").clicked() {
+            if self.worker.is_none() && ui.button(tr("Fechar", "Close")).clicked() {
                 self.open = false
             }
         });
@@ -151,7 +157,7 @@ impl Kits {
             "Um backup será criado antes da instalação. Os arquivos existentes serão mantidos.",
         );
         if p.items.iter().any(|c| c.entry.client) {
-            ui.checkbox(&mut p.clients, "Incluir mods só cliente");
+            ui.checkbox(&mut p.clients, tr("Incluir mods só cliente", "Include client-only mods"));
         }
         for c in &mut p.items {
             let client = c.entry.client;
@@ -162,7 +168,7 @@ impl Kits {
                     format!(
                         "{}{}",
                         c.entry.name,
-                        if client { " · só cliente" } else { "" }
+                        if client { tr(" · só cliente", " · client only") } else { "" }
                     ),
                 ),
             );
@@ -180,21 +186,21 @@ impl Kits {
         {
             let t = self.target.clone().unwrap();
             let p = self.plan.take().unwrap();
-            self.start("Verificando e instalando mods…", move || {
+            self.start(tr("Verificando e instalando mods…", "Checking and installing mods…"), move || {
                 p.apply(&t.root, &t.loader).map(Reply::Done)
             });
-        } else if ui.button("Cancelar").clicked() {
+        } else if ui.button(tr("Cancelar", "Cancel")).clicked() {
             self.plan = None;
             self.open = !self.sync;
         }
     }
     fn manage(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.add(TextEdit::singleline(&mut self.name).hint_text("Nome da nova coleção"));
+            ui.add(TextEdit::singleline(&mut self.name).hint_text(tr("Nome da nova coleção", "New collection name")));
             if ui
                 .add_enabled(
                     !self.name.trim().is_empty(),
-                    egui::Button::new("Criar coleção"),
+                    egui::Button::new(tr("Criar coleção", "Create collection")),
                 )
                 .clicked()
             {
@@ -237,19 +243,19 @@ impl Kits {
         ui.separator();
         let kit = &mut self.all[self.index];
         ui.text_edit_singleline(&mut kit.name);
-        ui.add(TextEdit::singleline(&mut kit.description).hint_text("Descrição"));
+        ui.add(TextEdit::singleline(&mut kit.description).hint_text(tr("Descrição", "Description")));
         let mut remove = None;
         for (i, m) in kit.items.iter_mut().enumerate() {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(&m.title);
                 ui.small(format!("{} · {}", m.source, m.project));
-                if ui.small_button("Remover").clicked() {
+                if ui.small_button(tr("Remover", "Remove")).clicked() {
                     remove = Some(i)
                 }
             });
             ui.add(
                 TextEdit::singleline(m.note.get_or_insert_with(String::new))
-                    .hint_text("Observação opcional"),
+                    .hint_text(tr("Observação opcional", "Optional note")),
             );
         }
         if let Some(i) = remove {
@@ -257,14 +263,14 @@ impl Kits {
             self.save();
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Salvar edição").clicked() {
+            if ui.button(tr("Salvar edição", "Save changes")).clicked() {
                 self.save();
             }
             if ui
                 .button(if self.delete {
-                    "Confirmar exclusão"
+                    tr("Confirmar exclusão", "Confirm deletion")
                 } else {
-                    "Excluir coleção"
+                    tr("Excluir coleção", "Delete collection")
                 })
                 .clicked()
             {
@@ -287,7 +293,7 @@ impl Kits {
                 "Para identificar mods instalados, o Packpilot consulta os hashes no Modrinth.",
             );
             if ui
-                .button("Adicionar mods deste pack")
+                .button(tr("Adicionar mods deste pack", "Add mods from this pack"))
                 .on_hover_text("Consulta os hashes dos mods ativos no Modrinth.")
                 .clicked()
             {
@@ -297,12 +303,12 @@ impl Kits {
             } else if ui
                 .add_enabled(
                     !self.all[self.index].items.is_empty(),
-                    egui::Button::new("Aplicar neste pack"),
+                    egui::Button::new(tr("Aplicar neste pack", "Apply to this pack")),
                 )
                 .clicked()
             {
                 let kit = self.all[self.index].clone();
-                self.start("Buscando versões compatíveis…", move || {
+                self.start(tr("Buscando versões compatíveis…", "Finding compatible versions…"), move || {
                     packs::collection_plan(&t.root, &t.mc, &t.loader, kit).map(Reply::Review)
                 });
             }

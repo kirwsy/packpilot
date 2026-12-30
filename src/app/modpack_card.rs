@@ -210,7 +210,7 @@ impl App {
                         let now = ui.input(|i| i.time);
                         let copied_at = ui.data(|d| d.get_temp::<f64>(copy_id));
                         let recently_copied = copied_at.map(|ts| now - ts < 2.0).unwrap_or(false);
-                        let copy_lbl = if recently_copied { "Copiado ✔" } else { "Copiar" };
+                        let copy_lbl = if recently_copied { tr("Copiado ✔", "Copied ✔") } else { tr("Copiar", "Copy") };
                         let copy_col = if recently_copied { p.accent } else { p.muted };
                         ui.horizontal(|ui| {
                         if ui.add(egui::Button::new(RichText::new(copy_lbl).size(11.5).color(copy_col)).frame(false))
@@ -220,7 +220,7 @@ impl App {
                             ui.ctx().copy_text(t.clone());
                             ui.data_mut(|d| d.insert_temp(copy_id, now));
                         }
-                        if self.running.is_none() && ui.add(egui::Button::new(RichText::new("Regenerar").size(11.5).color(p.muted)).frame(false)).on_hover_text("Reenviar a pergunta e substituir as respostas seguintes. Alterações no modpack serão mantidas.").clicked(){
+                        if self.running.is_none() && ui.add(egui::Button::new(RichText::new(tr("Regenerar", "Regenerate")).size(11.5).color(p.muted)).frame(false)).on_hover_text(tr("Reenviar a pergunta e substituir as respostas seguintes. Alterações no modpack serão mantidas.", "Resend this question and replace subsequent replies. Modpack changes will be kept.")).clicked(){
                             *replay=Some((idx,None));
                         }
                         });
@@ -535,13 +535,13 @@ impl App {
                                 }
                             }
                             if preview.source == "Instalado" {
-                                let play_btn = egui::Button::new(RichText::new("▶ Jogar").strong().size(12.0).color(p.on_accent))
+                                let play_btn = egui::Button::new(RichText::new(tr("▶ Jogar", "▶ Play")).strong().size(12.0).color(p.on_accent))
                                     .fill(p.accent)
                                     .corner_radius(7);
                                 if ui.add_enabled(idle, play_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     quick_prompt = Some(format!("Abra o modpack {} no meu launcher para eu jogar", preview.title));
                                 }
-                                let health_btn = egui::Button::new(RichText::new("Verificar saúde e FPS").size(12.0).color(p.text))
+                                let health_btn = egui::Button::new(RichText::new(tr("Verificar saúde e FPS", "Check health and FPS")).size(12.0).color(p.text))
                                     .fill(p.accent_bg)
                                     .stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.45)))
                                     .corner_radius(7);
@@ -556,7 +556,7 @@ impl App {
                                     quick_prompt = Some(format!("Exporte o modpack {} para .mrpack", preview.title));
                                 }
                             } else if preview.source == "Modrinth" || preview.source == ".mrpack" || preview.source == "CurseForge" {
-                                let install_btn = egui::Button::new(RichText::new("Instalar este modpack").size(12.0).color(p.text))
+                                let install_btn = egui::Button::new(RichText::new(tr("Instalar este modpack", "Install this modpack")).size(12.0).color(p.text))
                                     .fill(p.accent_bg)
                                     .stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.45)))
                                     .corner_radius(7);
@@ -586,9 +586,9 @@ impl App {
                                     ("", "Todos"),
                                     ("mod", "Mods"),
                                     ("shader", "Shaders"),
-                                    ("resourcepack", "Texturas"),
-                                    ("quest", "Missões"),
-                                    ("library", "Bibliotecas"),
+                                    ("resourcepack", tr("Texturas", "Textures")),
+                                    ("quest", tr("Missões", "Quests")),
+                                    ("library", tr("Bibliotecas", "Libraries")),
                                 ];
                                 for (tid, tlabel) in tab_defs {
                                     let count = if tid.is_empty() {
@@ -614,7 +614,7 @@ impl App {
                             ui.horizontal_wrapped(|ui| {
                                 ui.add(
                                     egui::TextEdit::singleline(filter)
-                                        .hint_text("Filtrar mods, shaders ou texturas…")
+                                        .hint_text(tr("Filtrar mods, shaders ou texturas…", "Filter mods, shaders or textures…"))
                                         .desired_width(280.0),
                                 );
                                 if !filter.is_empty() && ui.button("Limpar busca").clicked() {
@@ -659,8 +659,8 @@ impl App {
                                                 ui.horizontal_top(|ui| {
                                                     let kind_label = match entry.kind.as_str() {
                                                         "shader" => "Shader",
-                                                        "resourcepack" => "Textura",
-                                                        "quest" => "Missões",
+                                                        "resourcepack" => tr("Textura", "Texture"),
+                                                        "quest" => tr("Missões", "Quests"),
                                                         "library" => "Lib",
                                                         _ => "Mod",
                                                     };

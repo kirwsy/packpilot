@@ -13,7 +13,7 @@ impl App {
             }
         }
         if m.is_empty() {
-            "Padrão da conta".to_string()
+            tr("Padrão da conta", "Account default").to_string()
         } else {
             m.to_string()
         }
@@ -65,14 +65,28 @@ impl App {
                 ui.vertical(|ui| {
                     ui.set_width(width);
                     ui.add_space(12.0);
-                    ui.heading(RichText::new("Configurações").strong());
+                    ui.heading(RichText::new(tr("Configurações", "Settings")).strong());
+                    card(ui, &p, |ui| {
+                        ui.label(RichText::new("Idioma / Language").strong().size(17.0));
+                        ui.horizontal_wrapped(|ui| {
+                            for (pref, name) in [("", "Automático / Auto"), ("pt-BR", "Português (Brasil)"), ("en", "English")] {
+                                ui.radio_value(&mut self.settings.language, pref.to_owned(), name);
+                            }
+                        });
+                        ui.add_space(10.0);
+                        ui.label(RichText::new(tr("Aparência", "Appearance")).strong().size(17.0));
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut self.settings.dark, true, tr("Escuro", "Dark"));
+                            ui.radio_value(&mut self.settings.dark, false, tr("Claro", "Light"));
+                        });
+                    });
                     preferences::memory(ui);
                     ui.add_space(6.0);
                     card(ui, &p, |ui| {
-                        ui.label(RichText::new("Sua IA").strong().size(17.0));
+                        ui.label(RichText::new(tr("Sua IA", "Your AI")).strong().size(17.0));
                         ui.label(
                             RichText::new(
-                                "Escolha um provedor instalado no computador, uma chave de API ou um modelo local.",
+                                tr("Escolha um provedor instalado no computador, uma chave de API ou um modelo local.", "Choose an installed provider, an API key or a local model."),
                             )
                             .color(p.muted),
                         );
@@ -87,7 +101,7 @@ impl App {
                                 ui.horizontal(|ui| {
                                     let cli_active = !self.settings_api_tab;
                                     let b1 = egui::Button::new(
-                                        RichText::new("Provedores via CLI")
+                                        RichText::new(tr("Provedores via CLI", "CLI providers"))
                                             .size(13.5)
                                             .strong()
                                             .color(if cli_active { p.on_accent } else { p.text }),
@@ -100,7 +114,7 @@ impl App {
                                     }
                                     let api_active = self.settings_api_tab;
                                     let b2 = egui::Button::new(
-                                        RichText::new("Chave de API / IA local")
+                                        RichText::new(tr("Chave de API / IA local", "API key / Local AI"))
                                             .size(13.5)
                                             .strong()
                                             .color(if api_active { p.on_accent } else { p.text }),
@@ -124,12 +138,12 @@ impl App {
                         ui.add_space(10.0);
                         ui.separator();
                         ui.add_space(6.0);
-                        ui.label(RichText::new("Favoritos (troca rápida na conversa)").strong().size(14.5));
+                        ui.label(RichText::new(tr("Favoritos (troca rápida na conversa)", "Favorites (quick switch in chat)")).strong().size(14.5));
                         ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut self.fav_name_input).hint_text("apelido (ex.: Forte p/ missões, Rápido local)").desired_width(270.0));
-                            if ui.add_enabled(self.ai_ready_live(), egui::Button::new("★  Salvar IA atual como favorito")).clicked() {
+                            ui.add(egui::TextEdit::singleline(&mut self.fav_name_input).hint_text(tr("apelido (ex.: Forte p/ missões, Rápido local)", "nickname (e.g. Quest writer, Fast local)")).desired_width(270.0));
+                            if ui.add_enabled(self.ai_ready_live(), egui::Button::new(tr("★  Salvar IA atual como favorito", "★  Save current AI as favorite"))).clicked() {
                                 let c = self.settings.current();
-                                let model_label = if c.model.trim().is_empty() { "Padrão" } else { c.model.trim() };
+                                let model_label = if c.model.trim().is_empty() { tr("Padrão", "Default") } else { c.model.trim() };
                                 let label = if self.fav_name_input.trim().is_empty() {
                                     format!("{} · {}", storage::preset(&self.settings.provider).label, model_label)
                                 } else {
@@ -146,9 +160,9 @@ impl App {
                         let mut del_fav: Option<usize> = None;
                         for (i, fav) in self.settings.favorites.iter().enumerate() {
                             ui.horizontal(|ui| {
-                                let m = if fav.model.is_empty() { "Padrão" } else { &fav.model };
+                                let m = if fav.model.is_empty() { tr("Padrão", "Default") } else { &fav.model };
                                 ui.label(RichText::new(format!("★ {} — {} ({})", fav.name, storage::preset(&fav.provider).label, m)).size(13.0));
-                                if ui.small_button("Usar").clicked() {
+                                if ui.small_button(tr("Usar", "Use")).clicked() {
                                     apply_fav = Some(fav.clone());
                                 }
                                 if ui.small_button("✖").clicked() {
@@ -172,20 +186,20 @@ impl App {
                         egui::Grid::new("mc_grid").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
                             ui.label("Launcher");
                             let txt = match self.settings.launcher.as_str() {
-                                "official" => "Launcher oficial",
+                                "official" => tr("Launcher oficial", "Official launcher"),
                                 "prism" => "Prism Launcher",
-                                _ => "Automático",
+                                _ => tr("Automático", "Automatic"),
                             };
                             egui::ComboBox::from_id_salt("launcher").selected_text(txt).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.settings.launcher, "auto".to_string(), "Automático");
-                                ui.selectable_value(&mut self.settings.launcher, "official".to_string(), "Launcher oficial");
+                                ui.selectable_value(&mut self.settings.launcher, "auto".to_string(), tr("Automático", "Automatic"));
+                                ui.selectable_value(&mut self.settings.launcher, "official".to_string(), tr("Launcher oficial", "Official launcher"));
                                 ui.selectable_value(&mut self.settings.launcher, "prism".to_string(), "Prism Launcher");
                             });
                             ui.end_row();
-                            ui.label("Pasta .minecraft");
+                            ui.label(tr("Pasta .minecraft", ".minecraft folder"));
                             ui.add(egui::TextEdit::singleline(&mut self.settings.minecraft_dir).hint_text(minecraft::default_official_dir().to_string_lossy()).desired_width(420.0));
                             ui.end_row();
-                            ui.label("Pasta do Prism");
+                            ui.label(tr("Pasta do Prism", "Prism folder"));
                             ui.add(egui::TextEdit::singleline(&mut self.settings.prism_dir).hint_text(minecraft::default_prism_dir().to_string_lossy()).desired_width(420.0));
                             ui.end_row();
                         });
@@ -193,7 +207,7 @@ impl App {
                         let ok = found["exists"].as_bool() == Some(true);
                         ui.label(
                             RichText::new(if ok {
-                                format!("Usando: {} ({})", found["minecraftDir"].as_str().unwrap_or(""), found["launcher"].as_str().unwrap_or(""))
+                                crate::i18n::fmt!("Usando: {} ({})", "Using: {} ({})", found["minecraftDir"].as_str().unwrap_or(""), found["launcher"].as_str().unwrap_or(""))
                             } else {
                                 "Não encontrei o Minecraft nessa pasta. Abra o launcher e jogue uma vez, ou escolha a pasta acima.".to_string()
                             })
@@ -202,13 +216,6 @@ impl App {
                         );
                     });
                     ui.add_space(12.0);
-                    card(ui, &p, |ui| {
-                        ui.label(RichText::new("Aparência").strong().size(17.0));
-                        ui.horizontal(|ui| {
-                            ui.radio_value(&mut self.settings.dark, true, "Escuro");
-                            ui.radio_value(&mut self.settings.dark, false, "Claro");
-                        });
-                    });
                     ui.add_space(24.0);
                 });
             });
@@ -218,10 +225,10 @@ impl App {
     fn settings_cli_tab(&mut self, ui: &mut egui::Ui, p: &Palette) {
         // Header row: "Conectados" + refresh
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Conectados").strong().size(15.5));
+            ui.label(RichText::new(tr("Conectados", "Connected")).strong().size(15.5));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let probing = self.cli_probe_rx.is_some();
-                if ui.add_enabled(!probing, egui::Button::new("⟳  Verificar")).clicked() {
+                if ui.add_enabled(!probing, egui::Button::new(tr("⟳  Verificar", "⟳  Check"))).clicked() {
                     self.trigger_cli_probe();
                 }
                 if probing {
@@ -242,7 +249,7 @@ impl App {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.cli_search)
                         .frame(false)
-                        .hint_text(RichText::new("Buscar provedor…").color(p.muted))
+                        .hint_text(RichText::new(tr("Buscar provedor…", "Search providers…")).color(p.muted))
                         .desired_width((search_w - 24.0).max(160.0)),
                 );
             });
@@ -268,7 +275,7 @@ impl App {
             .show(ui, |ui| {
                 if matching.is_empty() {
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Nenhum provedor encontrado para essa busca.").color(p.muted));
+                    ui.label(RichText::new(tr("Nenhum provedor encontrado para essa busca.", "No matching providers.")).color(p.muted));
                     ui.add_space(8.0);
                 }
                 for (idx, spec) in matching.iter().enumerate() {
@@ -277,7 +284,7 @@ impl App {
                     let logged = st.map(|s| s.logged_in).unwrap_or(false);
                     let subtitle = match st {
                         Some(s) => s.account.clone(),
-                        None => "Verificando neste computador…".into(),
+                        None => tr("Verificando neste computador…", "Checking this computer…").into(),
                     };
                     let is_selected = self.cli_selected == spec.id;
                     let is_active = self.settings.provider == spec.id;
@@ -311,7 +318,7 @@ impl App {
                     shell::bold(painter, title_pos, title_galley.clone(), p.text);
 
                     if is_active {
-                        let tag = painter.layout_no_wrap("Em uso".into(), medium_font(ui.ctx(), 11.0), p.on_accent);
+                        let tag = painter.layout_no_wrap(tr("Em uso", "In use").into(), medium_font(ui.ctx(), 11.0), p.on_accent);
                         let tr = egui::Rect::from_min_size(
                             egui::pos2(title_pos.x + title_galley.size().x + 8.0, rect.min.y + 5.0),
                             Vec2::new(tag.size().x + 12.0, 16.0),
@@ -391,14 +398,14 @@ impl App {
                                     .corner_radius(CornerRadius::same(8))
                                     .inner_margin(egui::Margin::symmetric(9, 3))
                                     .show(ui, |ui| {
-                                        ui.label(RichText::new("✔  Em uso nas conversas").size(12.0).strong().color(p.accent));
+                                        ui.label(RichText::new(tr("✔  Em uso nas conversas", "✔  Used in chats")).size(12.0).strong().color(p.accent));
                                     });
                             } else {
-                                let use_btn = egui::Button::new(RichText::new("Usar nas conversas").color(p.on_accent).strong())
+                                let use_btn = egui::Button::new(RichText::new(tr("Usar nas conversas", "Use in chats")).color(p.on_accent).strong())
                                     .fill(p.accent);
-                                if ui.add_enabled(installed, use_btn).on_disabled_hover_text("Instale o CLI abaixo antes de usar.").clicked() {
+                                if ui.add_enabled(installed, use_btn).on_disabled_hover_text(tr("Instale o CLI abaixo antes de usar.", "Install the CLI below first.")).clicked() {
                                     self.settings.provider = spec.id.to_string();
-                                    self.status = Some((true, format!("Agora as conversas usam {} (via CLI).", spec.label)));
+                                    self.status = Some((true, crate::i18n::fmt!("Agora as conversas usam {} (via CLI).", "Chats now use {} (via CLI).", spec.label)));
                                 }
                             }
                         });
@@ -421,13 +428,13 @@ impl App {
                         .map(|m| m.label.clone())
                         .unwrap_or_else(|| {
                             if entry.model.trim().is_empty() {
-                                active_opt.map(|m| m.label.clone()).unwrap_or_else(|| "Padrão da conta".to_string())
+                                active_opt.map(|m| m.label.clone()).unwrap_or_else(|| tr("Padrão da conta", "Account default").to_string())
                             } else {
                                 entry.model.clone()
                             }
                         });
                     hrow(ui, |ui| {
-                        ui.label(RichText::new("Modelo").size(13.0).color(p.muted));
+                        ui.label(RichText::new(tr("Modelo", "Model")).size(13.0).color(p.muted));
                         egui::ComboBox::from_id_salt(("cli_model", spec.id))
                             .width(195.0)
                             .selected_text(cur_label)
@@ -437,16 +444,16 @@ impl App {
                                 }
                             });
                         ui.add_space(8.0);
-                        ui.label(RichText::new("Esforço").size(13.0).color(p.muted));
+                        ui.label(RichText::new(tr("Esforço", "Effort")).size(13.0).color(p.muted));
                         let eff_opts = crate::cli::model_effort_options(spec.id, active_opt);
                         if eff_opts.is_empty() {
-                            ui.label(RichText::new("Não se aplica").size(12.5).color(p.muted));
+                            ui.label(RichText::new(tr("Não se aplica", "Not applicable")).size(12.5).color(p.muted));
                         } else {
                             let eff_cur = eff_opts
                                 .iter()
                                 .find(|(k, _)| k == entry.effort.trim())
                                 .map(|(_, v)| v.as_str())
-                                .unwrap_or("Padrão");
+                                .unwrap_or(tr("Padrão", "Default"));
                             egui::ComboBox::from_id_salt(("cli_effort", spec.id))
                                 .width(126.0)
                                 .selected_text(eff_cur)
@@ -462,10 +469,10 @@ impl App {
                     // Connect / Test actions
                     let busy = self.test_rx.is_some() || self.cli_update_rx.is_some();
                     ui.horizontal(|ui| {
-                        let login_label = if logged { "Trocar conta / entrar de novo" } else { "Conectar conta" };
+                        let login_label = if logged { tr("Trocar conta / entrar de novo", "Switch account / sign in again") } else { tr("Conectar conta", "Connect account") };
                         if ui
                             .add_enabled(installed, egui::Button::new(login_label))
-                            .on_disabled_hover_text("Instale o CLI primeiro usando o botão no Runtime abaixo.")
+                            .on_disabled_hover_text(tr("Instale o CLI primeiro usando o botão no Runtime abaixo.", "Install the CLI using the button under Runtime first."))
                             .clicked()
                         {
                             match crate::cli::launch_login(spec.id) {
@@ -479,7 +486,7 @@ impl App {
                             }
                         }
 
-                        let test_btn = egui::Button::new(RichText::new("Testar conexão").color(p.on_accent)).fill(p.accent);
+                        let test_btn = egui::Button::new(RichText::new(tr("Testar conexão", "Test connection")).color(p.on_accent)).fill(p.accent);
                         if ui.add_enabled(installed && !busy, test_btn).clicked() {
                             let saved = self.settings.providers.get(spec.id);
                             let cfg = AiConfig {
@@ -498,7 +505,7 @@ impl App {
                                 let _ = tx.send(r);
                             });
                             self.test_rx = Some(rx);
-                            self.status = Some((true, format!("Testando {}…", spec.label)));
+                            self.status = Some((true, crate::i18n::fmt!("Testando {}…", "Testing {}…", spec.label)));
                         }
                         if busy {
                             ui.add(egui::Spinner::new().size(16.0).color(p.accent));
@@ -525,23 +532,23 @@ impl App {
                     // Row 1: Version + Buscar atualizações / Instalar CLI
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.label(RichText::new("Versão").strong().size(13.5));
+                            ui.label(RichText::new(tr("Versão", "Version")).strong().size(13.5));
                             let ver_txt = if st.is_none() {
-                                "Verificando…".to_string()
+                                tr("Verificando…", "Checking…").to_string()
                             } else if installed {
                                 if version_str.is_empty() {
-                                    "Instalado neste computador".to_string()
+                                    tr("Instalado neste computador", "Installed on this computer").to_string()
                                 } else {
                                     format!("{version_str}  ·  {}", spec.npm_pkg)
                                 }
                             } else {
-                                format!("Não instalado  ·  pacote {}", spec.npm_pkg)
+                                crate::i18n::fmt!("Não instalado  ·  pacote {}", "Not installed  ·  package {}", spec.npm_pkg)
                             };
                             ui.label(RichText::new(ver_txt).size(12.5).color(p.muted));
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let updating = self.cli_update_rx.is_some();
-                            let btn_txt = if installed { "Buscar atualizações" } else { "Instalar CLI" };
+                            let btn_txt = if installed { tr("Buscar atualizações", "Check for updates") } else { tr("Instalar CLI", "Install CLI") };
                             let btn = if installed {
                                 egui::Button::new(btn_txt)
                             } else {
@@ -567,14 +574,14 @@ impl App {
                     // Row 2: Reiniciar (re-check installed CLIs and account sessions)
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.label(RichText::new("Reiniciar").strong().size(13.5));
-                            ui.label(RichText::new("Recarrega a versão e o login dos provedores instalados").size(12.5).color(p.muted));
+                            ui.label(RichText::new(tr("Reiniciar", "Restart")).strong().size(13.5));
+                            ui.label(RichText::new(tr("Recarrega a versão e o login dos provedores instalados", "Refresh version and login for installed providers")).size(12.5).color(p.muted));
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let probing = self.cli_probe_rx.is_some();
-                            if ui.add_enabled(!probing, egui::Button::new("Reiniciar")).clicked() {
+                            if ui.add_enabled(!probing, egui::Button::new(tr("Reiniciar", "Restart"))).clicked() {
                                 self.trigger_cli_probe();
-                                self.status = Some((true, "Recarregando status dos provedores CLI…".into()));
+                                self.status = Some((true, tr("Recarregando status dos provedores CLI…", "Refreshing CLI provider status…").into()));
                             }
                         });
                     });
@@ -613,7 +620,7 @@ impl App {
 
         let mut editing_url = false;
         egui::Grid::new("ai_grid").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
-            ui.label("Serviço");
+            ui.label(tr("Serviço", "Service"));
             let before = self.settings.provider.clone();
             egui::ComboBox::from_id_salt("provider")
                 .width(330.0)
@@ -634,12 +641,12 @@ impl App {
             ui.end_row();
             let show_key = self.show_key;
             let cfg = self.settings.current_mut();
-            ui.label("Endereço");
+            ui.label(tr("Endereço", "Address"));
             editing_url = ui.add(egui::TextEdit::singleline(&mut cfg.base_url).desired_width(420.0)).has_focus();
             ui.end_row();
-            ui.label("Chave da API");
+            ui.label(tr("Chave da API", "API key"));
             ui.horizontal(|ui| {
-                let hint = if preset.needs_key { "cole a sua chave aqui" } else { "não precisa (deixe vazio)" };
+                let hint = if preset.needs_key { tr("cole a sua chave aqui", "paste your key here") } else { tr("não precisa (deixe vazio)", "optional (leave blank)") };
                 ui.add(egui::TextEdit::singleline(&mut cfg.api_key).password(!show_key).hint_text(hint).desired_width(330.0));
                 if ui.small_button(if show_key { "esconder" } else { "mostrar" }).clicked() {
                     self.show_key = !show_key;
@@ -647,13 +654,13 @@ impl App {
             });
             ui.end_row();
             let cfg = self.settings.current_mut();
-            ui.label("Modelo");
+            ui.label(tr("Modelo", "Model"));
             ui.add(egui::TextEdit::singleline(&mut cfg.model).hint_text(preset.model_hint).desired_width(330.0));
             ui.end_row();
             if !matches!(self.settings.provider.as_str(),"ollama"|"lmstudio") && !self.models.is_empty() {
                 ui.label("");
                 let cfg = self.settings.current_mut();
-                egui::ComboBox::from_id_salt("models").width(330.0).height(360.0).selected_text("Escolher da lista…").show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("models").width(330.0).height(360.0).selected_text(tr("Escolher da lista…", "Choose from list…")).show_ui(ui, |ui| {
                     for m in &self.models {
                         if ui.selectable_label(cfg.model == *m, m).clicked() {
                             cfg.model = m.clone();
@@ -663,15 +670,15 @@ impl App {
                 ui.end_row();
             }
             if self.settings.provider == "custom" {
-                ui.label("Formato");
+                ui.label(tr("Formato", "Format"));
                 let cfg = self.settings.current_mut();
-                ui.checkbox(&mut cfg.anthropic_format, "Usa a API da Anthropic (Messages) em vez da OpenAI");
+                ui.checkbox(&mut cfg.anthropic_format, tr("Usa a API da Anthropic (Messages) em vez da OpenAI", "Use the Anthropic Messages API instead of OpenAI"));
                 ui.end_row();
             }
-            ui.label("Tokens por resposta");
+            ui.label(tr("Tokens por resposta", "Tokens per response"));
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut self.settings.max_tokens).range(1024..=128000).speed(256));
-                ui.label(RichText::new("(usado no Claude; o original usa 16384)").size(12.0).color(p.muted));
+                ui.label(RichText::new(tr("(usado no Claude; o original usa 16384)", "(Claude defaults to 16384)")).size(12.0).color(p.muted));
             });
             ui.end_row();
         });
@@ -680,16 +687,16 @@ impl App {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let busy = self.models_rx.is_some() || self.test_rx.is_some();
-            if local.is_none() && ui.add_enabled(!busy, egui::Button::new("Carregar modelos")).clicked() {
+            if local.is_none() && ui.add_enabled(!busy, egui::Button::new(tr("Carregar modelos", "Load models"))).clicked() {
                 let cfg = self.ai_config();
                 let (tx, rx) = channel();
                 std::thread::spawn(move || {
                     let _ = tx.send(ai::list_models(&cfg));
                 });
                 self.models_rx = Some(rx);
-                self.status = Some((true, "Buscando os modelos…".into()));
+                self.status = Some((true, tr("Buscando os modelos…", "Fetching models…").into()));
             }
-            let test = egui::Button::new(RichText::new("Testar conexão").color(p.on_accent)).fill(p.accent);
+            let test = egui::Button::new(RichText::new(tr("Testar conexão", "Test connection")).color(p.on_accent)).fill(p.accent);
             if ui.add_enabled(!busy && self.settings.ai_ready(), test).clicked() {
                 let cfg = self.ai_config();
                 let (tx, rx) = channel();
@@ -698,7 +705,7 @@ impl App {
                     let _ = tx.send(r);
                 });
                 self.test_rx = Some(rx);
-                self.status = Some((true, "Testando…".into()));
+                self.status = Some((true, tr("Testando…", "Testing…").into()));
             }
             if busy {
                 ui.add(egui::Spinner::new().color(p.accent));

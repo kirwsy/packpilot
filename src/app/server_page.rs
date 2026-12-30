@@ -2,7 +2,8 @@
 //! play together without a server (the e4mc mod), and the connection (router first, firewall,
 //! outside test, Playit when the provider uses CGNAT).
 
-use super::{card, hex, hrow, loader_label, App, Palette, View};
+use crate::i18n::tr;
+use super::{card, hrow, loader_label, App, Palette, View};
 use crate::hosting::{self, ServerCfg, State};
 use crate::{minecraft, net};
 use egui::{Align, Color32, Layout, RichText, Stroke, Vec2};
@@ -164,7 +165,7 @@ impl ServerPage {
 fn state_color(s: &State, p: &Palette) -> Color32 {
     match s {
         State::Online => p.accent,
-        State::Preparing(_) | State::Starting | State::Stopping => hex(0xd49a2a),
+        State::Preparing(_) | State::Starting | State::Stopping => p.warning,
         State::Crashed(_) => p.danger,
         State::Stopped => p.muted,
     }
@@ -194,7 +195,7 @@ fn copy_row(ui: &mut egui::Ui, p: &Palette, label: &str, value: Option<String>) 
         match value {
             Some(v) if !v.is_empty() => {
                 ui.label(RichText::new(&v).monospace().strong());
-                if ui.small_button("Copiar").clicked() {
+                if ui.small_button(tr("Copiar", "Copy")).clicked() {
                     ui.ctx().copy_text(v);
                 }
             }
@@ -220,6 +221,15 @@ fn jar_count(game_dir: &str) -> usize {
 }
 
 impl App {
+    pub(super) fn select_server(&mut self, dir: PathBuf) {
+        self.srv.tab = SrvTab::Servers;
+        self.srv_refresh(true);
+        self.srv.selected = Some(dir);
+        self.srv.creating = false;
+        self.srv.edit = None;
+        self.srv.settings_msg = None;
+    }
+
     fn srv_refresh(&mut self, force: bool) {
         let stale = self.srv.listed_at.map(|t| t.elapsed() > Duration::from_secs(3)).unwrap_or(true);
         if force || stale {
@@ -348,12 +358,12 @@ impl App {
                     ui.set_width(width);
                     ui.add_space(20.0);
                     ui.horizontal(|ui| {
-                        ui.heading(RichText::new("Servidores").strong());
+                        ui.heading(RichText::new(tr("Servidores", "Servers")).strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             egui::Frame::new().fill(p.soft).stroke(Stroke::new(1.0_f32, p.border)).corner_radius(18).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 2.0;
-                                    for (label, tab) in [("Conexão e portas", SrvTab::Network), ("Jogar sem servidor", SrvTab::Lan), ("Meus servidores", SrvTab::Servers)] {
+                                    for (label, tab) in [(tr("Conexão e portas", "Connection and ports"), SrvTab::Network), (tr("Jogar sem servidor", "Play without a server"), SrvTab::Lan), (tr("Meus servidores", "My servers"), SrvTab::Servers)] {
                                         let sel = self.srv.tab == tab;
                                         let b = egui::Button::new(RichText::new(label).size(13.0).color(if sel { p.accent } else { p.secondary }))
                                             .fill(if sel { p.accent_bg } else { Color32::TRANSPARENT })
@@ -410,7 +420,7 @@ impl App {
                     self.srv.settings_msg = None;
                 }
             }
-            if ui.add(ghost("+  Novo servidor", p)).clicked() {
+            if ui.add(ghost(tr("+  Novo servidor", "+  New server"), p)).clicked() {
                 self.srv.creating = true;
                 self.srv.create_msg = None;
             }
@@ -419,10 +429,10 @@ impl App {
         if self.srv.creating || self.srv.list.is_empty() {
             if self.srv.list.is_empty() && !self.srv.creating {
                 card(ui, p, |ui| {
-                    ui.label(RichText::new("Nenhum servidor ainda").strong().size(16.0));
+                    ui.label(RichText::new(tr("Nenhum servidor ainda", "No servers yet")).strong().size(16.0));
                     ui.label(RichText::new("Crie um a partir do modpack que você joga, de um modpack do Modrinth ou do zero. Leva poucos minutos e o app baixa tudo sozinho (inclusive o Java certo).").color(p.muted));
                     ui.add_space(6.0);
-                    if ui.add(primary("Criar servidor", p)).clicked() {
+                    if ui.add(primary(tr("Criar servidor", "Create server"), p)).clicked() {
                         self.srv.creating = true;
                     }
                 });
@@ -501,10 +511,10 @@ impl App {
         let mut start = false;
         let mut cancel = false;
         card(ui, p, |ui| {
-            ui.label(RichText::new("Novo servidor").strong().size(17.0));
+            ui.label(RichText::new(tr("Novo servidor", "New server")).strong().size(17.0));
             ui.add_space(6.0);
-            step_title(ui, "1.", "De onde vêm os mods?");
-            let src_labels = ["Um modpack que eu jogo", "Modpack do Modrinth (pelo nome)", "Arquivo .mrpack", "Servidor novo (sem modpack ou só Fabric/Forge)"];
+            step_title(ui, "1.", tr("De onde vêm os mods?", "Where are the mods from?"));
+            let src_labels = [tr("Um modpack que eu jogo", "A modpack I play"), "Modpack do Modrinth (pelo nome)", "Arquivo .mrpack", "Servidor novo (sem modpack ou só Fabric/Forge)"];
             egui::ComboBox::from_id_salt("srv_src").width(ui.available_width()).selected_text(src_labels[f.source]).show_ui(ui, |ui| {
                 for (i, l) in src_labels.iter().enumerate() {
                     ui.selectable_value(&mut f.source, i, *l);
@@ -522,11 +532,11 @@ impl App {
                                 ui.selectable_value(&mut f.profile, i, l);
                             }
                         });
-                        let wl = if f.world.is_empty() { "Mundo novo".to_string() } else { f.world.clone() };
+                        let wl = if f.world.is_empty() { tr("Mundo novo", "New world").to_string() } else { f.world.clone() };
                         hrow(ui, |ui| {
-                            ui.label("Mundo do servidor:");
+                            ui.label(tr("Mundo do servidor:", "Server world:"));
                             egui::ComboBox::from_id_salt("srv_world2").width(280.0).selected_text(wl).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut f.world, String::new(), "Mundo novo");
+                                ui.selectable_value(&mut f.world, String::new(), tr("Mundo novo", "New world"));
                                 for w in &f.worlds {
                                     ui.selectable_value(&mut f.world, w.clone(), w);
                                 }
@@ -536,13 +546,13 @@ impl App {
                     }
                 }
                 1 => {
-                    ui.add(egui::TextEdit::singleline(&mut f.modpack).hint_text("nome ou link do modpack no Modrinth (ex.: Fabulously Optimized não serve, é só cliente)").desired_width(width - 60.0));
-                    ui.add(egui::TextEdit::singleline(&mut f.mc).hint_text("versão do Minecraft (opcional: a mais nova do pack)").desired_width(260.0));
+                    ui.add(egui::TextEdit::singleline(&mut f.modpack).hint_text(tr("nome ou link do modpack no Modrinth (ex.: Fabulously Optimized não serve, é só cliente)", "Modrinth modpack name or link (client-only packs are unsupported)")).desired_width(width - 60.0));
+                    ui.add(egui::TextEdit::singleline(&mut f.mc).hint_text(tr("versão do Minecraft (opcional: a mais nova do pack)", "Minecraft version (optional, defaults to latest for pack)")).desired_width(260.0));
                 }
                 2 => {
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut f.mrpack).hint_text("caminho do arquivo .mrpack").desired_width(width - 200.0));
-                        if ui.button("Escolher arquivo…").clicked() {
+                        ui.add(egui::TextEdit::singleline(&mut f.mrpack).hint_text(tr("caminho do arquivo .mrpack", ".mrpack file path")).desired_width(width - 200.0));
+                        if ui.button(tr("Escolher arquivo…", "Choose file…")).clicked() {
                             if let Some(fp) = rfd::FileDialog::new().add_filter("Modpack", &["mrpack"]).pick_file() {
                                 f.mrpack = fp.to_string_lossy().to_string();
                             }
@@ -561,8 +571,8 @@ impl App {
                                 ui.selectable_value(&mut f.mc, v.clone(), v);
                             }
                         });
-                        ui.label("Tipo");
-                        let names = ["Vanilla (sem mods)", "Fabric", "Forge", "NeoForge", "Paper", "Purpur"];
+                        ui.label(tr("Tipo", "Type"));
+                        let names = [tr("Vanilla (sem mods)", "Vanilla (no mods)"), "Fabric", "Forge", "NeoForge", "Paper", "Purpur"];
                         egui::ComboBox::from_id_salt("srv_loader").width(160.0).selected_text(names[f.loader]).show_ui(ui, |ui| {
                             for (i, n) in names.iter().enumerate() {
                                 ui.selectable_value(&mut f.loader, i, *n);
@@ -572,8 +582,8 @@ impl App {
                 }
             }
             ui.add_space(8.0);
-            step_title(ui, "2.", "Nome e onde ele roda");
-            ui.add(egui::TextEdit::singleline(&mut f.name).hint_text("nome do servidor").desired_width(320.0));
+            step_title(ui, "2.", tr("Nome e onde ele roda", "Name and hosting location"));
+            ui.add(egui::TextEdit::singleline(&mut f.name).hint_text(tr("nome do servidor", "server name")).desired_width(320.0));
             ui.horizontal(|ui| {
                 ui.radio_value(&mut f.docker, false, "Direto no computador (recomendado)");
                 ui.radio_value(&mut f.docker, true, "Docker");
@@ -583,7 +593,7 @@ impl App {
                     None => {
                         ui.horizontal(|ui| {
                             ui.add(egui::Spinner::new().color(p.accent));
-                            ui.label(RichText::new("Procurando o Docker…").size(12.5).color(p.muted));
+                            ui.label(RichText::new(tr("Procurando o Docker…", "Looking for Docker…")).size(12.5).color(p.muted));
                         });
                     }
                     Some(d) if d.running => {
@@ -592,7 +602,7 @@ impl App {
                     Some(d) => {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(if d.installed { "O Docker Desktop está instalado, mas fechado: abra ele antes de ligar o servidor." } else { "O Docker não está instalado neste computador." }).size(12.5).color(p.danger));
-                            if !d.installed && ui.small_button("Baixar Docker Desktop").clicked() {
+                            if !d.installed && ui.small_button(tr("Baixar Docker Desktop", "Download Docker Desktop")).clicked() {
                                 hosting::open_url(DOCKER_URL);
                             }
                         });
@@ -602,7 +612,7 @@ impl App {
                 ui.label(RichText::new("O app baixa o Java certo sozinho e mantém o computador acordado enquanto o servidor estiver ligado.").size(12.0).color(p.muted));
             }
             ui.add_space(8.0);
-            step_title(ui, "3.", "Memória e porta");
+            step_title(ui, "3.", tr("Memória e porta", "Memory and port"));
             ui.checkbox(&mut f.host_only, "Este computador vai ser só o servidor (ninguém joga nele)");
             ui.horizontal(|ui| {
                 let max = total.saturating_sub(2).max(4).min(32);
@@ -611,12 +621,12 @@ impl App {
                 }
                 let txt = if total > 0 { format!("Recomendado: {rec} GB (o computador tem {total} GB)") } else { format!("Recomendado: {rec} GB") };
                 ui.label(RichText::new(txt).size(12.0).color(p.muted));
-                if !f.ram_auto && ui.small_button("Usar recomendado").clicked() {
+                if !f.ram_auto && ui.small_button(tr("Usar recomendado", "Use recommended")).clicked() {
                     f.ram_auto = true;
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Porta");
+                ui.label(tr("Porta", "Port"));
                 ui.add(egui::TextEdit::singleline(&mut f.port).desired_width(70.0));
                 ui.label(RichText::new("(25565 é a padrão do Minecraft)").size(12.0).color(p.muted));
             });
@@ -624,7 +634,7 @@ impl App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.checkbox(&mut f.eula, "Concordo com o EULA do Minecraft");
-                if ui.link("ler o EULA").clicked() {
+                if ui.link(tr("ler o EULA", "read the EULA")).clicked() {
                     hosting::open_url(EULA_URL);
                 }
             });
@@ -636,16 +646,16 @@ impl App {
                 _ => true,
             };
             ui.horizontal(|ui| {
-                if ui.add_enabled(valid && !busy, primary("Criar servidor", p)).clicked() {
+                if ui.add_enabled(valid && !busy, primary(tr("Criar servidor", "Create server"), p)).clicked() {
                     start = true;
                 }
-                if ui.add_enabled(!busy, ghost("Cancelar", p)).clicked() {
+                if ui.add_enabled(!busy, ghost(tr("Cancelar", "Cancel"), p)).clicked() {
                     cancel = true;
                 }
                 if busy {
                     ui.add(egui::Spinner::new().color(p.accent));
                     let t = self.srv.create_progress.lock().map(|g| g.clone()).unwrap_or_default();
-                    ui.label(RichText::new(if t.is_empty() { "Montando o servidor…".to_string() } else { t }).size(12.5).color(p.muted));
+                    ui.label(RichText::new(if t.is_empty() { tr("Montando o servidor…", "Setting up server…").to_string() } else { t }).size(12.5).color(p.muted));
                 }
             });
             note(ui, p, &self.srv.create_msg);
@@ -738,7 +748,7 @@ impl App {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 if !running {
-                    if ui.add(primary("▶  Ligar", p)).clicked() {
+                    if ui.add(primary(tr("▶  Ligar", "▶  Start"), p)).clicked() {
                         msg = Some(match hosting::start_server(&cfg.dir) {
                             Ok(()) => (true, "Ligando… acompanhe no console abaixo.".into()),
                             Err(e) => (false, e),
@@ -746,29 +756,29 @@ impl App {
                     }
                 } else {
                     let stopping = matches!(st, State::Stopping);
-                    if ui.add_enabled(!stopping, egui::Button::new(RichText::new("⏹  Desligar").color(Color32::WHITE).strong()).fill(p.danger).min_size(Vec2::new(0.0, 32.0)).corner_radius(16)).clicked() {
+                    if ui.add_enabled(!stopping, egui::Button::new(RichText::new(tr("⏹  Desligar", "⏹  Stop")).color(p.on_danger).strong()).fill(p.danger).min_size(Vec2::new(0.0, 32.0)).corner_radius(16)).clicked() {
                         msg = Some(match hosting::stop_server(&cfg.dir) {
-                            Ok(()) => (true, "Salvando o mundo e desligando…".into()),
+                            Ok(()) => (true, tr("Salvando o mundo e desligando…", "Saving world and stopping…").into()),
                             Err(e) => (false, e),
                         });
                     }
-                    if ui.add_enabled(!stopping, ghost("🔄  Reiniciar", p)).clicked() {
+                    if ui.add_enabled(!stopping, ghost(tr("🔄  Reiniciar", "🔄  Restart"), p)).clicked() {
                         let d = cfg.dir.clone();
                         std::thread::spawn(move || {
                             let _ = hosting::restart_server(&d);
                         });
-                        msg = Some((true, "Reiniciando…".into()));
+                        msg = Some((true, tr("Reiniciando…", "Restarting…").into()));
                     }
                 }
-                if ui.add(ghost("📂  Abrir pasta", p)).clicked() {
+                if ui.add(ghost(tr("📂  Abrir pasta", "📂  Open folder"), p)).clicked() {
                     minecraft::open_folder(&cfg.dir.to_string_lossy());
                 }
-                if ui.add(ghost("💬  Pedir ajuda à IA", p)).on_hover_text("Manda o estado e o fim do console para a IA do chat").clicked() {
+                if ui.add(ghost(tr("💬  Pedir ajuda à IA", "💬  Ask AI for help"), p)).on_hover_text("Manda o estado e o fim do console para a IA do chat").clicked() {
                     ask_ai = true;
                 }
                 if !running {
                     if self.srv.confirm_remove.as_ref() == Some(&cfg.dir) {
-                        if ui.add(egui::Button::new(RichText::new("Tirar da lista (a pasta fica)").color(p.danger)).min_size(Vec2::new(0.0, 30.0))).clicked() {
+                        if ui.add(egui::Button::new(RichText::new(tr("Tirar da lista (a pasta fica)", "Remove from list (keep folder)")).color(p.danger)).min_size(Vec2::new(0.0, 30.0))).clicked() {
                             hosting::unregister(&cfg.dir);
                             // Folders inside the servers folder are found again by scanning: hide them by renaming the settings file.
                             let _ = std::fs::rename(cfg.dir.join(hosting::CFG_FILE), cfg.dir.join(format!("{}.removido", hosting::CFG_FILE)));
@@ -776,7 +786,7 @@ impl App {
                             self.srv.selected = None;
                             self.srv.listed_at = None;
                         }
-                    } else if ui.add(ghost("Remover", p)).clicked() {
+                    } else if ui.add(ghost(tr("Remover", "Remove"), p)).clicked() {
                         self.srv.confirm_remove = Some(cfg.dir.clone());
                     }
                 }
@@ -792,9 +802,9 @@ impl App {
                     if ui.link("ler").clicked() {
                         hosting::open_url(EULA_URL);
                     }
-                    if ui.small_button("Concordo com o EULA").clicked() {
+                    if ui.small_button(tr("Concordo com o EULA", "I agree to the EULA")).clicked() {
                         msg = Some(match hosting::edit_settings(&cfg.dir, &json!({"accept_eula": true})) {
-                            Ok(_) => (true, "EULA aceito.".into()),
+                            Ok(_) => (true, tr("EULA aceito.", "EULA accepted.").into()),
                             Err(e) => (false, e),
                         });
                         self.srv.edit = None;
@@ -812,7 +822,7 @@ impl App {
         // How friends join + players
         let players = h.players();
         card(ui, p, |ui| {
-            ui.label(RichText::new("Como os amigos entram").strong().size(16.0));
+            ui.label(RichText::new(tr("Como os amigos entram", "How friends can join")).strong().size(16.0));
             ui.label(RichText::new("No Minecraft: Multijogador > Adicionar servidor > cole o endereço. Eles precisam da mesma versão e dos mesmos mods.").size(12.5).color(p.muted));
             ui.add_space(4.0);
             let lan_ip = self
@@ -821,20 +831,20 @@ impl App {
                 .as_ref()
                 .and_then(|d| d["localIp"].as_str().map(|s| s.to_string()))
                 .or_else(|| net::local_ip().map(|i| i.to_string()));
-            copy_row(ui, p, "Na mesma casa (Wi-Fi):", lan_ip.map(|i| if cfg.port == 25565 { i } else { format!("{i}:{}", cfg.port) }));
+            copy_row(ui, p, tr("Na mesma casa (Wi-Fi):", "At home (Wi-Fi):"), lan_ip.map(|i| if cfg.port == 25565 { i } else { format!("{i}:{}", cfg.port) }));
             let internet = if !cfg.public_address.is_empty() {
                 Some(cfg.public_address.clone())
             } else {
                 self.srv.diag.as_ref().and_then(|d| d["internetAddress"].as_str().map(|s| s.to_string()))
             };
             ui.horizontal(|ui| {
-                copy_row(ui, p, "De qualquer lugar:", internet.clone());
+                copy_row(ui, p, tr("De qualquer lugar:", "From anywhere:"), internet.clone());
                 if internet.is_none() && ui.link("descobrir na aba Conexão e portas").clicked() {
                     self.srv.tab = SrvTab::Network;
                 }
             });
             ui.add_space(4.0);
-            ui.label(RichText::new(if players.is_empty() { "Ninguém online agora.".to_string() } else { format!("Online ({}): {}", players.len(), players.join(", ")) }).size(13.0));
+            ui.label(RichText::new(if players.is_empty() { tr("Ninguém online agora.", "Nobody online right now.").to_string() } else { format!("Online ({}): {}", players.len(), players.join(", ")) }).size(13.0));
         });
         ui.add_space(8.0);
 
@@ -865,7 +875,7 @@ impl App {
                         } else if l.contains("ERROR") || l.contains("Exception") {
                             p.danger
                         } else if l.contains("WARN") {
-                            hex(0xd49a2a)
+                            p.warning
                         } else {
                             p.secondary
                         };
@@ -876,15 +886,15 @@ impl App {
             ui.add_space(4.0);
             let mut send: Option<String> = None;
             ui.horizontal(|ui| {
-                let r = ui.add_enabled(running, egui::TextEdit::singleline(&mut self.srv.console_input).hint_text("comando (ex.: op SeuNick, whitelist add Amigo, say Olá)").desired_width(width - 170.0));
+                let r = ui.add_enabled(running, egui::TextEdit::singleline(&mut self.srv.console_input).hint_text(tr("comando (ex.: op SeuNick, whitelist add Amigo, say Olá)", "command (e.g. op YourName, whitelist add Friend, say Hello)")).desired_width(width - 170.0));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (ui.add_enabled(running, ghost("Enviar", p)).clicked() || enter) && !self.srv.console_input.trim().is_empty() {
+                if (ui.add_enabled(running, ghost(tr("Enviar", "Send"), p)).clicked() || enter) && !self.srv.console_input.trim().is_empty() {
                     send = Some(std::mem::take(&mut self.srv.console_input));
                     r.request_focus();
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                for (label, cmd) in [("Quem está online", "list"), ("Salvar o mundo", "save-all"), ("Virar dia", "time set day"), ("Tirar a chuva", "weather clear")] {
+                for (label, cmd) in [(tr("Quem está online", "Who is online"), "list"), (tr("Salvar o mundo", "Save world"), "save-all"), (tr("Virar dia", "Set daytime"), "time set day"), (tr("Tirar a chuva", "Clear weather"), "weather clear")] {
                     if ui.add_enabled(running, egui::Button::new(RichText::new(label).size(12.0)).corner_radius(12)).clicked() {
                         send = Some(cmd.to_string());
                     }
@@ -928,52 +938,52 @@ impl App {
         let mut login = self.srv.launch_login.unwrap_or(false);
         let e = self.srv.edit.as_mut().unwrap();
         card(ui, p, |ui| {
-            egui::CollapsingHeader::new(RichText::new("Configurações do servidor").strong().size(16.0)).id_salt("srv_settings").default_open(false).show(ui, |ui| {
+            egui::CollapsingHeader::new(RichText::new(tr("Configurações do servidor", "Server settings")).strong().size(16.0)).id_salt("srv_settings").default_open(false).show(ui, |ui| {
                 egui::Grid::new("srv_set_grid").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-                    ui.label("Mensagem (MOTD)");
+                    ui.label(tr("Mensagem (MOTD)", "Message (MOTD)"));
                     ui.add(egui::TextEdit::singleline(&mut e.motd).desired_width(320.0));
                     ui.end_row();
-                    ui.label("Memória RAM");
+                    ui.label(tr("Memória RAM", "RAM"));
                     ui.add(egui::Slider::new(&mut e.ram, 2..=total.saturating_sub(2).max(4).min(32)).suffix(" GB"));
                     ui.end_row();
-                    ui.label("Perfil da JVM");
-                    let profiles = [("default","Padrão (G1GC)"),("aikar","Aikar (G1GC)"),("zgc","ZGC geracional (Java 21+)")];
+                    ui.label(tr("Perfil da JVM", "JVM profile"));
+                    let profiles = [("default",tr("Padrão (G1GC)", "Default (G1GC)")),("aikar","Aikar (G1GC)"),("zgc",tr("ZGC geracional (Java 21+)", "Generational ZGC (Java 21+)"))];
                     let selected = profiles.iter().find(|(id,_)| *id == e.jvm_profile).unwrap_or(&profiles[0]).1;
                     egui::ComboBox::from_id_salt("jvm_profile").selected_text(selected).show_ui(ui, |ui| {
                         for (id,label) in profiles { ui.selectable_value(&mut e.jvm_profile, id.into(), label); }
                     });
                     ui.end_row();
-                    ui.label("Jogadores no máximo");
+                    ui.label(tr("Jogadores no máximo", "Max players"));
                     ui.add(egui::TextEdit::singleline(&mut e.max_players).desired_width(60.0));
                     ui.end_row();
-                    ui.label("Dificuldade");
+                    ui.label(tr("Dificuldade", "Difficulty"));
                     egui::ComboBox::from_id_salt("srv_diff").selected_text(match e.difficulty.as_str() {
-                        "peaceful" => "Pacífico",
-                        "easy" => "Fácil",
-                        "hard" => "Difícil",
+                        "peaceful" => tr("Pacífico", "Peaceful"),
+                        "easy" => tr("Fácil", "Easy"),
+                        "hard" => tr("Difícil", "Hard"),
                         _ => "Normal",
                     }).show_ui(ui, |ui| {
-                        for (v, l) in [("peaceful", "Pacífico"), ("easy", "Fácil"), ("normal", "Normal"), ("hard", "Difícil")] {
+                        for (v, l) in [("peaceful", tr("Pacífico", "Peaceful")), ("easy", tr("Fácil", "Easy")), ("normal", "Normal"), ("hard", tr("Difícil", "Hard"))] {
                             ui.selectable_value(&mut e.difficulty, v.to_string(), l);
                         }
                     });
                     ui.end_row();
-                    ui.label("Modo de jogo");
+                    ui.label(tr("Modo de jogo", "Game mode"));
                     egui::ComboBox::from_id_salt("srv_gm").selected_text(match e.gamemode.as_str() {
-                        "creative" => "Criativo",
-                        "adventure" => "Aventura",
-                        "spectator" => "Espectador",
-                        _ => "Sobrevivência",
+                        "creative" => tr("Criativo", "Creative"),
+                        "adventure" => tr("Aventura", "Adventure"),
+                        "spectator" => tr("Espectador", "Spectator"),
+                        _ => tr("Sobrevivência", "Survival"),
                     }).show_ui(ui, |ui| {
-                        for (v, l) in [("survival", "Sobrevivência"), ("creative", "Criativo"), ("adventure", "Aventura")] {
+                        for (v, l) in [("survival", tr("Sobrevivência", "Survival")), ("creative", tr("Criativo", "Creative")), ("adventure", tr("Aventura", "Adventure"))] {
                             ui.selectable_value(&mut e.gamemode, v.to_string(), l);
                         }
                     });
                     ui.end_row();
-                    ui.label("Distância de visão");
+                    ui.label(tr("Distância de visão", "View distance"));
                     ui.add(egui::Slider::new(&mut e.view_distance, 4..=20).suffix(" chunks"));
                     ui.end_row();
-                    ui.label("Porta");
+                    ui.label(tr("Porta", "Port"));
                     ui.add(egui::TextEdit::singleline(&mut e.port).desired_width(70.0));
                     ui.end_row();
                 });
@@ -981,7 +991,7 @@ impl App {
                 ui.checkbox(&mut e.whitelist, "Só quem está na lista branca entra (whitelist)");
                 ui.checkbox(&mut e.online_mode, "Só contas originais (online-mode)");
                 ui.add_space(4.0);
-                ui.checkbox(&mut e.auto_restart, "Religar sozinho se cair");
+                ui.checkbox(&mut e.auto_restart, tr("Religar sozinho se cair", "Automatically restart after a crash"));
                 ui.checkbox(&mut e.autostart, "Ligar sozinho quando o Packpilot abrir");
                 ui.checkbox(&mut e.upnp, "Abrir a porta no roteador toda vez que ligar (UPnP)");
                 if ui.checkbox(&mut login, "Abrir o Packpilot junto com o computador").changed() {
@@ -993,7 +1003,7 @@ impl App {
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.add(primary("Salvar", p)).clicked() {
+                    if ui.add(primary(tr("Salvar", "Save"), p)).clicked() {
                         save = true;
                     }
                     if running {
@@ -1030,7 +1040,7 @@ impl App {
                 }
             });
             self.srv.settings_msg = Some(match hosting::edit_settings(&cfg.dir, &args) {
-                Ok(_) => (true, if running { "Salvo. Reinicie o servidor para aplicar.".into() } else { "Salvo.".into() }),
+                Ok(_) => (true, if running { "Salvo. Reinicie o servidor para aplicar.".into() } else { tr("Salvo.", "Saved.").into() }),
                 Err(err) => (false, err),
             });
             self.srv.listed_at = None;
@@ -1062,7 +1072,7 @@ impl App {
         let busy = self.srv.lan_rx.is_some();
         let mut go = false;
         card(ui, p, |ui| {
-            step_title(ui, "1.", "Em qual modpack?");
+            step_title(ui, "1.", tr("Em qual modpack?", "Which modpack?"));
             if profiles.is_empty() {
                 ui.label(RichText::new("Não achei perfis com Fabric, Forge ou NeoForge. Crie um no chat (ex.: \"instala o Fabric 1.21.1\").").color(p.muted));
             } else {
@@ -1073,12 +1083,12 @@ impl App {
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(!busy, primary("Colocar o e4mc neste modpack", p)).clicked() {
+                    if ui.add_enabled(!busy, primary(tr("Colocar o e4mc neste modpack", "Add e4mc to this modpack"), p)).clicked() {
                         go = true;
                     }
                     if busy {
                         ui.add(egui::Spinner::new().color(p.accent));
-                        ui.label(RichText::new("Baixando do Modrinth…").size(12.5).color(p.muted));
+                        ui.label(RichText::new(tr("Baixando do Modrinth…", "Downloading from Modrinth…")).size(12.5).color(p.muted));
                     }
                 });
                 ui.label(RichText::new("O e4mc é um mod gratuito que abre o seu mundo na internet sem servidor e sem abrir porta. Só quem hospeda precisa dele; os amigos só precisam do mesmo modpack.").size(12.0).color(p.muted));
@@ -1106,7 +1116,7 @@ impl App {
         }
         ui.add_space(8.0);
         card(ui, p, |ui| {
-            step_title(ui, "2.", "Como jogar junto");
+            step_title(ui, "2.", tr("Como jogar junto", "How to play together"));
             for (n, t) in [
                 ("1", "Abra o Minecraft com esse modpack e entre no seu mundo."),
                 ("2", "Aperte Esc > \"Abrir para LAN\" > \"Iniciar mundo em LAN\"."),
@@ -1145,9 +1155,9 @@ impl App {
         // Result
         card(ui, p, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Sua conexão (porta {port})")).strong().size(16.0));
+                ui.label(RichText::new(crate::i18n::fmt!("Sua conexão (porta {port})", "Your connection (port {port})")).strong().size(16.0));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add_enabled(!diagnosing, ghost("Testar de novo", p)).clicked() {
+                    if ui.add_enabled(!diagnosing, ghost(tr("Testar de novo", "Test again"), p)).clicked() {
                         rerun = true;
                     }
                     if diagnosing {
@@ -1165,8 +1175,8 @@ impl App {
                 "router_ok" => ("Sem CGNAT: o redirecionamento manual no roteador funciona", p.accent),
                 "cgnat" if d["publicIpv6"].is_string() => ("CGNAT no IPv4 · IPv6 disponível", p.accent),
                 "cgnat" => ("CGNAT no IPv4 · veja as alternativas abaixo", p.danger),
-                "double_nat" => ("Há dois roteadores no caminho", hex(0xd49a2a)),
-                _ => ("Não deu para confirmar o tipo de conexão", hex(0xd49a2a)),
+                "double_nat" => (tr("Há dois roteadores no caminho", "Two routers detected"), p.warning),
+                _ => ("Não deu para confirmar o tipo de conexão", p.warning),
             };
             ui.label(RichText::new(title).strong().color(color).size(15.0));
             ui.add(egui::Label::new(RichText::new(d["advice"].as_str().unwrap_or("")).size(13.0)).wrap());
@@ -1175,7 +1185,7 @@ impl App {
                 let addr = format!("[{ip}]:{port}");
                 ui.horizontal_wrapped(|ui| {
                     ui.monospace(&addr);
-                    if ui.button("Copiar IPv6").clicked() { ui.ctx().copy_text(addr); }
+                    if ui.button(tr("Copiar IPv6", "Copy IPv6")).clicked() { ui.ctx().copy_text(addr); }
                 });
             }
             if d["historyError"] == true { ui.label("Não consegui salvar o histórico desta verificação."); }
@@ -1190,12 +1200,12 @@ impl App {
                     ui.add(egui::Label::new(t).wrap());
                     ui.end_row();
                 };
-                row(ui, "Este computador na rede", local.clone(), None);
-                row(ui, "Roteador", if router.is_empty() { "?".into() } else { router.clone() }, None);
+                row(ui, tr("Este computador na rede", "This computer on the network"), local.clone(), None);
+                row(ui, tr("Roteador", "Router"), if router.is_empty() { "?".into() } else { router.clone() }, None);
                 let upnp_text = d["upnpText"].as_str().unwrap_or("");
-                row(ui, "Pedido automático (UPnP)", format!("{}: {upnp_text}", if upnp_ok { "sim" } else { "não" }), None);
+                row(ui, tr("Pedido automático (UPnP)", "Automatic request (UPnP)"), format!("{}: {upnp_text}", if upnp_ok { "sim" } else { "não" }), None);
                 if let Some(m) = d["routerMapping"].as_object() {
-                    row(ui, "Redirecionamento no roteador", format!("porta {port} -> {}:{}", m.get("internalClient").and_then(|v| v.as_str()).unwrap_or("?"), m.get("internalPort").map(|v| v.to_string()).unwrap_or_default()), None);
+                    row(ui, tr("Redirecionamento no roteador", "Router port forwarding"), format!("porta {port} -> {}:{}", m.get("internalClient").and_then(|v| v.as_str()).unwrap_or("?"), m.get("internalPort").map(|v| v.to_string()).unwrap_or_default()), None);
                 }
                 let wan = d["routerWanText"]
                     .as_str()
@@ -1204,7 +1214,7 @@ impl App {
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| "?".into());
                 row(ui, "Endereço do roteador na internet", wan, None);
-                row(ui, "Seu endereço na internet", d["publicIp"].as_str().unwrap_or("?").into(), None);
+                row(ui, tr("Seu endereço na internet", "Your internet address"), d["publicIp"].as_str().unwrap_or("?").into(), None);
                 if !listener.is_null() {
                     let c = match listener["kind"].as_str() {
                         Some("none") => p.danger,
@@ -1230,10 +1240,10 @@ impl App {
                 ui.add(egui::Label::new(RichText::new(d["manualForwardNote"].as_str().unwrap_or("")).size(12.5)).wrap());
             }
             ui.horizontal(|ui| {
-                if ui.add_enabled(!acting, primary("Abrir porta automaticamente", p)).clicked() {
+                if ui.add_enabled(!acting, primary(tr("Abrir porta automaticamente", "Open port automatically"), p)).clicked() {
                     action = Some(1);
                 }
-                if !router.is_empty() && ui.add(ghost("Abrir página do roteador", p)).clicked() {
+                if !router.is_empty() && ui.add(ghost(tr("Abrir página do roteador", "Open router page"), p)).clicked() {
                     hosting::open_url(&format!("http://{router}"));
                 }
             });
@@ -1263,7 +1273,7 @@ impl App {
                 let fw = &d["firewall"];
                 let covered = fw["covered"].as_bool() == Some(true);
                 if d.is_null() {
-                    ui.label(RichText::new("Lendo as regras do firewall…").color(p.muted));
+                    ui.label(RichText::new(tr("Lendo as regras do firewall…", "Reading firewall rules…")).color(p.muted));
                 } else {
                     ui.add(egui::Label::new(RichText::new(fw["text"].as_str().unwrap_or("")).size(12.5).color(if covered { p.accent } else { p.text })).wrap());
                 }
@@ -1299,7 +1309,7 @@ impl App {
                     });
                 }
                 if !d.is_null() && !covered && fw["blockedBy"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
-                    if ui.add_enabled(!acting, primary("Liberar no firewall do Windows", p)).clicked() {
+                    if ui.add_enabled(!acting, primary(tr("Liberar no firewall do Windows", "Allow through Windows Firewall"), p)).clicked() {
                         action = Some(2);
                     }
                     ui.label(RichText::new("Cria uma regra para a porta (qualquer programa, inclusive Docker), nas redes Pública, Particular e Domínio. O Windows pede permissão numa janela: clique em Sim.").size(12.0).color(p.muted));
@@ -1311,11 +1321,11 @@ impl App {
         ui.add_space(8.0);
         // Step 3: outside test
         card(ui, p, |ui| {
-            step_title(ui, "3.", "Testar de fora da sua casa");
+            step_title(ui, "3.", tr("Testar de fora da sua casa", "Test from outside your home"));
             ui.label(RichText::new("Primeiro o Packpilot confere se o servidor está ligado neste computador; depois um serviço da internet tenta entrar nele (se o resultado guardado for antigo, ele pergunta de novo).").size(12.5).color(p.muted));
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.srv.test_addr).hint_text("endereço (IP público ou do Playit)").desired_width(300.0));
-                let label = if self.srv.tested { "Testar de novo" } else { "Testar de fora" };
+                ui.add(egui::TextEdit::singleline(&mut self.srv.test_addr).hint_text(tr("endereço (IP público ou do Playit)", "address (public IP or Playit)")).desired_width(300.0));
+                let label = if self.srv.tested { tr("Testar de novo", "Test again") } else { tr("Testar de fora", "Test externally") };
                 if ui.add_enabled(!acting && !self.srv.test_addr.trim().is_empty(), primary(label, p)).clicked() {
                     action = Some(3);
                 }
@@ -1335,9 +1345,9 @@ impl App {
         if !log_lines.is_empty() {
             ui.add_space(8.0);
             card(ui, p, |ui| {
-                egui::CollapsingHeader::new("Detalhes técnicos (log)").id_salt("net_log").show(ui, |ui| {
+                egui::CollapsingHeader::new(tr("Detalhes técnicos (log)", "Technical details (log)")).id_salt("net_log").show(ui, |ui| {
                     let text = log_lines.join("\n");
-                    if ui.small_button("Copiar log").clicked() {
+                    if ui.small_button(tr("Copiar log", "Copy log")).clicked() {
                         ui.ctx().copy_text(text.clone());
                     }
                     ui.label(RichText::new(&text).monospace().size(11.0).color(p.secondary));
@@ -1352,7 +1362,7 @@ impl App {
                 if rows.is_empty() { ui.label("Ainda não há verificações salvas."); }
                 for row in rows {
                     let flag = |key:&str| match row[key].as_bool() {Some(true)=>"sim",Some(false)=>"não",None=>"—"};
-                    let nat = match row["verdict"].as_str() {Some("cgnat")=>"CGNAT",Some("router_ok")=>"Sem CGNAT",Some("double_nat")=>"NAT duplo",_=>"NAT indefinido"};
+                    let nat = match row["verdict"].as_str() {Some("cgnat")=>"CGNAT",Some("router_ok")=>tr("Sem CGNAT", "No CGNAT"),Some("double_nat")=>tr("NAT duplo", "Double NAT"),_=>tr("NAT indefinido", "Unknown NAT")};
                     ui.strong(format!("{} · porta {} · {nat}",crate::backup::format_age(row["timestamp"].as_u64().unwrap_or_default()),row["port"]));
                     ui.label(format!("IPv4 {} · IPv6 {}",row["ipv4"].as_str().unwrap_or("—"),row["ipv6"].as_str().unwrap_or("—")));
                     ui.small(format!("UPnP {} · Firewall {} · Escuta local {} · Acesso externo {}",flag("upnp"),flag("firewall"),flag("listening"),flag("reachable")));
@@ -1365,24 +1375,24 @@ impl App {
         let playit = d["playitInstalled"].as_bool() == Some(true);
         card(ui, p, |ui| {
             step_title(ui, "⭐", "Alternativas para jogar com CGNAT");
-            ui.strong("Mundo aberto para LAN");
-            if ui.button("Jogar sem servidor com e4mc").clicked() { self.srv.tab = SrvTab::Lan; }
-            ui.strong("Rede privada com Tailscale ou ZeroTier");
+            ui.strong(tr("Mundo aberto para LAN", "World open to LAN"));
+            if ui.button(tr("Jogar sem servidor com e4mc", "Play without a server using e4mc")).clicked() { self.srv.tab = SrvTab::Lan; }
+            ui.strong(tr("Rede privada com Tailscale ou ZeroTier", "Private network with Tailscale or ZeroTier"));
             ui.label("Instalem o mesmo aplicativo, entrem na mesma rede e autorizem os dispositivos dos amigos. Compartilhe o IP da rede privada com a porta do servidor.");
             for addr in d["mesh"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 ui.monospace(format!("{addr}:{port}"));
             }
             ui.separator();
-            ui.strong("Túnel com Playit");
+            ui.strong(tr("Túnel com Playit", "Playit tunnel"));
             ui.label(RichText::new("O Playit é um túnel gratuito: os amigos entram por um endereço do Playit e ele leva até o seu computador, sem abrir porta. Ele roda em segundo plano e liga junto com o computador.").size(12.5));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if playit {
-                    ui.label(RichText::new("Playit instalado.").color(p.accent));
-                } else if ui.add_enabled(!acting, primary("Instalar o Playit (oficial)", p)).clicked() {
+                    ui.label(RichText::new(tr("Playit instalado.", "Playit installed.")).color(p.accent));
+                } else if ui.add_enabled(!acting, primary(tr("Instalar o Playit (oficial)", "Install Playit (official)"), p)).clicked() {
                     action = Some(4);
                 }
-                if ui.add(ghost("Abrir o site do Playit", p)).clicked() {
+                if ui.add(ghost(tr("Abrir o site do Playit", "Open Playit website"), p)).clicked() {
                     hosting::open_url("https://playit.gg/account/agents");
                 }
             });
@@ -1405,7 +1415,7 @@ impl App {
                     if self.srv.playit_addr.is_empty() && !c.public_address.is_empty() {
                         self.srv.playit_addr = c.public_address.clone();
                     }
-                    ui.add(egui::TextEdit::singleline(&mut self.srv.playit_addr).hint_text("endereço do Playit").desired_width(260.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.srv.playit_addr).hint_text(tr("endereço do Playit", "Playit address")).desired_width(260.0));
                     if ui.add(ghost(&format!("Salvar no servidor \"{}\"", c.name), p)).clicked() {
                         action = Some(5);
                     }
@@ -1520,7 +1530,7 @@ impl App {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(300));
-        egui::Window::new("Servidor ligado")
+        egui::Window::new(tr("Servidor ligado", "Server running"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1537,16 +1547,16 @@ impl App {
                 ui.label("Um servidor está ligado neste computador. Se o Packpilot fechar, o servidor desliga e os amigos caem.");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.add(primary("Minimizar (servidor continua)", &p)).clicked() {
+                    if ui.add(primary(tr("Minimizar (servidor continua)", "Minimize (keep server running)"), &p)).clicked() {
                         self.srv.close_prompt = false;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
-                    if ui.add(ghost("Desligar e fechar", &p)).clicked() {
+                    if ui.add(ghost(tr("Desligar e fechar", "Stop and close"), &p)).clicked() {
                         self.srv.close_prompt = false;
                         self.srv.closing = true;
                         std::thread::spawn(|| hosting::stop_all_native_blocking(hosting::STOP_GRACE + Duration::from_secs(5)));
                     }
-                    if ui.small_button("Cancelar").clicked() {
+                    if ui.small_button(tr("Cancelar", "Cancel")).clicked() {
                         self.srv.close_prompt = false;
                     }
                 });

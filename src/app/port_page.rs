@@ -101,7 +101,7 @@ impl App {
         if self.port.tab == PortTab::Share && !root.is_empty() && std::path::Path::new(&root).join("saves").is_dir() {
             let key = root.to_lowercase().replace('\\', "/");
             if !out.iter().any(|(_, d)| d.to_lowercase().replace('\\', "/") == key) {
-                out.push(("Minecraft principal (pasta .minecraft)".into(), root));
+                out.push((tr("Minecraft principal (pasta .minecraft)", "Main Minecraft installation (.minecraft folder)").into(), root));
             }
         }
         out
@@ -157,10 +157,10 @@ impl App {
                     ui.add_space(20.0);
                     ui.horizontal(|ui| {
                         let title = match self.port.tab {
-                            PortTab::Port => "Portar modpack",
-                            PortTab::Share => "Mandar mundo",
-                            PortTab::Export => "Exportar modpack",
-                            PortTab::Server => "Criar servidor",
+                            PortTab::Port => tr("Portar modpack", "Migrate modpack"),
+                            PortTab::Share => tr("Mandar mundo", "Share world"),
+                            PortTab::Export => tr("Exportar modpack", "Export modpack"),
+                            PortTab::Server => tr("Criar servidor", "Create server"),
                         };
                         ui.heading(RichText::new(title).strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -169,10 +169,10 @@ impl App {
                                     ui.spacing_mut().item_spacing.x = 2.0;
                                     // right_to_left places items right-to-left, so list rightmost first.
                                     for (label, tab) in [
-                                        ("Criar servidor", PortTab::Server),
-                                        ("Exportar pack", PortTab::Export),
-                                        ("Mandar mundo", PortTab::Share),
-                                        ("Portar versão", PortTab::Port),
+                                        (tr("Criar servidor", "Create server"), PortTab::Server),
+                                        (tr("Exportar pack", "Export pack"), PortTab::Export),
+                                        (tr("Mandar mundo", "Share world"), PortTab::Share),
+                                        (tr("Portar versão", "Migrate version"), PortTab::Port),
                                     ] {
                                         let sel = self.port.tab == tab;
                                         let b = egui::Button::new(RichText::new(label).size(13.0).color(if sel { p.accent } else { p.secondary }))
@@ -197,20 +197,20 @@ impl App {
                     ui.label(RichText::new(intro).color(p.muted));
                     ui.add_space(10.0);
                     card(ui, &p, |ui| {
-                        ui.label(RichText::new(if self.port.tab == PortTab::Share { "1. De qual modpack ou Minecraft?" } else { "1. Qual modpack?" }).strong().size(16.0));
+                        ui.label(RichText::new(if self.port.tab == PortTab::Share { "1. De qual modpack ou Minecraft?" } else { tr("1. Qual modpack?", "1. Which modpack?") }).strong().size(16.0));
                         ui.add_space(2.0);
-                        let current = if self.port.source < sources.len() { sources[self.port.source].0.clone() } else { "Outra pasta…".to_string() };
+                        let current = if self.port.source < sources.len() { sources[self.port.source].0.clone() } else { tr("Outra pasta…", "Other folder…").to_string() };
                         egui::ComboBox::from_id_salt("port_src").width(ui.available_width()).selected_text(current).show_ui(ui, |ui| {
                             for (i, (label, _)) in sources.iter().enumerate() {
                                 ui.selectable_value(&mut self.port.source, i, label);
                             }
-                            ui.selectable_value(&mut self.port.source, sources.len(), "Outra pasta… (CurseForge, outro launcher, backup)");
+                            ui.selectable_value(&mut self.port.source, sources.len(), tr("Outra pasta… (CurseForge, outro launcher, backup)", "Other folder… (CurseForge, another launcher, backup)"));
                         });
                         if self.port.source == sources.len() {
                             ui.horizontal(|ui| {
-                                ui.add(egui::TextEdit::singleline(&mut self.port.other).hint_text("cole a pasta do modpack (a que tem mods e saves)").desired_width(width - 190.0));
-                                if ui.button("Escolher pasta…").clicked() {
-                                    if let Some(d) = rfd::FileDialog::new().set_title("Escolha a pasta do modpack").pick_folder() {
+                                ui.add(egui::TextEdit::singleline(&mut self.port.other).hint_text(tr("cole a pasta do modpack (a que tem mods e saves)", "paste the modpack folder (containing mods and saves)")).desired_width(width - 190.0));
+                                if ui.button(tr("Escolher pasta…", "Choose folder…")).clicked() {
+                                    if let Some(d) = rfd::FileDialog::new().set_title(tr("Escolha a pasta do modpack", "Choose modpack folder")).pick_folder() {
                                         self.port.other = d.to_string_lossy().to_string();
                                     }
                                 }
@@ -266,10 +266,10 @@ impl App {
                         PortTab::Port => {}
                     }
                     card(ui, &p, |ui| {
-                        ui.label(RichText::new("2. Para qual versão?").strong().size(16.0));
+                        ui.label(RichText::new(tr("2. Para qual versão?", "2. Which version?")).strong().size(16.0));
                         hrow(ui, |ui| {
                             ui.label("Minecraft");
-                            let t = if self.port.target.is_empty() { "escolha…".to_string() } else { self.port.target.clone() };
+                            let t = if self.port.target.is_empty() { tr("escolha…", "choose…").to_string() } else { self.port.target.clone() };
                             egui::ComboBox::from_id_salt("port_ver").width(150.0).height(360.0).selected_text(t).show_ui(ui, |ui| {
                                 for v in &self.versions {
                                     ui.selectable_value(&mut self.port.target, v.clone(), v);
@@ -277,9 +277,9 @@ impl App {
                             });
                             ui.add_space(12.0);
                             ui.label("Loader");
-                            let lt = if self.port.loader.is_empty() { "O mesmo do pack" } else { loader_label(&self.port.loader) };
+                            let lt = if self.port.loader.is_empty() { tr("O mesmo do pack", "Same as pack") } else { loader_label(&self.port.loader) };
                             egui::ComboBox::from_id_salt("port_loader").width(150.0).selected_text(lt).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.port.loader, String::new(), "O mesmo do pack");
+                                ui.selectable_value(&mut self.port.loader, String::new(), tr("O mesmo do pack", "Same as pack"));
                                 for id in ["fabric", "forge", "neoforge"] {
                                     ui.selectable_value(&mut self.port.loader, id.to_string(), loader_label(id));
                                 }
@@ -293,7 +293,7 @@ impl App {
                     });
                     ui.add_space(10.0);
                     card(ui, &p, |ui| {
-                        ui.label(RichText::new("3. Quais mundos levar?").strong().size(16.0));
+                        ui.label(RichText::new(tr("3. Quais mundos levar?", "3. Which worlds should be included?")).strong().size(16.0));
                         if self.port.worlds.is_empty() {
                             ui.label(RichText::new("Esse pack não tem mundos salvos (ou a pasta ainda não foi escolhida).").color(p.muted).size(12.5));
                         }
@@ -304,21 +304,21 @@ impl App {
                             });
                         }
                         ui.add_space(4.0);
-                        ui.checkbox(&mut self.port.copy_config, "Levar as configurações dos mods também");
+                        ui.checkbox(&mut self.port.copy_config, tr("Levar as configurações dos mods também", "Include mod settings"));
                         ui.label(RichText::new("Os mundos são copiados. Ao abrir a cópia na versão nova, o Minecraft atualiza o mundo; blocos e itens de mods que não tiverem versão nova somem dessa cópia.").size(12.0).color(p.muted));
                     });
                     ui.add_space(14.0);
                     let ready = matches!(self.port.info, Some(Ok(_))) && !self.port.target.is_empty() && self.running.is_none();
                     ui.horizontal(|ui| {
-                        let b = egui::Button::new(RichText::new("Conferir e portar").color(p.on_accent).strong()).fill(p.accent).min_size(Vec2::new(180.0, 36.0)).corner_radius(18);
+                        let b = egui::Button::new(RichText::new(tr("Conferir e portar", "Review and migrate")).color(p.on_accent).strong()).fill(p.accent).min_size(Vec2::new(180.0, 36.0)).corner_radius(18);
                         if ui.add_enabled(ready, b).clicked() {
                             go = true;
                         }
                         if !ready {
-                            let why = if self.running.is_some() { "Espere a conversa atual terminar." } else { "Escolha o modpack e a versão nova." };
+                            let why = if self.running.is_some() { "Espere a conversa atual terminar." } else { tr("Escolha o modpack e a versão nova.", "Choose a modpack and the new version.") };
                             ui.label(RichText::new(why).size(12.5).color(p.muted));
                         } else {
-                            ui.label(RichText::new("A IA mostra o que dá pra portar e pede o seu OK antes de instalar.").size(12.5).color(p.muted));
+                            ui.label(RichText::new(tr("A IA mostra o que dá pra portar e pede o seu OK antes de instalar.", "AI will show what can be migrated and ask for approval before installing.")).size(12.5).color(p.muted));
                         }
                     });
                     ui.add_space(24.0);
@@ -329,9 +329,9 @@ impl App {
             let Some(Ok((name, _, _, _))) = &self.port.info else { return };
             let worlds: Vec<String> = self.port.worlds.iter().filter(|w| w.2).map(|w| format!("\"{}\"", w.0)).collect();
             let worlds_text = if self.port.worlds.is_empty() {
-                "Esse pack não tem mundos.".to_string()
+                tr("Esse pack não tem mundos.", "This pack has no worlds.").to_string()
             } else if worlds.is_empty() {
-                "Não leve nenhum mundo.".to_string()
+                tr("Não leve nenhum mundo.", "Skip all worlds.").to_string()
             } else {
                 format!("Leve estes mundos: {}.", worlds.join(", "))
             };
@@ -367,7 +367,7 @@ impl App {
         }
         let has_mods = matches!(&self.port.info, Some(Ok((_, _, _, m))) if *m > 0);
         card(ui, p, |ui| {
-            ui.label(RichText::new("2. Qual mundo?").strong().size(16.0));
+            ui.label(RichText::new(tr("2. Qual mundo?", "2. Which world?")).strong().size(16.0));
             ui.add_space(2.0);
             if names.is_empty() {
                 ui.label(RichText::new("Escolha acima um modpack ou pasta do Minecraft que tenha mundos salvos.").color(p.muted).size(12.5));
@@ -375,7 +375,7 @@ impl App {
             }
             let prev_world = self.port.share_world.clone();
             hrow(ui, |ui| {
-                ui.label("Mundo");
+                ui.label(tr("Mundo", "World"));
                 egui::ComboBox::from_id_salt("share_world").width(260.0).selected_text(self.port.share_world.clone()).show_ui(ui, |ui| {
                     for n in &names {
                         ui.selectable_value(&mut self.port.share_world, n.clone(), n);
@@ -392,7 +392,7 @@ impl App {
             ui.add_space(4.0);
             let busy = self.port.share_rx.is_some();
             ui.horizontal(|ui| {
-                let b = egui::Button::new(RichText::new("Criar arquivo para mandar").color(p.on_accent).strong()).fill(p.accent).min_size(Vec2::new(200.0, 34.0)).corner_radius(17);
+                let b = egui::Button::new(RichText::new(tr("Criar arquivo para mandar", "Create file to share")).color(p.on_accent).strong()).fill(p.accent).min_size(Vec2::new(200.0, 34.0)).corner_radius(17);
                 if ui.add_enabled(!busy && !self.port.share_world.is_empty(), b).clicked() {
                     let env = minecraft::resolve_env(&self.prefs());
                     let args = serde_json::json!({"source_dir": source_dir, "world": self.port.share_world, "include_mods": has_mods && self.port.share_mods});
@@ -419,7 +419,7 @@ impl App {
                         let extra = if others > 0 { format!(" Os dados de outros {others} jogador(es) já salvos no mundo também ficaram separados.") } else { String::new() };
                         ui.label(RichText::new(format!("{who} foi guardado separado: quem hospedar fica com o próprio personagem, e você recebe o seu de volta ao entrar.{extra}")).size(12.5).color(p.muted));
                     }
-                    if ui.button("📂  Abrir pasta").clicked() {
+                    if ui.button(tr("📂  Abrir pasta", "📂  Open folder")).clicked() {
                         minecraft::open_folder(v["folder"].as_str().unwrap_or(""));
                     }
                 }
@@ -443,15 +443,15 @@ impl App {
         }
         let ok_src = matches!(self.port.info, Some(Ok(_)));
         card(ui, p, |ui| {
-            ui.label(RichText::new("2. Opções do arquivo .mrpack").strong().size(16.0));
+            ui.label(RichText::new(tr("2. Opções do arquivo .mrpack", "2. .mrpack options")).strong().size(16.0));
             ui.add_space(4.0);
             if !ok_src {
                 ui.label(RichText::new("Escolha acima a pasta de um modpack válido.").color(p.muted).size(12.5));
                 return;
             }
             ui.horizontal(|ui| {
-                ui.label("Nome do pack");
-                ui.add(egui::TextEdit::singleline(&mut self.port.export_name).hint_text("ex.: Meu Modpack").desired_width(280.0));
+                ui.label(tr("Nome do pack", "Pack name"));
+                ui.add(egui::TextEdit::singleline(&mut self.port.export_name).hint_text(tr("ex.: Meu Modpack", "e.g. My Modpack")).desired_width(280.0));
             });
             ui.checkbox(&mut self.port.export_unmatched, "Incluir mods que não estão no Modrinth direto dentro do arquivo");
             ui.checkbox(&mut self.port.export_options, "Incluir também minhas configurações de vídeo e teclas (options.txt)");
@@ -459,7 +459,7 @@ impl App {
             ui.add_space(6.0);
             let busy = self.port.export_rx.is_some();
             ui.horizontal(|ui| {
-                let b = egui::Button::new(RichText::new("Exportar modpack (.mrpack)").color(p.on_accent).strong()).fill(p.accent).min_size(Vec2::new(220.0, 34.0)).corner_radius(17);
+                let b = egui::Button::new(RichText::new(tr("Exportar modpack (.mrpack)", "Export modpack (.mrpack)")).color(p.on_accent).strong()).fill(p.accent).min_size(Vec2::new(220.0, 34.0)).corner_radius(17);
                 if ui.add_enabled(!busy, b).clicked() {
                     let env = minecraft::resolve_env(&self.prefs());
                     let args = serde_json::json!({
@@ -477,7 +477,7 @@ impl App {
                 }
                 if busy {
                     ui.add(egui::Spinner::new().color(p.accent));
-                    ui.label(RichText::new("Empacotando o modpack…").size(12.5).color(p.muted));
+                    ui.label(RichText::new(tr("Empacotando o modpack…", "Packaging modpack…")).size(12.5).color(p.muted));
                 }
             });
             match &self.port.export_result {
@@ -485,7 +485,7 @@ impl App {
                     let file = v["file"].as_str().unwrap_or("");
                     let short = std::path::Path::new(file).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
                     ui.label(RichText::new(format!("Pronto! \"{short}\" ({} MB) foi salvo em Downloads ({} mods via Modrinth, {} arquivos incluídos).", v["sizeMb"], v["modrinthFiles"], v["overridesCount"])).color(p.accent));
-                    if ui.button("📂  Abrir pasta").clicked() {
+                    if ui.button(tr("📂  Abrir pasta", "📂  Open folder")).clicked() {
                         minecraft::open_folder(v["folder"].as_str().unwrap_or(""));
                     }
                 }
@@ -513,26 +513,26 @@ impl App {
             self.port.server_world.clear();
         }
         card(ui, p, |ui| {
-            ui.label(RichText::new("2. Configurar o servidor").strong().size(16.0));
+            ui.label(RichText::new(tr("2. Configurar o servidor", "2. Configure server")).strong().size(16.0));
             ui.add_space(4.0);
             if !ok_src {
                 ui.label(RichText::new("Escolha acima a pasta de um modpack válido.").color(p.muted).size(12.5));
                 return;
             }
             egui::Grid::new("server_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label("Nome do servidor");
-                ui.add(egui::TextEdit::singleline(&mut self.port.server_name).hint_text("ex.: Meu Servidor").desired_width(260.0));
+                ui.label(tr("Nome do servidor", "Server name"));
+                ui.add(egui::TextEdit::singleline(&mut self.port.server_name).hint_text(tr("ex.: Meu Servidor", "e.g. My Server")).desired_width(260.0));
                 ui.end_row();
-                ui.label("Levar um mundo");
-                let w_lbl = if self.port.server_world.is_empty() { "Nenhum (gerar mundo novo)".to_string() } else { self.port.server_world.clone() };
+                ui.label(tr("Levar um mundo", "Include a world"));
+                let w_lbl = if self.port.server_world.is_empty() { tr("Nenhum (gerar mundo novo)", "None (generate a new world)").to_string() } else { self.port.server_world.clone() };
                 egui::ComboBox::from_id_salt("srv_world").width(260.0).selected_text(w_lbl).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.port.server_world, String::new(), "Nenhum (gerar mundo novo)");
+                    ui.selectable_value(&mut self.port.server_world, String::new(), tr("Nenhum (gerar mundo novo)", "None (generate a new world)"));
                     for w in &worlds {
                         ui.selectable_value(&mut self.port.server_world, w.clone(), w);
                     }
                 });
                 ui.end_row();
-                ui.label("Memória RAM");
+                ui.label(tr("Memória RAM", "RAM"));
                 ui.horizontal(|ui| {
                     ui.add(egui::Slider::new(&mut self.port.server_ram_gb, 2..=16).suffix(" GB"));
                     ui.label(RichText::new("(4 a 6 GB é ótimo para a maioria dos packs)").size(12.0).color(p.muted));
@@ -546,7 +546,7 @@ impl App {
             ui.add_space(6.0);
             let busy = self.port.server_rx.is_some();
             ui.horizontal(|ui| {
-                let b = egui::Button::new(RichText::new("Criar pasta do servidor").color(p.on_accent).strong()).fill(p.accent).min_size(Vec2::new(210.0, 34.0)).corner_radius(17);
+                let b = egui::Button::new(RichText::new(tr("Criar pasta do servidor", "Create server folder")).color(p.on_accent).strong()).fill(p.accent).min_size(Vec2::new(210.0, 34.0)).corner_radius(17);
                 if ui.add_enabled(!busy, b).clicked() {
                     let env = minecraft::resolve_env(&self.prefs());
                     let args = serde_json::json!({
@@ -572,7 +572,7 @@ impl App {
                 Some(Ok(v)) => {
                     let skipped = v["skippedClientMods"].as_array().map(|a| a.len()).unwrap_or(0);
                     ui.label(RichText::new(format!("Servidor pronto em Downloads! {} mod(s) no servidor ({} mod(s) só visuais removidos). Abra \"iniciar-servidor.bat\" e leia o tutorial dentro da pasta.", v["includedModsCount"], skipped)).color(p.accent));
-                    if ui.button("📂  Abrir pasta do servidor").clicked() {
+                    if ui.button(tr("📂  Abrir pasta do servidor", "📂  Open server folder")).clicked() {
                         minecraft::open_folder(v["folder"].as_str().unwrap_or(""));
                     }
                 }

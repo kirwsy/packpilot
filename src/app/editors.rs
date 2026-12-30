@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use crate::config::{self, visual::*};
 use egui::{ScrollArea, TextEdit, Ui};
 use serde_json::{json, Value};
@@ -30,7 +31,7 @@ struct Shader {
     original: String,
 }
 fn preview(ui: &mut Ui, lines: &[String]) {
-    ui.strong("Revisar alterações");
+    ui.strong(tr("Revisar alterações", "Review changes"));
     ScrollArea::vertical()
         .id_salt("diff")
         .max_height(116.)
@@ -89,9 +90,9 @@ impl Editor {
                 ui.add(
                     TextEdit::singleline(&mut self.filter)
                         .desired_width((ui.available_width() - 90.).max(65.))
-                        .hint_text("Arquivo ou mod"),
+                        .hint_text(tr("Arquivo ou mod", "File or mod")),
                 );
-                if ui.button("Atualizar").clicked() {
+                if ui.button(tr("Atualizar", "Refresh")).clicked() {
                     self.refresh()
                 }
             });
@@ -139,20 +140,20 @@ impl Editor {
             }
             ui.strong(&self.file);
             ui.horizontal_wrapped(|ui| {
-                if ui.checkbox(&mut self.raw, "Texto completo").changed() && !self.raw {
+                if ui.checkbox(&mut self.raw, tr("Texto completo", "Full text")).changed() && !self.raw {
                     self.parse();
                 }
-                if has_backup(root, &self.file) && ui.button("Restaurar backup").clicked() {
+                if has_backup(root, &self.file) && ui.button(tr("Restaurar backup", "Restore backup")).clicked() {
                     self.write(None)
                 }
             });
             if !self.lines.is_empty() {
                 preview(ui, &self.lines);
                 ui.horizontal(|ui| {
-                    if ui.button("Salvar alterações").clicked() {
+                    if ui.button(tr("Salvar alterações", "Save changes")).clicked() {
                         self.write(Some(self.text.clone()))
                     }
-                    if ui.button("Descartar").clicked() {
+                    if ui.button(tr("Descartar", "Discard")).clicked() {
                         self.text = self.old.clone();
                         self.parse();
                         self.lines.clear()
@@ -160,7 +161,7 @@ impl Editor {
                 });
             }
             if !self.raw {
-                ui.add(TextEdit::singleline(&mut self.query).hint_text("Buscar opção"));
+                ui.add(TextEdit::singleline(&mut self.query).hint_text(tr("Buscar opção", "Search options")));
             }
             ScrollArea::vertical()
                 .id_salt(("fields", &self.file))
@@ -223,11 +224,12 @@ impl Editor {
                 self.text = v;
                 self.parse();
                 self.lines.clear();
-                self.status = "Configuração salva.".into()
+                self.status = tr("Configuração salva.", "Configuration saved.").into()
             }
             Err(e) => self.status = e,
         }
     }
+    pub(super) fn dismiss_shader(&mut self) -> bool { self.shader.take().is_some() }
     pub fn open_shader(&mut self, root: &Path, pack: &str) {
         self.bind(root);
         let mut s = Shader {
@@ -243,13 +245,13 @@ impl Editor {
         self.bind(root);
         let Some(s) = &mut self.shader else { return };
         let mut open = true;
-        egui::Window::new(format!("Configurar · {}", s.pack))
+        egui::Window::new(format!("{} · {}", tr("Configurar", "Configure"), s.pack))
             .open(&mut open)
             .default_width(500.)
             .show(ui.ctx(), |ui| {
                 ui.label(&s.status);
                 ui.horizontal_wrapped(|ui| {
-                    for (i, name) in ["Leve / FPS", "Equilibrado", "Cinematográfico"]
+                    for (i, name) in [tr("Leve / FPS", "Lightweight / FPS"), tr("Equilibrado", "Balanced"), tr("Cinematográfico", "Cinematic")]
                         .iter()
                         .enumerate()
                     {
@@ -263,10 +265,10 @@ impl Editor {
                     }
                 });
                 let file = format!("shaderpacks/{}.txt", s.pack);
-                if has_backup(root, &file) && ui.button("Restaurar backup").clicked() {
+                if has_backup(root, &file) && ui.button(tr("Restaurar backup", "Restore backup")).clicked() {
                     s.status = match save(root, &file, &s.original, None).and_then(|_| s.load(root))
                     {
-                        Ok(()) => "Backup restaurado.".into(),
+                        Ok(()) => tr("Backup restaurado.", "Backup restored.").into(),
                         Err(e) => e,
                     };
                 }
@@ -284,20 +286,20 @@ impl Editor {
                 }
                 if !changes.is_empty() {
                     preview(ui, &lines);
-                    if ui.button("Salvar opções").clicked() {
+                    if ui.button(tr("Salvar opções", "Save options")).clicked() {
                         s.status = match s.write(root, &file, changes) {
-                            Ok(()) => "Opções salvas.".into(),
+                            Ok(()) => tr("Opções salvas.", "Options saved.").into(),
                             Err(e) => format!("Falha ao salvar. {e}"),
                         };
                     }
                 }
-                ui.add(TextEdit::singleline(&mut s.query).hint_text("Buscar opção do shader"));
+                ui.add(TextEdit::singleline(&mut s.query).hint_text(tr("Buscar opção do shader", "Search shader options")));
                 let q = s.query.to_lowercase();
                 ScrollArea::vertical()
                     .max_height((ui.ctx().screen_rect().height() - 360.).clamp(130., 430.))
                     .show(ui, |ui| {
                         if s.options.is_empty() {
-                            ui.label("Nenhuma opção reconhecida.");
+                            ui.label(tr("Nenhuma opção reconhecida.", "No recognized options."));
                         }
                         for o in &s.options {
                             let k = o["name"].as_str().unwrap();

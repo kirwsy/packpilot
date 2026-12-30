@@ -179,6 +179,7 @@ impl App {
         let (tx, rx) = channel();
         let abort = Arc::new(AtomicBool::new(false));
         let input = RunInput {
+            lang: crate::i18n::Lang::resolve(&self.settings.language),
             cfg,
             history: chat.history.clone(),
             user_message: model_msg,
@@ -212,9 +213,9 @@ impl App {
             }
         }
         // Bound the three selectors so long versions and modes cannot push Send offscreen.
-        let version = if self.settings.mc_version.is_empty() { "Versão auto" } else { &self.settings.mc_version };
-        let loader = if self.settings.loader.is_empty() { "Loader auto" } else { loader_label(&self.settings.loader) };
-        let mode = if self.mode.is_empty() { "Modo auto" } else { mode_label(&self.mode) };
+        let version = if self.settings.mc_version.is_empty() { tr("Versão auto", "Auto version") } else { &self.settings.mc_version };
+        let loader = if self.settings.loader.is_empty() { tr("Loader auto", "Auto loader") } else { loader_label(&self.settings.loader) };
+        let mode = if self.mode.is_empty() { tr("Modo auto", "Auto mode") } else { mode_label(&self.mode) };
         let mode_width = if self.mode.is_empty() { 96.0 } else { (ui.available_width() - 455.0).clamp(100.0, 184.0) };
         let selection = |s: &str, width: f32| clipped(ui, s, 12.5, p.secondary, width - 32.0, 1, false);
         let version = selection(version, 100.0);
@@ -228,7 +229,7 @@ impl App {
             egui::ComboBox::from_id_salt("mcver").width(100.0).height(380.0).selected_text(version).show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.settings.mc_version, String::new(), "Auto");
                 if !setups.is_empty() {
-                    ui.label(RichText::new("Suas instalações").size(10.5).color(p.muted));
+                    ui.label(RichText::new(tr("Suas instalações", "Your installations")).size(10.5).color(p.muted));
                     for (v, l) in &setups {
                         let sel = self.settings.mc_version == *v && self.settings.loader == *l;
                         if ui.selectable_label(sel, format!("{v} · {}", loader_label(l))).clicked() {
@@ -237,13 +238,13 @@ impl App {
                         }
                     }
                 }
-                ui.label(RichText::new("Todas as versões").size(10.5).color(p.muted));
+                ui.label(RichText::new(tr("Todas as versões", "All versions")).size(10.5).color(p.muted));
                 for v in &self.versions {
                     ui.selectable_value(&mut self.settings.mc_version, v.clone(), v);
                 }
             })
             .response
-            .on_hover_text("Versão do Minecraft");
+            .on_hover_text(tr("Versão do Minecraft", "Minecraft version"));
             egui::ComboBox::from_id_salt("loader").width(100.0).selected_text(loader).show_ui(ui, |ui| {
                 for id in ["", "fabric", "forge", "neoforge", "quilt"] {
                     ui.selectable_value(&mut self.settings.loader, id.to_string(), loader_label(id));
@@ -252,12 +253,12 @@ impl App {
             .response
             .on_hover_text("Loader (Fabric, Forge, NeoForge, Quilt)");
             egui::ComboBox::from_id_salt("mode").width(mode_width).selected_text(mode).show_ui(ui, |ui| {
-                for (id, label, _) in MODES {
+                for (id, label, _) in &modes() {
                     ui.selectable_value(&mut self.mode, id.to_string(), *label);
                 }
             })
             .response
-            .on_hover_text(format!("Modo · {}", mode_label(&self.mode)));
+            .on_hover_text(crate::i18n::fmt!("Modo · {}", "Mode · {}", mode_label(&self.mode)));
         });
     }
     pub(super) fn history_window(&mut self, ctx: &egui::Context) {
@@ -269,26 +270,26 @@ impl App {
         let mut open = true;
         let mut select = None;
         let mut delete = None;
-        egui::Window::new("Histórico")
+        egui::Window::new(tr("Histórico", "History"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.set_width((ctx.screen_rect().width()-60.0).clamp(260.0,500.0));
-                ui.add(egui::TextEdit::singleline(&mut self.desk.history_query).hint_text("Buscar conversa ou pasta").desired_width(f32::INFINITY));
-                ui.checkbox(&mut self.desk.history_pack,"Somente conversas de modpacks");
+                ui.add(egui::TextEdit::singleline(&mut self.desk.history_query).hint_text(tr("Buscar conversa ou pasta", "Search chats or folders")).desired_width(f32::INFINITY));
+                ui.checkbox(&mut self.desk.history_pack,tr("Somente conversas de modpacks", "Modpack chats only"));
                 if let Some((i,mut title))=self.desk.rename.take(){
                     if let Some(c)=self.chats.get_mut(i) {
                         let mut keep=true;
                         ui.horizontal_wrapped(|ui|{
                             ui.add(egui::TextEdit::singleline(&mut title).char_limit(90));
-                            if ui.add_enabled(!title.trim().is_empty(),egui::Button::new("Salvar")).clicked(){
+                            if ui.add_enabled(!title.trim().is_empty(),egui::Button::new(tr("Salvar", "Save"))).clicked(){
                                 c.title=title.trim().into();
                                 storage::save_chat(c);
                                 keep=false;
                             }
-                            if ui.button("Cancelar").clicked(){keep=false;}
+                            if ui.button(tr("Cancelar", "Cancel")).clicked(){keep=false;}
                         });
                         if keep {self.desk.rename=Some((i,title));}
                     }
@@ -298,19 +299,19 @@ impl App {
                     && (!self.desk.history_pack||c.pack_dir.is_some())
                     && (c.title.to_lowercase().contains(&q)||c.pack_dir.as_deref().unwrap_or_default().to_lowercase().contains(&q))).collect();
                 list.sort_by_key(|(_,c)|!self.settings.pinned_chats.contains(&c.id));
-                if list.is_empty(){ui.label("Nenhuma conversa encontrada.");}
+                if list.is_empty(){ui.label(tr("Nenhuma conversa encontrada.", "No chats found."));}
                 egui::ScrollArea::vertical().max_height(390.0).show(ui, |ui| {
                     for (i,c) in list{
                         ui.push_id(&c.id,|ui|{
                             ui.horizontal(|ui|{
                                 let pinned=self.settings.pinned_chats.contains(&c.id);
-                                if ui.small_button(if pinned{"Soltar"}else{"Fixar"}).clicked(){
+                                if ui.small_button(if pinned{tr("Soltar", "Unpin")}else{tr("Fixar", "Pin")}).clicked(){
                                     if pinned{self.settings.pinned_chats.retain(|id|id!=&c.id);}else{self.settings.pinned_chats.push(c.id.clone());}
                                 }
                                 let w=(ui.available_width()-115.0).max(60.0);
                                 if ui.add_sized([w,28.0],egui::Button::new(&c.title).selected(i==self.current).truncate()).clicked(){select=Some(i);}
-                                if ui.small_button("Renomear").clicked(){self.desk.rename=Some((i,c.title.clone()));}
-                                if ui.small_button("×").on_hover_text("Excluir conversa").clicked(){delete=Some(i);}
+                                if ui.small_button(tr("Renomear", "Rename")).clicked(){self.desk.rename=Some((i,c.title.clone()));}
+                                if ui.small_button("×").on_hover_text(tr("Excluir conversa", "Delete chat")).clicked(){delete=Some(i);}
                             });
                             if let Some(dir)=&c.pack_dir{ui.label(RichText::new(dir).small().color(p.muted));}
                         });
@@ -374,7 +375,7 @@ impl App {
                     if running_here {
                         ui.horizontal(|ui| {
                             ui.add(egui::Spinner::new().color(p.accent));
-                            let t = self.progress.clone().unwrap_or_else(|| "Pensando…".into());
+                            let t = self.progress.clone().unwrap_or_else(|| tr("Pensando…", "Thinking…").into());
                             ui.label(RichText::new(t).color(p.muted));
                         });
                     }
@@ -403,7 +404,7 @@ impl App {
     pub(super) fn composer(&mut self, ui: &mut egui::Ui, p: &Palette, compact: bool) {
         self.main_draft();
         if let Some(dir) = &self.chats[self.current].pack_dir {
-            ui.label(RichText::new(format!("IA vinculada a {dir}")).size(12.0).color(p.accent));
+            ui.label(RichText::new(crate::i18n::fmt!("IA vinculada a {dir}", "AI linked to {dir}")).size(12.0).color(p.accent));
         }
         let ready = self.ai_ready_live();
         let is_cli = self.settings.format() == storage::ApiFormat::Cli;
@@ -417,7 +418,7 @@ impl App {
 
         ui.vertical_centered(|ui| {
             let id = egui::Id::new("composer_input");
-            let focused = ui.memory(|m| m.has_focus(id));
+            let focused = self.commands.is_none() && ui.memory(|m| m.has_focus(id));
             let edge = if focused { p.accent } else { p.border_focus.gamma_multiply(0.8) };
             let mut te_rect = egui::Rect::NOTHING;
             let mut divider_y = 0.0_f32;
@@ -436,7 +437,7 @@ impl App {
                         // Note: egui-winit swallows Key::V pressed=true on Ctrl+V when the clipboard has no text,
                         // so we detect BOTH the Win32 Ctrl+V rising edge AND egui's Key::V press/release events.
                         let (win_focused, has_text_paste, egui_paste_key) = ui.input(|i| {
-                            let focused_win = i.focused;
+                            let focused_win = i.focused && self.commands.is_none();
                             let text_pasted = i.events.iter().any(|e| matches!(e, egui::Event::Paste(s) if !s.is_empty()));
                             let key_v = i.events.iter().any(|e| {
                                 matches!(e, egui::Event::Key { key: egui::Key::V, modifiers, .. } if modifiers.command)
@@ -486,7 +487,7 @@ impl App {
                                         ui.painter().circle_filled(x_rect.center(), 8.0, Color32::from_black_alpha(180));
                                         if ui
                                             .put(x_rect, egui::Button::new(RichText::new("×").size(11.0).color(Color32::WHITE)).frame(false))
-                                            .on_hover_text("Remover imagem")
+                                            .on_hover_text(tr("Remover imagem", "Remove image"))
                                             .clicked()
                                         {
                                             remove_att = Some(i);
@@ -519,7 +520,7 @@ impl App {
                         let te = ui.add(
                             egui::TextEdit::multiline(&mut self.input)
                                 .id(id)
-                                .hint_text(RichText::new("Descreva o que você quer mudar no Minecraft…").color(p.muted))
+                                .hint_text(RichText::new(tr("Descreva o que você quer mudar no Minecraft…", "What would you like to change in Minecraft?")).color(p.muted))
                                 .desired_rows(if compact { 1 } else { 2 })
                                 .min_size(Vec2::new(0.0, if compact { 34.0 } else { 54.0 }))
                                 .frame(false)
@@ -547,12 +548,12 @@ impl App {
                                     .clicked()
                                 {
                                     if let Some(path) = rfd::FileDialog::new()
-                                        .set_title("Anexar imagem ou arquivo ao chat")
+                                        .set_title(tr("Anexar imagem ou arquivo ao chat", "Attach an image or file"))
                                         .add_filter(
-                                            "Imagens, logs, configs e modpacks",
+                                            tr("Imagens, logs, configs e modpacks", "Images, logs, configs and modpacks"),
                                             &["png", "jpg", "jpeg", "webp", "txt", "log", "mrpack", "toml", "json", "cfg", "properties", "snbt"],
                                         )
-                                        .add_filter("Imagens (prints de erro)", &["png", "jpg", "jpeg", "webp"])
+                                        .add_filter(tr("Imagens (prints de erro)", "Images (error screenshots)"), &["png", "jpg", "jpeg", "webp"])
                                         .pick_file()
                                     {
                                         self.paste_notice = None;
@@ -565,7 +566,7 @@ impl App {
                             ui.painter().rect_filled(paste_rect, 8, if hot { p.border } else { p.subtle });
                             if self.paste_img_rx.is_none() {
                                 shell::draw_icon(ui.painter(), paste_rect.center(), shell::Icon::Image, if hot { p.accent } else { p.secondary });
-                                if paste.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Colar imagem (Ctrl+V)").clicked() {
+                                if paste.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Colar imagem (Ctrl+V)", "Paste image (Ctrl+V)")).clicked() {
                                     self.try_paste_clipboard_image(ui.ctx(), true);
                                 }
                             } else {
@@ -580,10 +581,10 @@ impl App {
                                 ui.painter().rect_filled(send_rect, 10, send_fill);
                                 let send_resp = if can_send || running_here {
                                     send_resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text(if running_here { "Parar resposta" } else { "Enviar (Enter)" })
+                                        .on_hover_text(if running_here { tr("Parar resposta", "Stop response") } else { tr("Enviar (Enter)", "Send (Enter)") })
                                 } else { send_resp };
                                 if running_here {
-                                    ui.painter().rect_filled(egui::Rect::from_center_size(send_rect.center(), Vec2::splat(10.0)), CornerRadius::same(2), p.text);
+                                    ui.painter().rect_filled(egui::Rect::from_center_size(send_rect.center(), Vec2::splat(10.0)), CornerRadius::same(2), p.on_danger);
                                 } else {
                                     let c = send_rect.center();
                                     let stroke = Stroke::new(2.0_f32, if can_send { p.on_accent } else { p.accent });

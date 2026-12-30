@@ -7,11 +7,11 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 const PAGE: usize = 20;
-const ORDER: &[(&str, &str)] = &[
-    ("downloads", "Mais baixados"), ("relevance", "Relevância"),
-    ("updated", "Atualizados recentemente"), ("newest", "Mais recentes"),
-    ("follows", "Mais seguidos"),
-];
+fn order() -> [(&'static str,&'static str); 5] { [
+    ("downloads", tr("Mais baixados", "Most downloaded")), ("relevance", tr("Relevância", "Relevance")),
+    ("updated", tr("Atualizados recentemente", "Recently updated")), ("newest", tr("Mais recentes", "Newest")),
+    ("follows", tr("Mais seguidos", "Most followed")),
+] }
 const LOADERS: &[(&str, &str)] = &[
     ("fabric", "Fabric"), ("forge", "Forge"), ("neoforge", "NeoForge"), ("quilt", "Quilt"),
 ];
@@ -20,27 +20,27 @@ const MOD: u8 = 1;
 const PACK: u8 = 2;
 const SHADER: u8 = 4;
 const TEXTURE: u8 = 8;
-const KINDS: [(u8,&str,&str);4] = [(MOD,"mod","Mods"),(PACK,"modpack","Modpacks"),(SHADER,"shader","Shaders"),(TEXTURE,"resourcepack","Texturas")];
+fn kinds() -> [(u8,&'static str,&'static str); 4] { [(MOD,"mod","Mods"),(PACK,"modpack","Modpacks"),(SHADER,"shader","Shaders"),(TEXTURE,"resourcepack",tr("Texturas", "Textures"))] }
 const BOTH: u8 = MOD | PACK;
-const CATEGORIES: &[(&str, &str, u8)] = &[
-    ("realistic","Realistas",SHADER|TEXTURE), ("vanilla-like","Estilo vanilla",SHADER|TEXTURE),
-    ("low","Leves",SHADER), ("medium","Intermediários",SHADER), ("high","Avançados",SHADER),
-    ("shadows","Sombras",SHADER), ("bloom","Brilho",SHADER),
+fn categories() -> [(&'static str,&'static str,u8); 38] { [
+    ("realistic",tr("Realistas", "Realistic"),SHADER|TEXTURE), ("vanilla-like",tr("Estilo vanilla", "Vanilla-like"),SHADER|TEXTURE),
+    ("low",tr("Leves", "Lightweight"),SHADER), ("medium",tr("Intermediários", "Medium"),SHADER), ("high",tr("Avançados", "Advanced"),SHADER),
+    ("shadows",tr("Sombras", "Shadows"),SHADER), ("bloom",tr("Brilho", "Bloom"),SHADER),
     ("16x","16×",TEXTURE), ("32x","32×",TEXTURE), ("64x","64×",TEXTURE),
-    ("gui","Interface",TEXTURE), ("audio","Sons",TEXTURE), ("models","Modelos",TEXTURE),
-    ("adventure", "Aventura", BOTH), ("optimization", "Otimização", BOTH),
-    ("technology", "Tecnologia", BOTH), ("magic", "Magia", BOTH),
-    ("worldgen", "Geração de mundo", MOD), ("decoration", "Decoração", MOD),
-    ("equipment", "Equipamentos", MOD), ("mobs", "Criaturas", MOD),
-    ("utility", "Utilidades", MOD), ("library", "Bibliotecas", MOD),
-    ("storage", "Armazenamento", MOD), ("transportation", "Transporte", MOD),
-    ("game-mechanics", "Mecânicas", MOD), ("economy", "Economia", MOD),
-    ("food", "Comida", MOD), ("management", "Gerenciamento", MOD),
-    ("minigame", "Minijogos", MOD), ("social", "Social", MOD), ("cursed", "Bizarros", MOD),
-    ("challenging", "Desafiadores", PACK), ("combat", "Combate", PACK),
-    ("kitchen-sink", "Variedades", PACK), ("lightweight", "Leves", PACK),
-    ("multiplayer", "Multijogador", PACK), ("quests", "Missões", PACK),
-];
+    ("gui","Interface",TEXTURE), ("audio",tr("Sons", "Sounds"),TEXTURE), ("models",tr("Modelos", "Models"),TEXTURE),
+    ("adventure", tr("Aventura", "Adventure"), BOTH), ("optimization", tr("Otimização", "Optimization"), BOTH),
+    ("technology", tr("Tecnologia", "Technology"), BOTH), ("magic", tr("Magia", "Magic"), BOTH),
+    ("worldgen", tr("Geração de mundo", "World generation"), MOD), ("decoration", tr("Decoração", "Decoration"), MOD),
+    ("equipment", tr("Equipamentos", "Equipment"), MOD), ("mobs", tr("Criaturas", "Mobs"), MOD),
+    ("utility", tr("Utilidades", "Utilities"), MOD), ("library", tr("Bibliotecas", "Libraries"), MOD),
+    ("storage", tr("Armazenamento", "Storage"), MOD), ("transportation", tr("Transporte", "Transportation"), MOD),
+    ("game-mechanics", tr("Mecânicas", "Mechanics"), MOD), ("economy", tr("Economia", "Economy"), MOD),
+    ("food", tr("Comida", "Food"), MOD), ("management", tr("Gerenciamento", "Management"), MOD),
+    ("minigame", tr("Minijogos", "Minigames"), MOD), ("social", "Social", MOD), ("cursed", tr("Bizarros", "Unusual"), MOD),
+    ("challenging", tr("Desafiadores", "Challenging"), PACK), ("combat", tr("Combate", "Combat"), PACK),
+    ("kitchen-sink", tr("Variedades", "Variety"), PACK), ("lightweight", tr("Leves", "Lightweight"), PACK),
+    ("multiplayer", tr("Multijogador", "Multiplayer"), PACK), ("quests", tr("Missões", "Quests"), PACK),
+] }
 
 #[derive(Clone, Default, PartialEq)]
 struct Query {
@@ -54,13 +54,13 @@ struct Query {
     page: usize,
 }
 impl Query {
-    fn kind(&self) -> &'static str { KINDS[self.kind_index].1 }
-    fn scope(&self) -> u8 { KINDS[self.kind_index].0 }
+    fn kind(&self) -> &'static str { kinds()[self.kind_index].1 }
+    fn scope(&self) -> u8 { kinds()[self.kind_index].0 }
     fn loader_filter(&self) -> &'static str { if self.scope() & BOTH != 0 {self.loader} else {""} }
     fn switch(&mut self, index: usize) {
         self.kind_index = index;
         let scope = self.scope();
-        self.categories.retain(|id| CATEGORIES.iter().any(|(k, _, mask)| k == id && *mask & scope != 0));
+        self.categories.retain(|id| categories().iter().any(|(k, _, mask)| k == id && *mask & scope != 0));
         self.page = 0;
     }
     fn bind(&mut self, target: Option<&desk::Target>) {
@@ -95,7 +95,7 @@ impl Query {
         let facets = serde_json::json!(self.facets()).to_string();
         format!("{}/search?query={}&facets={}&index={}&offset={}&limit={PAGE}",
             modrinth::API, http::url_encode(self.text.trim()), http::url_encode(&facets),
-            ORDER[self.order].0, self.page * PAGE)
+            order()[self.order].0, self.page * PAGE)
     }
 }
 
@@ -226,7 +226,7 @@ impl Catalog {
             let answer = match rx.try_recv() {
                 Ok(a) => a,
                 Err(std::sync::mpsc::TryRecvError::Empty) => return,
-                Err(_) => Err("Busca interrompida.".into()),
+                Err(_) => Err(tr("Busca interrompida.", "Search interrupted.").into()),
             };
             self.pending = None;
             match answer {
@@ -288,9 +288,9 @@ fn tab(ui: &mut Ui, p: &Palette, name: &str, active: bool, width: f32) -> bool {
 fn filters(ui: &mut Ui, q: &mut Query, p: &Palette, versions: &[String], version_filter: &mut String) {
     ui.spacing_mut().item_spacing.y = 6.0;
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Filtros").font(medium_font(ui.ctx(), 17.0)));
+        ui.label(RichText::new(tr("Filtros", "Filters")).font(medium_font(ui.ctx(), 17.0)));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.link(RichText::new("Limpar").color(p.accent).size(13.0)).clicked() {
+            if ui.link(RichText::new(tr("Limpar", "Clear")).color(p.accent).size(13.0)).clicked() {
                 q.clear_filters();
             }
         });
@@ -299,10 +299,10 @@ fn filters(ui: &mut Ui, q: &mut Query, p: &Palette, versions: &[String], version
     ui.label(RichText::new("Minecraft").color(p.secondary));
     let menu = egui::ComboBox::from_id_salt("catalog_mc").width(ui.available_width())
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .selected_text(if q.mc.is_empty() { "Todas as versões" } else { &q.mc })
+        .selected_text(if q.mc.is_empty() { tr("Todas as versões", "All versions") } else { &q.mc })
         .show_ui(ui, |ui| {
             ui.add(egui::TextEdit::singleline(version_filter).hint_text("Ex. 1.20.1").desired_width(112.0));
-            let mut chosen = ui.selectable_value(&mut q.mc, String::new(), "Todas as versões").clicked();
+            let mut chosen = ui.selectable_value(&mut q.mc, String::new(), tr("Todas as versões", "All versions")).clicked();
             for v in versions.iter().filter(|s| s.contains(version_filter.trim())) {
                 chosen |= ui.selectable_value(&mut q.mc, v.clone(), v).clicked();
             }
@@ -312,7 +312,7 @@ fn filters(ui: &mut Ui, q: &mut Query, p: &Palette, versions: &[String], version
     ui.add_space(5.0);
     if q.scope() & BOTH != 0 {
     ui.label(RichText::new("Loader").color(p.secondary));
-    let name = LOADERS.iter().find(|(k, _)| *k == q.loader).map_or("Todos", |(_, name)| *name);
+    let name = LOADERS.iter().find(|(k, _)| *k == q.loader).map_or(tr("Todos", "All"), |(_, name)| *name);
     egui::ComboBox::from_id_salt("catalog_loader").width(ui.available_width())
         .selected_text(name).show_ui(ui, |ui| {
             ui.selectable_value(&mut q.loader, "", "Todos");
@@ -323,9 +323,9 @@ fn filters(ui: &mut Ui, q: &mut Query, p: &Palette, versions: &[String], version
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(4.0);
-    ui.label(RichText::new("Categorias").font(medium_font(ui.ctx(), 15.0)))
-        .on_hover_text("O projeto precisa ter todas as categorias selecionadas.");
-    for &(key, label, scope) in CATEGORIES {
+    ui.label(RichText::new(tr("Categorias", "Categories")).font(medium_font(ui.ctx(), 15.0)))
+        .on_hover_text(tr("O projeto precisa ter todas as categorias selecionadas.", "Projects must match all selected categories."));
+    for &(key, label, scope) in &categories() {
         if scope & q.scope() == 0 { continue; }
         let mut checked = q.categories.contains(key);
         let color = if checked { p.accent } else { p.secondary };
@@ -365,10 +365,10 @@ fn project_card(ui: &mut Ui, p: &Palette, item: &Project, width: f32, follows: b
     painter.galley(pos2(x, y + 58.0), desc, p.secondary);
     let action = Rect::from_min_size(pos2(r.right() - 118.0, r.bottom() - 39.0), Vec2::new(103.0, 27.0));
     painter.rect_filled(action, 7, if hot { p.accent } else { p.accent_bg });
-    painter.text(action.center(), Align2::CENTER_CENTER, "Ver versões", medium_font(ui.ctx(), 13.0),
+    painter.text(action.center(), Align2::CENTER_CENTER, tr("Ver versões", "View versions"), medium_font(ui.ctx(), 13.0),
         if hot { p.on_accent } else { p.accent });
     let mut left = x;
-    let tags = LOADERS.iter().copied().chain(CATEGORIES.iter().map(|&(k, title, _)| (k, title))).chain(KINDS.map(|(_,id,label)|(id,label)));
+    let tags = LOADERS.iter().copied().chain(categories().into_iter().map(|(k, title, _)| (k, title))).chain(kinds().map(|(_,id,label)|(id,label)));
     for (_, name) in tags.filter(|(key, _)| item.categories.iter().any(|c| c == key)) {
         let g = painter.layout_no_wrap(name.into(), FontId::proportional(12.0), p.secondary);
         let tag = Rect::from_min_size(pos2(left, y + 103.0), Vec2::new(g.size().x + 16.0, 23.0));
@@ -390,9 +390,9 @@ impl Catalog {
         ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Buscar").font(medium_font(ui.ctx(), 26.0)));
+            ui.label(RichText::new(tr("Buscar", "Search")).font(medium_font(ui.ctx(), 26.0)));
             ui.add_space(10.0);
-            for (i,(_,_,label)) in KINDS.iter().enumerate() {
+            for (i,(_,_,label)) in kinds().iter().enumerate() {
                 if tab(ui,p,label,q.kind_index==i,94.0) { q.switch(i); }
             }
         });
@@ -404,10 +404,10 @@ impl Catalog {
                 }
             }
             ui.add_space(8.0);
-            ui.label("Pack alvo");
+            ui.label(tr("Pack alvo", "Target pack"));
             egui::ComboBox::from_id_salt("catalog_target").width(target_width).truncate()
-                .selected_text(self.target.as_ref().map_or("Nenhum (livre)",|t|t.name.as_str())).show_ui(ui,|ui|{
-                    if ui.selectable_label(self.target.is_none(),"Nenhum (livre)").clicked(){
+                .selected_text(self.target.as_ref().map_or(tr("Nenhum (livre)", "None (unrestricted)"),|t|t.name.as_str())).show_ui(ui,|ui|{
+                    if ui.selectable_label(self.target.is_none(),tr("Nenhum (livre)", "None (unrestricted)")).clicked(){
                         self.target=None; q.bind(None);
                     }
                     for t in profiles.iter().map(desk::Target::from) {
@@ -417,7 +417,7 @@ impl Catalog {
                         }
                     }
                 });
-            if q.scope()==PACK {ui.small("O pack alvo serve apenas como filtro.");}
+            if q.scope()==PACK {ui.small(tr("O pack alvo serve apenas como filtro.", "The target pack is only used as a filter."));}
         });
         ui.add_space(5.0);
         ui.horizontal(|ui| {
@@ -428,11 +428,11 @@ impl Catalog {
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(19.0), Sense::hover());
                         shell::draw_icon(ui.painter(), r.center(), shell::Icon::Search, p.muted);
-                        let hint = format!("Buscar {}…",KINDS[q.kind_index].2.to_lowercase());
+                        let hint = format!("{} {}…",tr("Buscar","Search"),kinds()[q.kind_index].2.to_lowercase());
                         let edit = ui.add(egui::TextEdit::singleline(&mut q.text).frame(false)
                             .desired_width(ui.available_width() - 34.0).hint_text(hint).char_limit(150));
                         enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if !q.text.is_empty() && ui.small_button("×").on_hover_text("Apagar busca").clicked() {
+                        if !q.text.is_empty() && ui.small_button("×").on_hover_text(tr("Apagar busca", "Clear search")).clicked() {
                             q.text.clear();
                             edit.request_focus();
                             enter = true;
@@ -441,11 +441,11 @@ impl Catalog {
                 });
             ui.spacing_mut().interact_size.y = 36.0;
             egui::ComboBox::from_id_salt("catalog_order").width(ui.available_width() - 2.0)
-                .selected_text(ORDER[q.order].1).show_ui(ui, |ui| {
-                    for (i, (_, title)) in ORDER.iter().take(if q.cf {2} else {ORDER.len()}).enumerate() {
+                .selected_text(order()[q.order].1).show_ui(ui, |ui| {
+                    for (i, (_, title)) in order().iter().take(if q.cf {2} else {order().len()}).enumerate() {
                         ui.selectable_value(&mut q.order, i, *title);
                     }
-                }).response.on_hover_text("Ordenar por");
+                }).response.on_hover_text(tr("Ordenar por", "Sort by"));
         });
         ui.add_space(6.0);
         let fw = if ui.available_width() >= 850.0 { 207.0 } else { 179.0 };
@@ -467,13 +467,13 @@ impl Catalog {
                 let Some(page) = &self.results else {
                     if let Some(e) = &self.error {
                         ui.colored_label(p.danger, e);
-                        retry = ui.button("Tentar novamente").clicked();
+                        retry = ui.button(tr("Tentar novamente", "Try again")).clicked();
                     } else {
-                        ui.horizontal(|ui| { ui.spinner(); ui.label("Buscando projetos…"); });
+                        ui.horizontal(|ui| { ui.spinner(); ui.label(tr("Buscando projetos…", "Searching projects…")); });
                     }
                     return;
                 };
-                if q.cf && q.text.trim().is_empty() {ui.label("Digite o nome ou o ID de um projeto do CurseForge."); return;}
+                if q.cf && q.text.trim().is_empty() {ui.label(tr("Digite o nome ou o ID de um projeto do CurseForge.", "Enter a CurseForge project name or ID.")); return;}
                 let pages = page.total_hits.div_ceil(PAGE).max(1);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("{} {}", shell::fmt_int(page.total_hits),
@@ -490,9 +490,9 @@ impl Catalog {
                 });
                 if page.hits.is_empty() {
                     ui.add_space(12.0);
-                    ui.strong("Nenhum projeto encontrado");
-                    ui.label("Tente outro nome ou remova alguns filtros.");
-                    if ui.button("Limpar busca e filtros").clicked() {
+                    ui.strong(tr("Nenhum projeto encontrado", "No projects found"));
+                    ui.label(tr("Tente outro nome ou remova alguns filtros.", "Try another name or remove some filters."));
+                    if ui.button(tr("Limpar busca e filtros", "Clear search and filters")).clicked() {
                         q.text.clear();
                         q.clear_filters();
                     }
@@ -512,7 +512,7 @@ impl Catalog {
                             }
                         });
                     }
-                    if q.page + 1 < pages && ui.button("Próxima página →").clicked() { q.page += 1; }
+                    if q.page + 1 < pages && ui.button(tr("Próxima página →", "Next page →")).clicked() { q.page += 1; }
                 });
             });
         });
@@ -541,7 +541,7 @@ fn pack_versions(project: &str, q: &Query) -> Result<Vec<Choice>, String> {
     let data = modrinth::versions(&serde_json::json!({
         "projectType":"modpack", "slug":project, "loader":q.loader, "mcVersion":q.mc
     }))?;
-    Ok(data["versions"].as_array().ok_or("Resposta inválida.")?.iter().filter_map(|v| {
+    Ok(data["versions"].as_array().ok_or(tr("Resposta inválida.", "Invalid response."))?.iter().filter_map(|v| {
         if !v["filename"].as_str()?.ends_with(".mrpack") { return None; }
         let loader = v["loaders"].as_array()?.iter().filter_map(|a| a.as_str())
             .find(|l| matches!(*l, "forge" | "neoforge" | "fabric"))?;
@@ -596,7 +596,7 @@ impl Details {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.versions = None;
-                    self.error = Some("Consulta interrompida.".into());
+                    self.error = Some(tr("Consulta interrompida.", "Request interrupted.").into());
                 }
                 Err(_) => {}
             }
@@ -606,15 +606,15 @@ impl Details {
             ui.set_width(525.0);
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.horizontal(|ui| {
-                if ui.button("← Voltar").clicked() { action = Some(Action::Close); }
+                if ui.button(tr("← Voltar", "← Back")).clicked() { action = Some(Action::Close); }
                 if q.cf {
-                    ui.hyperlink_to("Abrir no CurseForge ↗",format!("https://www.curseforge.com/projects/{}",self.item.project_id));
+                    ui.hyperlink_to(tr("Abrir no CurseForge ↗", "Open on CurseForge ↗"),format!("https://www.curseforge.com/projects/{}",self.item.project_id));
                 } else {
-                    ui.hyperlink_to("Abrir no Modrinth ↗", format!("https://modrinth.com/{}/{}", q.kind(), self.item.project_id));
+                    ui.hyperlink_to(tr("Abrir no Modrinth ↗", "Open on Modrinth ↗"), format!("https://modrinth.com/{}/{}", q.kind(), self.item.project_id));
                 }
             });
             ui.heading(&self.item.title);
-            if q.kind()=="mod" && ui.button("+ Coleção").clicked(){
+            if q.kind()=="mod" && ui.button(tr("+ Coleção", "+ Collection")).clicked(){
                 action=Some(Action::Collect(crate::storage::CollectionMod{
                     title:self.item.title.clone(),project:self.item.project_id.clone(),
                     source:if q.cf{"curseforge"}else{"modrinth"}.into(),note:None
@@ -628,7 +628,7 @@ impl Details {
                 ui.label(&self.item.description);
                 ui.separator();
                 if q.scope()!=PACK {
-                    ui.strong("Adicionar a um modpack");
+                    ui.strong(tr("Adicionar a um modpack", "Add to a modpack"));
                     if let Some(t)=&self.target {
                         ui.label(format!("{} · {} · {}",t.name,t.mc,t.loader));
                         ui.small(t.root.display().to_string());
@@ -652,14 +652,14 @@ impl Details {
                         return;
                     }
                 }
-                ui.strong("Escolha uma versão");
+                ui.strong(tr("Escolha uma versão", "Choose a version"));
                 if self.versions.is_some() {
-                    ui.horizontal(|ui| { ui.spinner(); ui.label("Consultando arquivos…"); });
+                    ui.horizontal(|ui| { ui.spinner(); ui.label(tr("Consultando arquivos…", "Checking files…")); });
                 } else if let Some(msg) = &self.error {
                     ui.colored_label(p.danger, msg);
-                    if self.target.as_ref().is_none_or(|t|self.item.supports(t,q)) && ui.button("Tentar novamente").clicked() { self.load(q, ctx); }
+                    if self.target.as_ref().is_none_or(|t|self.item.supports(t,q)) && ui.button(tr("Tentar novamente", "Try again")).clicked() { self.load(q, ctx); }
                 } else if self.choices.is_empty() {
-                    ui.label("Nenhum arquivo compatível para instalação automática com essa combinação.");
+                    ui.label(tr("Nenhum arquivo compatível para instalação automática com essa combinação.", "No compatible files for automatic installation with these filters."));
                 }
                 for (i, choice) in self.choices.iter().enumerate() {
                     let label = match choice { Choice::File(b) => &b.file, Choice::Pack { label, .. } => label };
@@ -672,26 +672,26 @@ impl Details {
             } else if let Some(v) = self.selected.and_then(|i| self.choices.get(i)) {
                 match v {
                     Choice::File(b) if b.folder=="modpack" => {
-                        ui.label("Um perfil existente com o mesmo nome e versão poderá ser alterado.");
-                        if ui.button("Confirmar e instalar modpack").clicked(){
+                        ui.label(tr("Um perfil existente com o mesmo nome e versão poderá ser alterado.", "An existing profile with the same name and version may be changed."));
+                        if ui.button(tr("Confirmar e instalar modpack", "Confirm and install modpack")).clicked(){
                             action=Some(Action::InstallPack(installed_page::PackSource::CurseForge(b.clone())));
                         }
                     }
                     Choice::File(b) => {
-                        if !b.deps.is_empty() { ui.label(format!("Dependências obrigatórias · {}", b.deps.join(", "))); }
-                        if ui.button("Revisar instalação").clicked() {
+                        if !b.deps.is_empty() { ui.label(crate::i18n::fmt!("Dependências obrigatórias · {}", "Required dependencies · {}", b.deps.join(", "))); }
+                        if ui.button(tr("Revisar instalação", "Review installation")).clicked() {
                             if let Some(t) = self.target.clone() { action = Some(Action::InstallFile(t, b.clone())); }
                         }
                     }
                     Choice::Pack { id, .. } => {
                         ui.label("O launcher receberá o pack e o loader. Se já existir um perfil com o mesmo nome e versão, os arquivos dele poderão ser alterados.");
-                        if ui.button("Confirmar e instalar modpack").clicked() {
+                        if ui.button(tr("Confirmar e instalar modpack", "Confirm and install modpack")).clicked() {
                             action = Some(Action::InstallPack(installed_page::PackSource::Modrinth(id.clone())));
                         }
                     }
                 }
             } else {
-                ui.label(RichText::new("Nenhuma versão selecionada").color(p.muted));
+                ui.label(RichText::new(tr("Nenhuma versão selecionada", "No version selected")).color(p.muted));
             }
         });
         if dialog.should_close() { return Some(Action::Close); }
@@ -832,7 +832,7 @@ mod tests {
     #[ignore = "read-only Modrinth network check"]
     fn catalog_online() {
         let mut q = Query::default();
-        for index in 0..KINDS.len() {
+        for index in 0..kinds().len() {
             q.switch(index);
             let page = search(&q).unwrap();
             assert_eq!(page.hits.len(), PAGE);

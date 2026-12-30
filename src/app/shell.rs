@@ -3,6 +3,7 @@
 //! hero with quick numbers on the home screen, and a "Monitor" column (processor and memory)
 //! on wide windows.
 
+use crate::i18n::tr;
 use super::{brand_width, clipped, draw_brand, draw_cli_icon, format_size, hex, App, Chat, Palette, View};
 use crate::minecraft::{self, Profile};
 use crate::storage;
@@ -64,7 +65,7 @@ pub(super) struct Shell {
     ram: Option<(u64, u64)>,
 }
 
-enum NavAct {
+pub(super) enum NavAct {
     Home,
     View(View),
     Downloads,
@@ -575,7 +576,7 @@ impl App {
         self.view = v;
     }
 
-    fn apply_nav(&mut self, a: NavAct) {
+    pub(super) fn apply_nav(&mut self, a: NavAct) {
         match a {
             NavAct::Home => self.go_home(),
             NavAct::View(View::Desk) => self.desk_target(super::desk::Tab::Diagnose),
@@ -618,12 +619,12 @@ impl App {
         };
         if !self.ai_ready_live() {
             if self.ai_probing_current() {
-                return format!("{} · Verificando…", short_cli(&self.settings.provider));
+                return format!("{} · {}", short_cli(&self.settings.provider), tr("Verificando…", "Checking…"));
             }
             if self.ai_needs_login() {
-                return format!("Conectar {}", short_cli(&self.settings.provider));
+                return format!("{} {}", tr("Conectar", "Connect"), short_cli(&self.settings.provider));
             }
-            return "Conectar minha IA".to_string();
+            return tr("Conectar minha IA", "Connect my AI").to_string();
         }
         let c = self.settings.current();
         if self.settings.format() == storage::ApiFormat::Cli {
@@ -695,7 +696,7 @@ impl App {
             }
             if !narrow {
                 let (b, _) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover());
-                if icon_button(ui, Rect::from_center_size(b.center(), Vec2::splat(28.0)), egui::Id::new("nav_toggle"), Icon::Panel, p, "Abrir o menu") {
+                if icon_button(ui, Rect::from_center_size(b.center(), Vec2::splat(28.0)), egui::Id::new("nav_toggle"), Icon::Panel, p, tr("Abrir o menu", "Open menu")) {
                     *act = Some(NavAct::Toggle);
                 }
             }
@@ -703,23 +704,28 @@ impl App {
             let bw = brand_width(ui);
             draw_brand(ui, pos2(row.min.x + 6.0 + bw / 2.0, row.center().y), p, self.brand_tex.as_ref());
             let b = Rect::from_center_size(pos2(row.max.x - 14.0, row.center().y), Vec2::splat(28.0));
-            if icon_button(ui, b, egui::Id::new("nav_toggle"), Icon::Panel, p, "Recolher o menu") {
+            if icon_button(ui, b, egui::Id::new("nav_toggle"), Icon::Panel, p, tr("Recolher o menu", "Collapse menu")) {
                 *act = Some(NavAct::Toggle);
             }
         }
         ui.add_space(8.0);
+        let shortcut = if cfg!(target_os = "macos") { "Cmd+K" } else { "Ctrl+K" };
+        let label = if compact { shortcut.to_owned() } else { format!("{}    {shortcut}", tr("Comandos", "Commands")) };
+        if ui.add_sized([w, 26.0], egui::Button::new(egui::RichText::new(label).size(if compact { 9.5 } else { 12.0 }).color(p.secondary)).corner_radius(12)).on_hover_text(shortcut).clicked() {
+            self.toggle_commands();
+        }
         let home_sel = self.view == View::Chat && self.chats[self.current].items.is_empty();
-        if nav_row(ui, p, Icon::Home, "Início", None, home_sel, compact) {
+        if nav_row(ui, p, Icon::Home, tr("Início", "Home"), None, home_sel, compact) {
             *act = Some(NavAct::Home);
         }
         let pages = [
-            (Icon::Search, "Buscar", View::Catalog),
-            (Icon::Grid, "Meus modpacks", View::Installed),
-            (Icon::Calendar, "Calendário", View::Calendar),
-            (Icon::Cube, "Diagnóstico", View::Desk),
-            (Icon::Port, "Migrar e compartilhar", View::Port),
-            (Icon::Server, "Servidores", View::Server),
-            (Icon::Quests, "Missões", View::Quests),
+            (Icon::Search, tr("Buscar", "Search"), View::Catalog),
+            (Icon::Grid, tr("Meus modpacks", "My modpacks"), View::Installed),
+            (Icon::Calendar, tr("Calendário", "Calendar"), View::Calendar),
+            (Icon::Cube, tr("Diagnóstico", "Diagnostics"), View::Desk),
+            (Icon::Port, tr("Migrar e compartilhar", "Migrate and share"), View::Port),
+            (Icon::Server, tr("Servidores", "Servers"), View::Server),
+            (Icon::Quests, tr("Missões", "Quests"), View::Quests),
         ];
         for (icon, label, v) in pages {
             if nav_row(ui, p, icon, label, None, self.view == v, compact) {
@@ -746,26 +752,26 @@ impl App {
         if compact {
             ui.add_space(4.0);
             let (b, _) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::hover());
-            if icon_button(ui, Rect::from_center_size(b.center(), Vec2::splat(32.0)), egui::Id::new("nav_new_chat"), Icon::Plus, p, "Nova conversa") {
+            if icon_button(ui, Rect::from_center_size(b.center(), Vec2::splat(32.0)), egui::Id::new("nav_new_chat"), Icon::Plus, p, tr("Nova conversa", "New chat")) {
                 *act = Some(NavAct::Home);
             }
             let (b, _) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::hover());
-            if icon_button(ui, Rect::from_center_size(b.center(), Vec2::splat(32.0)), egui::Id::new("nav_history"), Icon::Clock, p, "Histórico de conversas") {
+            if icon_button(ui, Rect::from_center_size(b.center(), Vec2::splat(32.0)), egui::Id::new("nav_history"), Icon::Clock, p, tr("Histórico de conversas", "Chat history")) {
                 *act = Some(NavAct::History);
             }
         } else {
-            let head = section_label(ui, p, "Conversas", (!recent.is_empty()).then_some(recent.len()));
+            let head = section_label(ui, p, tr("Conversas", "Chats"), (!recent.is_empty()).then_some(recent.len()));
             let plus = Rect::from_center_size(pos2(head.max.x - 12.0, head.center().y), Vec2::splat(24.0));
-            if icon_button(ui, plus, egui::Id::new("nav_new_chat"), Icon::Plus, p, "Nova conversa") {
+            if icon_button(ui, plus, egui::Id::new("nav_new_chat"), Icon::Plus, p, tr("Nova conversa", "New chat")) {
                 *act = Some(NavAct::Home);
             }
             let hist = Rect::from_center_size(pos2(head.max.x - 40.0, head.center().y), Vec2::splat(24.0));
-            if icon_button(ui, hist, egui::Id::new("nav_history"), Icon::Clock, p, "Histórico de conversas") {
+            if icon_button(ui, hist, egui::Id::new("nav_history"), Icon::Clock, p, tr("Histórico de conversas", "Chat history")) {
                 *act = Some(NavAct::History);
             }
             if recent.is_empty() {
                 ui.add_space(2.0);
-                let g = clipped(ui, "Suas conversas com a IA aparecem aqui.", 12.0, p.muted, w - 16.0, 2, false);
+                let g = clipped(ui, tr("Suas conversas com a IA aparecem aqui.", "Your AI chats will appear here."), 12.0, p.muted, w - 16.0, 2, false);
                 let (r, _) = ui.allocate_exact_size(Vec2::new(w, g.size().y + 6.0), Sense::hover());
                 ui.painter().galley(pos2(r.min.x + 8.0, r.min.y + 2.0), g, p.muted);
             }
@@ -797,7 +803,7 @@ impl App {
             if recent.len() > 5 {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());
                 let col = if resp.hovered() { p.text } else { p.muted };
-                ui.painter().text(pos2(rect.min.x + 26.0, rect.center().y), Align2::LEFT_CENTER, format!("Ver todas ({})", recent.len()), FontId::proportional(12.0), col);
+                ui.painter().text(pos2(rect.min.x + 26.0, rect.center().y), Align2::LEFT_CENTER, format!("{} ({})", tr("Ver todas", "View all"), recent.len()), FontId::proportional(12.0), col);
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     *act = Some(NavAct::History);
                 }
@@ -835,13 +841,13 @@ impl App {
             })
             .unwrap_or_default();
         if !compact {
-            let head = section_label(ui, p, "Instâncias", (!profiles.is_empty()).then_some(profiles.len()));
+            let head = section_label(ui, p, tr("Instâncias", "Instances"), (!profiles.is_empty()).then_some(profiles.len()));
             let more = Rect::from_center_size(pos2(head.max.x - 12.0, head.center().y), Vec2::splat(24.0));
-            if icon_button(ui, more, egui::Id::new("nav_instances"), Icon::Grid, p, "Ver tudo em Meus modpacks") {
+            if icon_button(ui, more, egui::Id::new("nav_instances"), Icon::Grid, p, tr("Ver tudo em Meus modpacks", "See all in My modpacks")) {
                 *act = Some(NavAct::View(View::Installed));
             }
             if profiles.is_empty() {
-                let g = clipped(ui, "Nenhuma instalação do Minecraft achada. Veja em Meus modpacks.", 12.0, p.muted, w - 16.0, 3, false);
+                let g = clipped(ui, tr("Nenhuma instalação do Minecraft achada. Veja em Meus modpacks.", "No Minecraft installations found. Check My modpacks."), 12.0, p.muted, w - 16.0, 3, false);
                 let (r, _) = ui.allocate_exact_size(Vec2::new(w, g.size().y + 6.0), Sense::hover());
                 ui.painter().galley(pos2(r.min.x + 8.0, r.min.y + 2.0), g, p.muted);
             }
@@ -883,11 +889,11 @@ impl App {
         let active_count = transfers.iter().filter(|t| t.state == "Baixando").count();
         let failed_latest = transfers.first().filter(|t| t.state == "Falhou");
         let busy_op: Option<(&str, NavAct)> = if self.import_pack_rx.is_some() {
-            Some(("Importando modpack…", NavAct::View(View::Installed)))
+            Some((tr("Importando modpack…", "Importing modpack…"), NavAct::View(View::Installed)))
         } else if self.update_apply_rx.is_some() {
-            Some(("Atualizando mods…", NavAct::Downloads))
+            Some((tr("Atualizando mods…", "Updating mods…"), NavAct::Downloads))
         } else if self.desk.is_busy() {
-            Some(("Processando pack…", NavAct::View(View::Desk)))
+            Some((tr("Processando pack…", "Processing pack…"), NavAct::View(View::Desk)))
         } else {
             None
         };
@@ -908,11 +914,11 @@ impl App {
             let col = if is_err { p.danger } else { p.accent };
             ui.painter().circle_filled(rect.center(), 4.5, col);
             let tip = if let Some(dl) = active_dl {
-                format!("Baixando {} ({}/s)\nAbrir Downloads", dl.name, format_size(dl.rate))
+                crate::i18n::fmt!("Baixando {} ({}/s)\nAbrir Downloads", "Downloading {} ({}/s)\nOpen Downloads", dl.name, format_size(dl.rate))
             } else if let Some((lbl, _)) = busy_op {
-                format!("{lbl}\nAbrir andamento")
+                crate::i18n::fmt!("{lbl}\nAbrir andamento", "{lbl}\nView progress")
             } else if let Some(f) = failed_latest {
-                format!("Falha ao baixar {}\nAbrir Downloads", f.name)
+                crate::i18n::fmt!("Falha ao baixar {}\nAbrir Downloads", "Failed to download {}\nOpen Downloads", f.name)
             } else {
                 String::new()
             };
@@ -929,9 +935,9 @@ impl App {
 
         let (title, sub, progress, is_err, target_act) = if let Some(dl) = active_dl {
             let title = if active_count > 1 {
-                format!("Baixando (+{}) · {}", active_count - 1, dl.name)
+                format!("{} (+{}) · {}", tr("Baixando", "Downloading"), active_count - 1, dl.name)
             } else {
-                format!("Baixando · {}", dl.name)
+                format!("{} · {}", tr("Baixando", "Downloading"), dl.name)
             };
             let sub = if dl.total > 0 {
                 let pct = ((dl.bytes as f64 / dl.total as f64).clamp(0.0, 1.0) * 100.0) as u32;
@@ -942,9 +948,9 @@ impl App {
             let frac = (dl.total > 0).then(|| (dl.bytes as f32 / dl.total as f32).clamp(0.0, 1.0));
             (title, sub, frac, false, NavAct::Downloads)
         } else if let Some((lbl, nav)) = busy_op {
-            (lbl.to_string(), "Em andamento".to_string(), None, false, nav)
+            (lbl.to_string(), tr("Em andamento", "In progress").to_string(), None, false, nav)
         } else if let Some(f) = failed_latest {
-            (format!("Falha · {}", f.name), "Abrir Downloads para ver".to_string(), None, true, NavAct::Downloads)
+            (format!("{} · {}", tr("Falha", "Failed"), f.name), tr("Abrir Downloads para ver", "Open Downloads for details").to_string(), None, true, NavAct::Downloads)
         } else {
             return;
         };
@@ -967,7 +973,7 @@ impl App {
             ui.painter().rect_filled(fill, CornerRadius::same(2), p.accent);
         }
         if resp
-            .on_hover_text("Ver transferências e operações em andamento")
+            .on_hover_text(tr("Ver transferências e operações em andamento", "View transfers and ongoing tasks"))
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {
@@ -980,7 +986,7 @@ impl App {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.add_space(4.0);
         self.nav_activity(ui, p, compact, act);
-        if nav_row(ui, p, Icon::Settings, "Configurações", None, self.view == View::Settings, compact) {
+        if nav_row(ui, p, Icon::Settings, tr("Configurações", "Settings"), None, self.view == View::Settings, compact) {
             *act = Some(NavAct::View(View::Settings));
         }
         let w = ui.available_width();
@@ -1006,10 +1012,10 @@ impl App {
         if show_cli_icon {
             draw_cli_icon(ui.painter(), av, &self.settings.provider, p);
         } else {
-            let letter: String = if ready { label.chars().take(1).collect() } else { "IA".into() };
+            let letter: String = if ready { label.chars().take(1).collect() } else { tr("IA", "AI").into() };
             ui.painter().text(av, Align2::CENTER_CENTER, letter.to_uppercase(), FontId::proportional(12.5), p.secondary);
         }
-        let status_col = if ready { p.accent } else if probing { p.muted } else { hex(0xd99a2b) };
+        let status_col = if ready { p.accent } else if probing { p.muted } else { p.warning };
         let sd = av + Vec2::new(11.0, 11.0);
         ui.painter().circle_filled(sd, 4.5, p.bar);
         ui.painter().circle_filled(sd, 3.2, status_col);
@@ -1017,25 +1023,25 @@ impl App {
             let g = clipped(ui, &label, 13.0, p.text, w - 52.0, 1, false);
             bold(ui.painter(), pos2(rect.min.x + 44.0, rect.min.y + 6.0), g, p.text);
             let sub = if ready {
-                "IA em uso"
+                tr("IA em uso", "Current AI")
             } else if probing {
-                "Verificando conta…"
+                tr("Verificando conta…", "Checking account…")
             } else if needs_login {
-                "Entrar na conta"
+                tr("Entrar na conta", "Sign in")
             } else {
-                "Escolher provedor"
+                tr("Escolher provedor", "Choose provider")
             };
             let g = clipped(ui, sub, 11.5, if ready { p.accent } else { p.muted }, w - 52.0, 1, false);
             ui.painter().galley(pos2(rect.min.x + 44.0, rect.min.y + 24.0), g, p.muted);
         }
         let tip = if ready {
-            format!("{label}\nTrocar de IA ou de modelo nas Configurações")
+            crate::i18n::fmt!("{label}\nTrocar de IA ou de modelo nas Configurações", "{label}\nChange AI or model in Settings")
         } else if probing {
             format!("{label}\nConferindo o login do provedor CLI…")
         } else if needs_login {
-            format!("{label}\nAbra as Configurações para conectar sua conta")
+            crate::i18n::fmt!("{label}\nAbra as Configurações para conectar sua conta", "{label}\nOpen Settings to connect your account")
         } else {
-            "Escolher a sua IA nas Configurações".to_string()
+            tr("Escolher a sua IA nas Configurações", "Choose your AI in Settings").to_string()
         };
         if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             *act = Some(NavAct::View(View::Settings));
@@ -1103,7 +1109,8 @@ impl App {
         let label = egui::WidgetText::from(label).into_galley(ui, Some(egui::TextWrapMode::Truncate), w * 0.46, egui::TextStyle::Body);
         painter.galley(pos2(x + 23.0, overline_y - label.size().y / 2.0), label, mint);
 
-        let title = super::MODES.iter().find(|m| m.0 == self.mode).unwrap_or(&super::MODES[0]).2;
+        let modes = super::modes();
+        let title = modes.iter().find(|m| m.0 == self.mode).unwrap_or(&modes[0]).2;
         let mut size = (w * 0.04).clamp(24.0, 37.0);
         let mut g = painter.layout_no_wrap(title.into(), super::medium_font(ui.ctx(), size), Color32::WHITE);
         let max_w = w * 0.525;
@@ -1122,10 +1129,10 @@ impl App {
         let limit = minecraft::safe_client_ram_max_gb((total as f64 / 1_073_741_824.0).round() as u64);
         let chats = self.chats.iter().filter(|c| !c.items.is_empty()).count();
         let metrics = [
-            (fmt_int(stats.instances), if stats.instances == 1 { "instância" } else { "instâncias" }, "Ver instalações".into(), Some(NavAct::View(View::Installed))),
-            (fmt_int(stats.mods_total), if stats.mods_total == 1 { "mod" } else { "mods" }, "Ver mods instalados".into(), Some(NavAct::View(View::Installed))),
-            (fmt_int(chats), if chats == 1 { "conversa" } else { "conversas" }, "Abrir histórico".into(), Some(NavAct::History)),
-            (ram, "RAM", if total == 0 { "Memória indisponível".into() } else { format!("Até {limit} GB para o jogo") }, None),
+            (fmt_int(stats.instances), if stats.instances == 1 { tr("instância", "instance") } else { tr("instâncias", "instances") }, tr("Ver instalações", "View installations").into(), Some(NavAct::View(View::Installed))),
+            (fmt_int(stats.mods_total), if stats.mods_total == 1 { "mod" } else { "mods" }, tr("Ver mods instalados", "View installed mods").into(), Some(NavAct::View(View::Installed))),
+            (fmt_int(chats), if chats == 1 { tr("conversa", "chat") } else { tr("conversas", "chats") }, tr("Abrir histórico", "Open history").into(), Some(NavAct::History)),
+            (ram, "RAM", if total == 0 { tr("Memória indisponível", "Memory unavailable").into() } else { format!("{} {limit} GB", tr("Limite para o jogo", "Game limit")) }, None),
         ];
         let sy = y + h * 0.25;
         let mut sx = x;
@@ -1195,7 +1202,7 @@ impl App {
         let mut y = rect.min.y + pad;
         let g = painter.layout_no_wrap("Monitor".into(), FontId::proportional(16.0), p.text);
         bold(&painter, pos2(x0, y + 12.0 - g.size().y / 2.0), g, p.text);
-        let lg = painter.layout_no_wrap("A cada 2 s".into(), FontId::proportional(11.0), p.muted);
+        let lg = painter.layout_no_wrap(tr("A cada 2 s", "Every 2 s").into(), FontId::proportional(11.0), p.muted);
         let lx = rect.max.x - pad - lg.size().x;
         painter.galley(pos2(lx, y + 12.0 - lg.size().y / 2.0), lg, p.muted);
         painter.circle_filled(pos2(lx - 8.0, y + 12.0), 3.0, p.accent);
@@ -1210,13 +1217,13 @@ impl App {
         let (ram_val, ram_note) = match self.shell.ram {
             Some((used, total)) => {
                 let frac = used as f32 / total.max(1) as f32;
-                (fmt_gb(used), format!("{}% de {}", (frac * 100.0).round() as u32, fmt_gb(total)))
+                (fmt_gb(used), crate::i18n::fmt!("{}% de {}", "{}% of {}", (frac * 100.0).round() as u32, fmt_gb(total)))
             }
             None => ("—".into(), "memória".into()),
         };
         // Two columns split by a hairline, no boxes.
         let half = iw / 2.0;
-        let cols = [("Processador", cpu_val, cpu_note), ("Memória em uso", ram_val, ram_note)];
+        let cols = [(tr("Processador", "Processor"), cpu_val, cpu_note), (tr("Memória em uso", "Memory in use"), ram_val, ram_note)];
         for (i, (label, value, note)) in cols.into_iter().enumerate() {
             let cx = if i == 0 { x0 } else { x0 + half + 16.0 };
             let cwid = half - 16.0;
@@ -1231,7 +1238,7 @@ impl App {
         y += col_h;
         if let Some((used, total)) = self.shell.ram {
             y += 20.0;
-            painter.text(pos2(x0, y + 8.0), Align2::LEFT_CENTER, "Memória do PC", FontId::proportional(12.5), p.text);
+            painter.text(pos2(x0, y + 8.0), Align2::LEFT_CENTER, tr("Memória do PC", "System memory"), FontId::proportional(12.5), p.text);
             y += 16.0 + 8.0;
             let bar = Rect::from_min_size(pos2(x0, y), Vec2::new(iw, 8.0));
             painter.rect_filled(bar, CornerRadius::same(4), p.border);
@@ -1247,9 +1254,9 @@ impl App {
             y += 8.0 + 12.0;
             // (swatch, label, value, value color)
             let rows = [
-                (Some(p.accent), "Em uso agora", fmt_gb(used), p.text),
-                (Some(p.border_focus), "Livre agora", fmt_gb(total.saturating_sub(used)), p.text),
-                (None, "O Minecraft pode usar", format!("até {game_gb} GB"), p.accent),
+                (Some(p.accent), tr("Em uso agora", "In use"), fmt_gb(used), p.text),
+                (Some(p.border_focus), tr("Livre agora", "Free"), fmt_gb(total.saturating_sub(used)), p.text),
+                (None, "O Minecraft pode usar", format!("{} {game_gb} GB", tr("até", "up to")), p.accent),
             ];
             for (swatch, label, value, vcol) in rows {
                 if let Some(col) = swatch {
@@ -1266,9 +1273,9 @@ impl App {
         let w = ui.available_width();
         let pad = 16.0;
         let tips = [
-            (Icon::Image, "Cole um print do erro com Ctrl+V para pedir ajuda à IA."),
-            (Icon::Grid, "Em Diagnóstico ou Meus modpacks, você acha bibliotecas faltando e conflitos."),
-            (Icon::Cube, "Arraste um modpack .mrpack do Modrinth para a janela para instalar."),
+            (Icon::Image, tr("Cole um print do erro com Ctrl+V para pedir ajuda à IA.", "Paste an error screenshot with Ctrl+V to ask the AI for help.")),
+            (Icon::Grid, tr("Em Diagnóstico ou Meus modpacks, você acha bibliotecas faltando e conflitos.", "Check Diagnostics or My modpacks for missing libraries and conflicts.")),
+            (Icon::Cube, tr("Arraste um modpack .mrpack do Modrinth para a janela para instalar.", "Drop a Modrinth .mrpack file here to install it.")),
         ];
         let text_w = w - pad * 2.0 - 40.0;
         let galleys: Vec<_> = tips
@@ -1282,7 +1289,7 @@ impl App {
         painter.rect(rect, CornerRadius::same(16), p.soft, Stroke::new(1.0_f32, p.border), StrokeKind::Inside);
         let x0 = rect.min.x + pad;
         let mut y = rect.min.y + pad;
-        let g = painter.layout_no_wrap("Dicas".into(), FontId::proportional(16.0), p.text);
+        let g = painter.layout_no_wrap(tr("Dicas", "Tips").into(), FontId::proportional(16.0), p.text);
         bold(&painter, pos2(x0, y + 12.0 - g.size().y / 2.0), g, p.text);
         y += 24.0 + 12.0;
         for ((icon, _), g) in tips.iter().zip(galleys) {

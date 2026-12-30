@@ -2,8 +2,9 @@
 //! updates, upcoming releases, search across Bearman's catalogue, saved projects, and a detail view
 //! with one-click install via the user's own AI.
 
+use crate::i18n::tr;
 use super::shell::{bold, draw_icon, fmt_int, loader_color, Icon};
-use super::{clipped, format_downloads, hex, App, Palette, View};
+use super::{clipped, format_downloads, App, Palette, View};
 use crate::calendar::{
     self, CalendarDay, CalendarEvent, CalendarFeed, CalendarProject, CalendarQuery, ProjectDetail,
     BASE_URL, CATEGORIES, FEED_KINDS, SORTS,
@@ -576,12 +577,12 @@ impl App {
             }
         }
         ui.horizontal_wrapped(|ui|{
-            ui.heading("Descobrir");
-            ui.toggle_value(&mut self.cal.relevant_only, "Meus packs ou compatíveis")
+            ui.heading(tr("Descobrir", "Discover"));
+            ui.toggle_value(&mut self.cal.relevant_only, tr("Meus packs ou compatíveis", "My packs or compatible"))
                 .on_hover_text("Mostra mods instalados em algum pack ou projetos que listam a versão do Minecraft e o loader do perfil ativo.");
-            if self.cal.packs_rx.is_some() { ui.spinner(); ui.small("Lendo os packs…"); }
-            else if ui.small_button("Reler packs").clicked() { self.cal.pack_dirs.clear(); }
-            if ui.button("Pesquisar e instalar mods").clicked(){let t=self.active_target();self.open_catalog(t,String::new(),false);}
+            if self.cal.packs_rx.is_some() { ui.spinner(); ui.small(tr("Lendo os packs…", "Reading packs…")); }
+            else if ui.small_button(tr("Reler packs", "Reload packs")).clicked() { self.cal.pack_dirs.clear(); }
+            if ui.button(tr("Pesquisar e instalar mods", "Find and install mods")).clicked(){let t=self.active_target();self.open_catalog(t,String::new(),false);}
         });
         if !self.cal.initialized {
             self.cal.trigger_fetch(false);
@@ -617,7 +618,7 @@ impl App {
                             .feed
                             .as_ref()
                             .map(|f| calendar::format_sync_age_pt(f.synced_at_epoch))
-                            .unwrap_or_else(|| "sincronizando…".into());
+                            .unwrap_or_else(|| tr("sincronizando…", "syncing…").into());
                         let total_week = self.cal.feed.as_ref().map(|f| f.total).unwrap_or(0);
                         let card_inner_w = (w - 36.0).max(280.0);
 
@@ -633,21 +634,21 @@ impl App {
                                 // Row 1: Title + sync pill on the left, Sincronizar + Abrir site on the right (zero overlap)
                                 ui.horizontal(|ui| {
                                     ui.set_width(card_inner_w);
-                                    let g = ui.fonts(|f| f.layout_no_wrap("Calendário de Mods".into(), FontId::proportional(21.0), p.text));
+                                    let g = ui.fonts(|f| f.layout_no_wrap(tr("Calendário de Mods", "Mod calendar").into(), FontId::proportional(21.0), p.text));
                                     let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                                     bold(ui.painter(), r.min, g, p.text);
                                     ui.add_space(6.0);
                                     let dot_col = if self.cal.loading {
-                                        hex(0xf59e0b)
+                                        p.warning
                                     } else if self.cal.error.is_some() {
                                         p.danger
                                     } else {
                                         p.accent
                                     };
                                     let pill_txt = if self.cal.loading {
-                                        "Sincronizando…".to_string()
+                                        tr("Sincronizando…", "Syncing…").to_string()
                                     } else if self.cal.error.is_some() {
-                                        "Offline / erro".to_string()
+                                        tr("Offline / erro", "Offline / error").to_string()
                                     } else {
                                         format!("romanbearman.com · {sync_age}")
                                     };
@@ -667,7 +668,7 @@ impl App {
 
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         ui.spacing_mut().item_spacing.x = 6.0;
-                                        let open_btn = egui::Button::new(RichText::new("Abrir site ↗").size(12.0).color(p.secondary))
+                                        let open_btn = egui::Button::new(RichText::new(tr("Abrir site ↗", "Open site ↗")).size(12.0).color(p.secondary))
                                             .fill(p.bg)
                                             .stroke(Stroke::new(1.0_f32, p.border))
                                             .corner_radius(10)
@@ -676,7 +677,7 @@ impl App {
                                             actions.push(CalAction::OpenUrl(format!("{BASE_URL}/#/calendar")));
                                         }
                                         let sync_btn = egui::Button::new(
-                                            RichText::new(if self.cal.loading { "Sincronizando…" } else { "Sincronizar" })
+                                            RichText::new(if self.cal.loading { tr("Sincronizando…", "Syncing…") } else { tr("Sincronizar", "Sync") })
                                                 .size(12.0)
                                                 .color(if self.cal.loading { p.muted } else { p.text }),
                                         )
@@ -704,16 +705,16 @@ impl App {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                                     let saved_label = if self.cal.saved_ids.is_empty() {
-                                        "★ Salvos".to_string()
+                                        tr("★ Salvos", "★ Saved").to_string()
                                     } else {
                                         format!("★ Salvos ({})", self.cal.saved_ids.len())
                                     };
                                     let presets = [
-                                        (CalPreset::All, "Todos os eventos".to_string(), false),
-                                        (CalPreset::NewMods, "• Novos mods".to_string(), true),
-                                        (CalPreset::Releases, "Lançamentos".to_string(), false),
-                                        (CalPreset::Updates, "Atualizações".to_string(), false),
-                                        (CalPreset::Upcoming, "Em breve".to_string(), false),
+                                        (CalPreset::All, tr("Todos os eventos", "All events").to_string(), false),
+                                        (CalPreset::NewMods, tr("• Novos mods", "• New mods").to_string(), true),
+                                        (CalPreset::Releases, tr("Lançamentos", "Releases").to_string(), false),
+                                        (CalPreset::Updates, tr("Atualizações", "Updates").to_string(), false),
+                                        (CalPreset::Upcoming, tr("Em breve", "Upcoming").to_string(), false),
                                         (CalPreset::Saved, saved_label, false),
                                     ];
                                     for (pr, lbl, accent_hint) in presets {
@@ -772,7 +773,7 @@ impl App {
                                 self.cal.selected_day = None;
                                 need_refetch = true;
                             }
-                            let today_btn = egui::Button::new(RichText::new("Últimos 7 dias").size(12.0).color(p.secondary))
+                            let today_btn = egui::Button::new(RichText::new(tr("Últimos 7 dias", "Last 7 days")).size(12.0).color(p.secondary))
                                 .fill(p.soft)
                                 .stroke(Stroke::new(1.0_f32, p.border))
                                 .corner_radius(9)
@@ -793,13 +794,13 @@ impl App {
                             let te = ui.add_sized(
                                 [search_w, 30.0],
                                 egui::TextEdit::singleline(&mut self.cal.search_input)
-                                    .hint_text(RichText::new("Buscar mod no Bearman…").color(p.muted))
+                                    .hint_text(RichText::new(tr("Buscar mod no Bearman…", "Search Bearman for mods…")).color(p.muted))
                                     .margin(egui::Margin::symmetric(10, 6)),
                             );
                             if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                                 run_search = true;
                             }
-                            let go_btn = egui::Button::new(RichText::new("Buscar").size(12.0).color(p.text))
+                            let go_btn = egui::Button::new(RichText::new(tr("Buscar", "Search")).size(12.0).color(p.text))
                                 .fill(p.subtle)
                                 .stroke(Stroke::new(1.0_f32, p.border))
                                 .corner_radius(9)
@@ -808,7 +809,7 @@ impl App {
                                 run_search = true;
                             }
                             if has_clear {
-                                let clr = egui::Button::new(RichText::new("Limpar").size(12.0).color(p.muted))
+                                let clr = egui::Button::new(RichText::new(tr("Limpar", "Clear")).size(12.0).color(p.muted))
                                     .fill(p.bg)
                                     .stroke(Stroke::new(1.0_f32, p.border))
                                     .corner_radius(9)
@@ -832,16 +833,16 @@ impl App {
                             let kind_label = FEED_KINDS
                                 .iter()
                                 .find(|(k, _)| *k == self.cal.kind_filter)
-                                .map(|(_, l)| *l)
-                                .unwrap_or("Todos os tipos");
+                                .map(|(_, l)| calendar_label(l))
+                                .unwrap_or(tr("Todos os tipos", "All types"));
                             let prev_kind = self.cal.kind_filter.clone();
                             egui::ComboBox::from_id_salt("cal_kind_combo")
                                 .width(114.0)
                                 .selected_text(RichText::new(kind_label).size(12.0))
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut self.cal.kind_filter, String::new(), "Todos os tipos");
+                                    ui.selectable_value(&mut self.cal.kind_filter, String::new(), tr("Todos os tipos", "All types"));
                                     for (id, lbl) in FEED_KINDS {
-                                        ui.selectable_value(&mut self.cal.kind_filter, (*id).to_string(), *lbl);
+                                        ui.selectable_value(&mut self.cal.kind_filter, (*id).to_string(), calendar_label(lbl));
                                     }
                                 });
                             if self.cal.kind_filter != prev_kind {
@@ -855,15 +856,15 @@ impl App {
                             let cat_label = CATEGORIES
                                 .iter()
                                 .find(|(k, _)| *k == self.cal.category_filter)
-                                .map(|(_, l)| *l)
-                                .unwrap_or("Todas as categorias");
+                                .map(|(_, l)| calendar_label(l))
+                                .unwrap_or(tr("Todas as categorias", "All categories"));
                             let prev_cat = self.cal.category_filter.clone();
                             egui::ComboBox::from_id_salt("cal_cat_combo")
                                 .width(146.0)
                                 .selected_text(RichText::new(cat_label).size(12.0))
                                 .show_ui(ui, |ui| {
                                     for (id, lbl) in CATEGORIES {
-                                        ui.selectable_value(&mut self.cal.category_filter, (*id).to_string(), *lbl);
+                                        ui.selectable_value(&mut self.cal.category_filter, (*id).to_string(), calendar_label(lbl));
                                     }
                                 });
                             if self.cal.category_filter != prev_cat {
@@ -874,15 +875,15 @@ impl App {
                             let sort_label = SORTS
                                 .iter()
                                 .find(|(k, _)| *k == self.cal.sort)
-                                .map(|(_, l)| *l)
-                                .unwrap_or("Padrão Bearman");
+                                .map(|(_, l)| calendar_label(l))
+                                .unwrap_or(tr("Padrão Bearman", "Bearman default"));
                             let prev_sort = self.cal.sort.clone();
                             egui::ComboBox::from_id_salt("cal_sort_combo")
                                 .width(126.0)
                                 .selected_text(RichText::new(sort_label).size(12.0))
                                 .show_ui(ui, |ui| {
                                     for (id, lbl) in SORTS {
-                                        ui.selectable_value(&mut self.cal.sort, (*id).to_string(), *lbl);
+                                        ui.selectable_value(&mut self.cal.sort, (*id).to_string(), calendar_label(lbl));
                                     }
                                 });
                             if self.cal.sort != prev_sort {
@@ -892,7 +893,7 @@ impl App {
                             // 1-click "Só Modrinth" source filter
                             let mr_on = self.cal.modrinth_only;
                             let mr_btn = egui::Button::new(
-                                RichText::new("Só Modrinth").size(12.0).color(if mr_on { p.accent } else { p.secondary }),
+                                RichText::new(tr("Só Modrinth", "Modrinth only")).size(12.0).color(if mr_on { p.accent } else { p.secondary }),
                             )
                             .fill(if mr_on { p.accent_bg } else { p.soft })
                             .stroke(Stroke::new(1.0_f32, if mr_on { p.accent } else { p.border }))
@@ -910,7 +911,7 @@ impl App {
                             // Right-aligned Lista / Semana layout toggle (always visible, zero overlap)
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                for (lay, lbl) in [(CalLayout::Week, "Semana"), (CalLayout::Agenda, "Lista")] {
+                                for (lay, lbl) in [(CalLayout::Week, tr("Semana", "Week")), (CalLayout::Agenda, tr("Lista", "List"))] {
                                     let sel = self.cal.layout == lay;
                                     let btn = egui::Button::new(
                                         RichText::new(lbl).size(12.0).color(if sel { p.accent } else { p.secondary }),
@@ -1006,7 +1007,7 @@ impl App {
                                     ui.horizontal(|ui| {
                                         ui.label(RichText::new(format!("Não consegui sincronizar com romanbearman.com: {err}")).size(12.5).color(p.text));
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if ui.button("Tentar de novo").clicked() {
+                                            if ui.button(tr("Tentar de novo", "Retry")).clicked() {
                                                 need_refetch = true;
                                             }
                                         });
@@ -1070,7 +1071,7 @@ impl App {
                                     "{}\n{} evento(s) — clique para {}",
                                     calendar::format_day_full_pt(date),
                                     fmt_int(*count),
-                                    if is_sel { "mostrar toda a semana" } else { "focar só neste dia" }
+                                    if is_sel { tr("mostrar toda a semana", "show full week") } else { tr("focar só neste dia", "focus on this day") }
                                 );
                                 if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     if is_sel {
@@ -1088,12 +1089,12 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.set_width(w);
                             let mode_desc = match self.cal.preset {
-                                CalPreset::NewMods => "novos mods",
-                                CalPreset::Releases => "lançamentos",
-                                CalPreset::Updates => "atualizações",
-                                CalPreset::Upcoming => "em breve",
-                                CalPreset::Saved => "projetos salvos",
-                                CalPreset::All => "eventos no calendário",
+                                CalPreset::NewMods => tr("novos mods", "new mods"),
+                                CalPreset::Releases => tr("lançamentos", "releases"),
+                                CalPreset::Updates => tr("atualizações", "updates"),
+                                CalPreset::Upcoming => tr("em breve", "upcoming"),
+                                CalPreset::Saved => tr("projetos salvos", "saved projects"),
+                                CalPreset::All => tr("eventos no calendário", "calendar events"),
                             };
                             let mr_suffix = if self.cal.modrinth_only { " (filtro: só Modrinth)" } else { "" };
                             if let Some(sel) = self.cal.selected_day.clone() {
@@ -1116,7 +1117,7 @@ impl App {
                                     .strong()
                                     .color(p.text),
                                 );
-                                let all_btn = egui::Button::new(RichText::new("Mostrar semana toda").size(11.5).color(p.accent))
+                                let all_btn = egui::Button::new(RichText::new(tr("Mostrar semana toda", "Show full week")).size(11.5).color(p.accent))
                                     .fill(p.accent_bg)
                                     .stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.5)))
                                     .corner_radius(10);
@@ -1137,9 +1138,9 @@ impl App {
                             if self.cal.selected_day.is_none() {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let lbl = if self.cal.newest_first {
-                                        "Ordem: Mais recentes"
+                                        tr("Ordem: Mais recentes", "Order: Newest")
                                     } else {
-                                        "Ordem: Mais antigos"
+                                        tr("Ordem: Mais antigos", "Order: Oldest")
                                     };
                                     let b = egui::Button::new(RichText::new(lbl).size(11.5).color(p.muted))
                                         .fill(p.bg)
@@ -1191,7 +1192,7 @@ impl App {
                                             ui.label(RichText::new(msg).size(13.5).color(p.secondary));
                                             ui.add_space(8.0);
                                             if self.cal.preset != CalPreset::NewMods {
-                                                let b = egui::Button::new(RichText::new("Ver Novos mods da semana").size(12.5).color(p.accent))
+                                                let b = egui::Button::new(RichText::new(tr("Ver Novos mods da semana", "View this week's new mods")).size(12.5).color(p.accent))
                                                     .fill(p.accent_bg)
                                                     .stroke(Stroke::new(1.0_f32, p.accent))
                                                     .corner_radius(10);
@@ -1243,7 +1244,7 @@ impl App {
                                                                 );
                                                                 ui.label(RichText::new(head).size(13.5).strong().color(if is_today { p.accent } else { p.text }));
                                                                 if is_today {
-                                                                    ui.label(RichText::new("HOJE").size(10.0).strong().color(p.accent));
+                                                                    ui.label(RichText::new(tr("HOJE", "TODAY")).size(10.0).strong().color(p.accent));
                                                                 }
                                                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                                     ui.label(RichText::new(fmt_int(day.total)).size(11.5).color(p.muted));
@@ -1256,7 +1257,7 @@ impl App {
                                                                 } else if self.cal.modrinth_only && !day.events.is_empty() {
                                                                     "Sem mods do Modrinth nesta página"
                                                                 } else {
-                                                                    "Sem lançamentos"
+                                                                    tr("Sem lançamentos", "No releases")
                                                                 };
                                                                 ui.label(RichText::new(empty_lbl).size(12.0).color(p.muted));
                                                             } else {
@@ -1282,7 +1283,7 @@ impl App {
                                                                 let loading_more = self.cal.paging_days.contains(&day.date);
                                                                 let rem = day.total.saturating_sub(day.events.len());
                                                                 let lbl = if loading_more {
-                                                                    "Carregando…".into()
+                                                                    tr("Carregando…", "Loading…").into()
                                                                 } else {
                                                                     format!("Carregar mais ({} restantes)", fmt_int(rem))
                                                                 };
@@ -1327,7 +1328,7 @@ impl App {
                                                 .corner_radius(8)
                                                 .inner_margin(egui::Margin::symmetric(7, 2))
                                                 .show(ui, |ui| {
-                                                    ui.label(RichText::new("Hoje").size(11.0).strong().color(p.accent));
+                                                    ui.label(RichText::new(tr("Hoje", "Today")).size(11.0).strong().color(p.accent));
                                                 });
                                         }
                                         ui.add_space(6.0);
@@ -1376,7 +1377,7 @@ impl App {
                                         let loading_more = self.cal.paging_days.contains(&day.date);
                                         let rem = day.total.saturating_sub(day.events.len());
                                         let lbl = if loading_more {
-                                            "Carregando mais projetos…".into()
+                                            tr("Carregando mais projetos…", "Loading more projects…").into()
                                         } else {
                                             format!("Carregar mais de {} (+20 · {} restantes)", calendar::format_day_short_pt(&day.date), fmt_int(rem))
                                         };
@@ -1515,7 +1516,7 @@ impl App {
                         let g = clipped(ui, &proj.title, 18.0, p.text, max_w - 130.0, 1, false);
                         let (tr, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                         bold(ui.painter(), tr.min, g, p.text);
-                        let mut meta = vec![proj.kind_pt().to_string()];
+                        let mut meta = vec![calendar_label(proj.kind_pt()).to_string()];
                         if !proj.author.is_empty() {
                             meta.push(format!("por {}", proj.author));
                         }
@@ -1535,7 +1536,7 @@ impl App {
                             ui.painter().rect_filled(cr, CornerRadius::same(7), p.subtle);
                         }
                         draw_icon(ui.painter(), cr.center(), Icon::Close, if resp.hovered() { p.text } else { p.muted });
-                        if resp.on_hover_text("Fechar").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        if resp.on_hover_text(tr("Fechar", "Close")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             keep_open = false;
                         }
                     });
@@ -1546,10 +1547,10 @@ impl App {
                 // Action buttons
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-                    if matches!(proj.kind_pt(),"Mod"|"Modpack"|"Shader"|"Textura") && ui.button("Ver versões compatíveis").clicked(){
+                    if matches!(proj.kind_pt(),"Mod"|"Modpack"|"Shader"|"Textura") && ui.button(tr("Ver versões compatíveis", "View compatible versions")).clicked(){
                         actions.push(CalAction::Direct(proj.clone()));
                     }
-                    let install_btn = egui::Button::new(RichText::new("Pedir à IA").size(13.0).strong().color(p.on_accent))
+                    let install_btn = egui::Button::new(RichText::new(tr("Pedir à IA", "Ask AI")).size(13.0).strong().color(p.on_accent))
                         .fill(p.accent)
                         .stroke(Stroke::NONE)
                         .corner_radius(10)
@@ -1558,10 +1559,10 @@ impl App {
                         actions.push(CalAction::Install(proj.clone()));
                     }
 
-                    let save_lbl = if saved { "★ Salvo" } else { "☆ Salvar" };
-                    let save_btn = egui::Button::new(RichText::new(save_lbl).size(12.5).color(if saved { hex(0xf59e0b) } else { p.secondary }))
+                    let save_lbl = if saved { tr("★ Salvo", "★ Saved") } else { tr("☆ Salvar", "☆ Save") };
+                    let save_btn = egui::Button::new(RichText::new(save_lbl).size(12.5).color(if saved { p.warning } else { p.secondary }))
                         .fill(p.soft)
-                        .stroke(Stroke::new(1.0_f32, if saved { hex(0xf59e0b).gamma_multiply(0.6) } else { p.border }))
+                        .stroke(Stroke::new(1.0_f32, if saved { p.warning.gamma_multiply(0.6) } else { p.border }))
                         .corner_radius(10)
                         .min_size(Vec2::new(0.0, 32.0));
                     if ui.add(save_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -1580,7 +1581,7 @@ impl App {
                         }
                     }
 
-                    let bm_btn = egui::Button::new(RichText::new("Ver no Bearman ↗").size(12.5).color(p.secondary))
+                    let bm_btn = egui::Button::new(RichText::new(tr("Ver no Bearman ↗", "View on Bearman ↗")).size(12.5).color(p.secondary))
                         .fill(p.soft)
                         .stroke(Stroke::new(1.0_f32, p.border))
                         .corner_radius(10)
@@ -1646,7 +1647,7 @@ impl App {
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
                                 for cat in proj.categories.iter().take(6) {
-                                    let lbl = CATEGORIES.iter().find(|(k, _)| k.eq_ignore_ascii_case(cat)).map(|(_, l)| *l).unwrap_or(cat.as_str());
+                                    let lbl = CATEGORIES.iter().find(|(k, _)| k.eq_ignore_ascii_case(cat)).map(|(_, l)| calendar_label(l)).unwrap_or(cat.as_str());
                                     egui::Frame::new()
                                         .fill(p.soft)
                                         .stroke(Stroke::new(1.0_f32, p.border_soft))
@@ -1669,7 +1670,7 @@ impl App {
                             });
                         } else if let Some(detail) = &self.cal.detail_loaded {
                             if !detail.body_text.is_empty() {
-                                ui.label(RichText::new("Sobre este projeto").size(13.5).strong().color(p.text));
+                                ui.label(RichText::new(tr("Sobre este projeto", "About this project")).size(13.5).strong().color(p.text));
                                 ui.add_space(4.0);
                                 let shown: String = detail.body_text.chars().take(3500).collect();
                                 ui.label(RichText::new(shown).size(12.5).color(p.secondary));
@@ -1677,7 +1678,7 @@ impl App {
                             }
 
                             if !detail.versions.is_empty() {
-                                ui.label(RichText::new("Versões recentes").size(13.5).strong().color(p.text));
+                                ui.label(RichText::new(tr("Versões recentes", "Recent versions")).size(13.5).strong().color(p.text));
                                 ui.add_space(6.0);
                                 for ver in detail.versions.iter().take(8) {
                                     egui::Frame::new()
@@ -1690,7 +1691,7 @@ impl App {
                                                 let name = if !ver.title.is_empty() { &ver.title } else { &ver.number };
                                                 ui.label(RichText::new(name).size(12.5).strong().color(p.text));
                                                 if !ver.channel.is_empty() && !ver.channel.eq_ignore_ascii_case("release") {
-                                                    let ch_col = if ver.channel.eq_ignore_ascii_case("beta") { hex(0xf59e0b) } else { hex(0xf87171) };
+                                                    let ch_col = if ver.channel.eq_ignore_ascii_case("beta") { p.warning } else { p.danger };
                                                     egui::Frame::new()
                                                         .fill(ch_col.gamma_multiply(0.16))
                                                         .corner_radius(5)
@@ -1702,7 +1703,7 @@ impl App {
                                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                     if !ver.url.is_empty() {
                                                         if ui
-                                                            .add(egui::Button::new(RichText::new("Arquivo ↗").size(11.0).color(p.accent)).frame(false))
+                                                            .add(egui::Button::new(RichText::new(tr("Arquivo ↗", "File ↗")).size(11.0).color(p.accent)).frame(false))
                                                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                                                             .clicked()
                                                         {
@@ -1738,7 +1739,7 @@ impl App {
 
                         // Extra links (source / wiki / issues / discord)
                         let links: Vec<(&str, &str)> = [
-                            ("Código-fonte", proj.source.as_str()),
+                            (tr("Código-fonte", "Source code"), proj.source.as_str()),
                             ("Wiki", proj.wiki.as_str()),
                             ("Issues", proj.issues.as_str()),
                             ("Discord", proj.discord.as_str()),
@@ -1781,14 +1782,14 @@ impl App {
 
         // Section header with "Abrir calendário" link (text + painter arrow) on the right
         let (hrect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
-        let title_g = ui.fonts(|f| f.layout_no_wrap("Novos mods da semana".into(), FontId::proportional(17.0), p.text));
+        let title_g = ui.fonts(|f| f.layout_no_wrap(tr("Novos mods da semana", "New mods this week").into(), FontId::proportional(17.0), p.text));
         let tw = title_g.size().x;
         bold(ui.painter(), pos2(hrect.min.x, hrect.center().y - title_g.size().y / 2.0), title_g, p.text);
         let note_max = (width - tw - 172.0).max(40.0);
         let note_g = clipped(ui, "sincronizado com romanbearman.com", 12.5, p.muted, note_max, 1, false);
         ui.painter().galley(pos2(hrect.min.x + tw + 12.0, hrect.center().y - note_g.size().y / 2.0 + 1.5), note_g, p.muted);
 
-        let link_g = ui.fonts(|f| f.layout_no_wrap("Abrir calendário".into(), FontId::proportional(12.5), p.accent));
+        let link_g = ui.fonts(|f| f.layout_no_wrap(tr("Abrir calendário", "Open calendar").into(), FontId::proportional(12.5), p.accent));
         let arrow_w = 9.0_f32;
         let content_w = link_g.size().x + 4.0 + arrow_w;
         let link_r = Rect::from_min_size(
@@ -1932,9 +1933,9 @@ fn draw_project_icon(
 fn event_badge_colors(event_type: &str, p: &Palette) -> (Color32, Color32) {
     match event_type {
         "release" => (p.accent_bg, p.accent),
-        "update" => (Color32::from_rgba_unmultiplied(59, 130, 246, 36), hex(0x60a5fa)),
-        "upcoming" => (Color32::from_rgba_unmultiplied(245, 158, 11, 36), hex(0xf59e0b)),
-        "placement" => (Color32::from_rgba_unmultiplied(234, 179, 8, 40), hex(0xfacc15)),
+        "update" => (Color32::from_rgba_unmultiplied(59, 130, 246, 36), p.info),
+        "upcoming" => (Color32::from_rgba_unmultiplied(245, 158, 11, 36), p.warning),
+        "placement" => (Color32::from_rgba_unmultiplied(234, 179, 8, 40), p.warning),
         _ => (p.subtle, p.secondary),
     }
 }
@@ -1985,7 +1986,7 @@ fn draw_project_card(
     draw_project_icon(painter, icon_r, &proj.title, tex, p, 8);
 
     // Event badge in top-right corner
-    let badge_lbl = if ev.featured { "★ Destaque" } else { ev.type_label_pt() };
+    let badge_lbl = if ev.featured { tr("★ Destaque", "★ Featured") } else { calendar_label(ev.type_label_pt()) };
     let (badge_bg, badge_fg) = if ev.featured {
         event_badge_colors("placement", p)
     } else {
@@ -2003,7 +2004,7 @@ fn draw_project_card(
     let title_g = clipped(ui, &proj.title, if compact_col { 13.0 } else { 14.0 }, p.text, title_max_w, 1, false);
     bold(painter, pos2(tx, rect.min.y + 11.0), title_g, p.text);
 
-    let mut sub_parts = vec![proj.kind_pt().to_string()];
+    let mut sub_parts = vec![calendar_label(proj.kind_pt()).to_string()];
     if !proj.author.is_empty() {
         sub_parts.push(proj.author.clone());
     }
@@ -2042,7 +2043,7 @@ fn draw_project_card(
     let limit_x = star_r.min.x - 6.0;
 
     let src_lbl = proj.source_label();
-    let src_col = if src_lbl == "Modrinth" { p.accent } else { hex(0xe8924a) };
+    let src_col = if src_lbl == "Modrinth" { p.accent } else { p.warning };
     let sg = clipped(ui, src_lbl, 10.0, src_col, 80.0, 1, false);
     let sw = sg.size().x + 10.0;
     if cx + sw <= limit_x {
@@ -2064,12 +2065,12 @@ fn draw_project_card(
     }
 
     // Star bookmark button
-    let star_col = if saved { hex(0xf59e0b) } else if star_resp.hovered() { p.text } else { p.muted };
+    let star_col = if saved { p.warning } else if star_resp.hovered() { p.text } else { p.muted };
     if star_resp.hovered() || saved {
         painter.rect_filled(
             star_r,
             CornerRadius::same(6),
-            if saved { hex(0xf59e0b).gamma_multiply(0.16) } else { p.subtle },
+            if saved { p.warning.gamma_multiply(0.16) } else { p.subtle },
         );
     }
     painter.text(star_r.center(), Align2::CENTER_CENTER, if saved { "★" } else { "☆" }, FontId::proportional(13.0), star_col);
@@ -2078,14 +2079,56 @@ fn draw_project_card(
     let inst_bg = if install_resp.hovered() { p.accent } else { p.accent_bg };
     let inst_fg = if install_resp.hovered() { p.on_accent } else { p.accent };
     painter.rect(install_r, CornerRadius::same(7), inst_bg, Stroke::new(1.0_f32, p.accent.gamma_multiply(0.55)), StrokeKind::Inside);
-    painter.text(install_r.center(), Align2::CENTER_CENTER, "Instalar", FontId::proportional(11.0), inst_fg);
+    painter.text(install_r.center(), Align2::CENTER_CENTER, tr("Instalar", "Install"), FontId::proportional(11.0), inst_fg);
 
-    if star_resp.on_hover_text(if saved { "Remover dos salvos" } else { "Salvar nos favoritos" }).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+    if star_resp.on_hover_text(if saved { tr("Remover dos salvos", "Remove from saved") } else { tr("Salvar nos favoritos", "Save to favorites") }).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         act = Some(CalAction::ToggleSave(proj.id.clone()));
-    } else if install_resp.on_hover_text(if matches!(proj.kind_pt(),"Mod"|"Modpack"|"Shader"|"Textura") {"Revisar versões e escolher o pack"}else{"Preparar um pedido à IA"}).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+    } else if install_resp.on_hover_text(if matches!(proj.kind_pt(),"Mod"|"Modpack"|"Shader"|"Textura") {tr("Revisar versões e escolher o pack", "Review versions and choose a pack")}else{tr("Preparar um pedido à IA", "Prepare an AI request")}).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         act = Some(if matches!(proj.kind_pt(),"Mod"|"Modpack"|"Shader"|"Textura") {CalAction::Direct(proj.clone())} else {CalAction::Install(proj.clone())});
     } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         act = Some(CalAction::OpenDetail(proj.clone()));
     }
     act
+}
+
+fn calendar_label(label: &str) -> &str {
+    let en = match label {
+        "Texturas" => "Textures",
+        "Mundos" => "Worlds",
+        "Novos" => "New",
+        "Atualizações" => "Updates",
+        "Em breve" => "Upcoming",
+        "Padrão Bearman" => "Bearman default",
+        "Mais baixados" => "Most downloaded",
+        "Menos baixados" => "Least downloaded",
+        "Todas as categorias" => "All categories",
+        "Aventura e RPG" => "Adventure & RPG",
+        "Tecnologia" => "Technology",
+        "Magia" => "Magic",
+        "Desempenho" => "Performance",
+        "Geração de mundo" => "World generation",
+        "Utilidades e QoL" => "Utilities & QoL",
+        "Combate e Equipamentos" => "Combat & equipment",
+        "Decoração e Visual" => "Decorations & visuals",
+        "Comida" => "Food",
+        "Terror" => "Horror",
+        "Criaturas e Mobs" => "Creatures & mobs",
+        "Biomas" => "Biomes",
+        "Dimensões" => "Dimensions",
+        "Estruturas" => "Structures",
+        "Armazenamento" => "Storage",
+        "Mapa e Info" => "Map & info",
+        "Correções" => "Fixes",
+        "API e Bibliotecas" => "APIs & libraries",
+        "Servidor" => "Server",
+        "Outros" => "Other",
+        "Textura" => "Texture",
+        "Mundo" => "World",
+        "Novo" => "New",
+        "Atualização" => "Update",
+        "Destaque" => "Featured",
+        "Evento" => "Event",
+        _ => return label,
+    };
+    tr(label, en)
 }

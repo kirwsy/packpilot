@@ -75,7 +75,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.spinner();
                 ui.label(&job.status);
-                if !job.status.starts_with("Criando") && ui.button("Cancelar tradução").clicked()
+                if !job.status.starts_with("Criando") && ui.button(tr("Cancelar tradução", "Cancel translation")).clicked()
                 {
                     job.stop.store(true, Ordering::Relaxed)
                 }
@@ -99,7 +99,7 @@ impl App {
         }
         if !q.drag_offsets.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Salvar posições").clicked() {
+                if ui.button(tr("Salvar posições", "Save positions")).clicked() {
                     q.notice = Some(match edit::positions(root, ch, &q.drag_offsets) {
                         Ok(()) => {
                             q.drag_offsets.clear();
@@ -109,13 +109,13 @@ impl App {
                         Err(e) => (false, e),
                     });
                 }
-                if ui.button("Descartar posições").clicked() {
+                if ui.button(tr("Descartar posições", "Discard positions")).clicked() {
                     q.drag_offsets.clear()
                 }
             });
             return;
         }
-        if ui.button("Traduzir missões para PT-BR").clicked() {
+        if ui.button(tr("Traduzir missões para PT-BR", "Translate quests into Brazilian Portuguese")).clicked() {
             q.translator.all = false;
             match Plan::extract(root, std::slice::from_ref(ch)) {
                 Ok(p) => q.translator.plan = Some(p),
@@ -127,7 +127,7 @@ impl App {
         }
         egui::Modal::new("translate_quests".into()).show(ui.ctx(), |ui| {
             ui.set_max_width(440.);
-            ui.heading("Traduzir missões para PT-BR");
+            ui.heading(tr("Traduzir missões para PT-BR", "Translate quests into Brazilian Portuguese"));
             let old = q.translator.all;
             ui.radio_value(&mut q.translator.all, false, "Apenas capítulo atual");
             ui.radio_value(&mut q.translator.all, true, "Todos os capítulos");
@@ -150,7 +150,7 @@ impl App {
             }
             let (n, t) = q.translator.plan.as_ref().unwrap().counts();
             ui.strong(format!("Capítulos: {n} · Textos: {t}"));
-            ui.label("Os textos serão enviados à IA configurada. O Packpilot cria um backup antes de salvar.");
+            ui.label(tr("Os textos serão enviados à IA configurada. O Packpilot cria um backup antes de salvar.", "Text will be sent to the configured AI. Packpilot creates a backup before saving."));
             if !ai_ready {
                 ui.colored_label(
                     warn_col,
@@ -159,7 +159,7 @@ impl App {
             }
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(t > 0 && ai_ready, egui::Button::new("Iniciar tradução"))
+                    .add_enabled(t > 0 && ai_ready, egui::Button::new(tr("Iniciar tradução", "Start translation")))
                     .clicked()
                 {
                     let plan = q.translator.plan.take().unwrap();
@@ -178,7 +178,7 @@ impl App {
                         let _ = tx.send(Event::Done(result));
                     });
                 }
-                if ui.button("Cancelar").clicked() {
+                if ui.button(tr("Cancelar","Cancel")).clicked() {
                     q.translator.plan = None;
                 }
             });

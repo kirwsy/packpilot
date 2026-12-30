@@ -133,7 +133,7 @@ impl App {
                                         );
                                         if resp
                                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .on_hover_text("Favoritos e chaves de API / IA local")
+                                            .on_hover_text(tr("Favoritos e chaves de API / IA local", "Favorites and API keys / Local AI"))
                                             .clicked()
                                         {
                                             self.picker_provider = "__other".into();
@@ -153,7 +153,7 @@ impl App {
                                     painter.line_segment([c - Vec2::new(0.0, 5.5), c + Vec2::new(0.0, 5.5)], Stroke::new(1.6_f32, st_col));
                                     if resp
                                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text("Conectar ou gerenciar provedores")
+                                        .on_hover_text(tr("Conectar ou gerenciar provedores", "Connect or manage providers"))
                                         .clicked()
                                     {
                                         go_settings = true;
@@ -184,14 +184,14 @@ impl App {
                                     .show(ui, |ui| {
                                         ui.set_width(panel_w - 28.0);
                                         ui.horizontal(|ui| {
-                                            ui.label(RichText::new("Favoritos e API").strong().size(15.5));
+                                            ui.label(RichText::new(tr("Favoritos e API", "Favorites and API")).strong().size(15.5));
                                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                 if ui.small_button("×").clicked() {
                                                     close_now = true;
                                                 }
                                             });
                                         });
-                                        ui.label(RichText::new("Chaves de API, IA local e atalhos salvos").size(12.0).color(p.muted));
+                                        ui.label(RichText::new(tr("Chaves de API, IA local e atalhos salvos", "API keys, local AI and saved shortcuts")).size(12.0).color(p.muted));
                                         ui.add_space(10.0);
                                         let cur_prov = self.settings.provider.clone();
                                         let cur_model = self.settings.current().model.trim().to_string();
@@ -201,7 +201,7 @@ impl App {
                                         let mut picked_api: Option<String> = None;
                                         egui::ScrollArea::vertical().max_height(height - 90.0).show(ui, |ui| {
                                             if !favs.is_empty() {
-                                                ui.label(RichText::new("FAVORITOS").size(10.5).color(p.muted));
+                                                ui.label(RichText::new(tr("FAVORITOS", "FAVORITES")).size(10.5).color(p.muted));
                                                 ui.add_space(4.0);
                                                 for fav in &favs {
                                                     let active = fav.provider == cur_prov && fav.model == cur_model;
@@ -216,7 +216,7 @@ impl App {
                                                 ui.add_space(6.0);
                                             }
                                             if !ready_api.is_empty() {
-                                                ui.label(RichText::new("API / IA LOCAL").size(10.5).color(p.muted));
+                                                ui.label(RichText::new(tr("API / IA LOCAL", "API / LOCAL AI")).size(10.5).color(p.muted));
                                                 ui.add_space(4.0);
                                                 for (apid, albl, amodel) in &ready_api {
                                                     let active = *apid == cur_prov;
@@ -245,7 +245,7 @@ impl App {
                                     "cli_claude" => "Claude",
                                     "cli_chatgpt" => "ChatGPT",
                                     "cli_opencode" => "OpenCode",
-                                    _ => "IA",
+                                    _ => tr("IA", "AI"),
                                 };
                                 let subtitle = match &st {
                                     Some(s) if s.installed => {
@@ -256,7 +256,7 @@ impl App {
                                             format!("{ver} ({})", crate::cli::cli_runtime_name(&pid))
                                         }
                                     }
-                                    Some(_) => format!("Não instalado ({})", crate::cli::cli_runtime_name(&pid)),
+                                    Some(_) => crate::i18n::fmt!("Não instalado ({})", "Not installed ({})", crate::cli::cli_runtime_name(&pid)),
                                     None => crate::cli::cli_runtime_name(&pid).to_string(),
                                 };
 
@@ -276,14 +276,14 @@ impl App {
                                                     ui.add_space(8.0);
                                                     if ui
                                                         .add(egui::Button::new(RichText::new("⟳").size(13.5).color(p.muted)).frame(false))
-                                                        .on_hover_text("Recarregar modelos disponíveis")
+                                                        .on_hover_text(tr("Recarregar modelos disponíveis", "Reload available models"))
                                                         .clicked()
                                                     {
                                                         self.cli_models_rx = Some(crate::cli::fetch_live_models_stream());
                                                     }
                                                 }
                                                 if !installed {
-                                                    if ui.small_button("Instalar").clicked() {
+                                                    if ui.small_button(tr("Instalar", "Install")).clicked() {
                                                         self.cli_selected = pid.clone();
                                                         go_settings = true;
                                                         close_now = true;
@@ -305,7 +305,7 @@ impl App {
                                                 ui.add(
                                                     egui::TextEdit::singleline(&mut self.picker_search)
                                                         .frame(false)
-                                                        .hint_text(RichText::new("Buscar modelos…").color(p.muted))
+                                                        .hint_text(RichText::new(tr("Buscar modelos…", "Search models…")).color(p.muted))
                                                         .desired_width(panel_w - 50.0),
                                                 );
                                             });
@@ -361,12 +361,12 @@ impl App {
                                                     ui.horizontal(|ui| {
                                                         ui.add(egui::Spinner::new().size(15.0).color(p.accent));
                                                         ui.add_space(6.0);
-                                                        ui.label(RichText::new("Carregando modelos disponíveis…").size(13.0).color(p.muted));
+                                                        ui.label(RichText::new(tr("Carregando modelos disponíveis…", "Loading available models…")).size(13.0).color(p.muted));
                                                     });
                                                 } else if !installed {
                                                     ui.add_space(10.0);
                                                     ui.label(
-                                                        RichText::new(format!("Instale o CLI de {title} nas Configurações para ver os modelos reais."))
+                                                        RichText::new(crate::i18n::fmt!("Instale o CLI de {title} nas Configurações para ver os modelos reais.", "Install the {title} CLI in Settings to see available models."))
                                                             .size(13.0)
                                                             .color(p.muted),
                                                     );
@@ -374,9 +374,9 @@ impl App {
                                                     ui.add_space(6.0);
                                                     ui.label(
                                                         RichText::new(if q.is_empty() {
-                                                            "Nenhum modelo retornado pelo CLI."
+                                                            tr("Nenhum modelo retornado pelo CLI.", "The CLI returned no models.")
                                                         } else {
-                                                            "Nenhum modelo encontrado para essa busca."
+                                                            tr("Nenhum modelo encontrado para essa busca.", "No matching models.")
                                                         })
                                                         .size(13.0)
                                                         .color(p.muted),
@@ -405,7 +405,7 @@ impl App {
                                                             lp.rect_filled(lrect, CornerRadius::same(7), p.subtle.gamma_multiply(0.7));
                                                         }
                                                         let lbl = lp.layout_no_wrap(
-                                                            "Modelos anteriores".into(),
+                                                            tr("Modelos anteriores", "Older models").into(),
                                                             FontId::proportional(13.0),
                                                             p.muted,
                                                         );
@@ -482,16 +482,16 @@ impl App {
                                         let eff_opts = crate::cli::model_effort_options(&pid, active_opt);
                                         let before_eff = entry.effort.clone();
                                         ui.horizontal(|ui| {
-                                            ui.label(RichText::new("Esforço").size(13.0).color(p.muted));
+                                            ui.label(RichText::new(tr("Esforço", "Effort")).size(13.0).color(p.muted));
                                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                 if eff_opts.is_empty() {
-                                                    ui.label(RichText::new("Não se aplica").size(12.5).color(p.muted));
+                                                    ui.label(RichText::new(tr("Não se aplica", "Not applicable")).size(12.5).color(p.muted));
                                                 } else {
                                                     let cur_eff_lbl = eff_opts
                                                         .iter()
                                                         .find(|(k, _)| k == entry.effort.trim())
                                                         .map(|(_, v)| v.as_str())
-                                                        .unwrap_or("Padrão");
+                                                        .unwrap_or(tr("Padrão", "Default"));
                                                     egui::ComboBox::from_id_salt(("picker_effort", &pid))
                                                         .width(128.0)
                                                         .selected_text(RichText::new(cur_eff_lbl).strong().size(13.0))

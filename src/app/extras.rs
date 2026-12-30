@@ -1,6 +1,7 @@
 //! Installed-page extras: the mod safety check, the "Mapa dos mods" graph and the
 //! "nova versão" notice. Mods come only from Modrinth (CurseForge was taken out).
 
+use crate::i18n::tr;
 use super::{card, hex, App, Palette, Pending};
 use crate::app_update::{self, AppReleaseInfo};
 use crate::modmap::{MapFilter, ModGraph, NodeKind};
@@ -8,7 +9,7 @@ use crate::security::{audit, PackSecurityReport, RiskLevel};
 use egui::{Align, Color32, CornerRadius, FontId, Layout, RichText, Stroke, Vec2};
 use std::sync::mpsc::{channel, Receiver};
 
-const WARN: u32 = 0xd99a2b;
+
 
 pub(super) struct Extras {
     // safety check
@@ -118,7 +119,7 @@ impl Extras {
 fn risk_color(p: &Palette, r: RiskLevel) -> Color32 {
     match r {
         RiskLevel::Safe => p.accent,
-        RiskLevel::Warning => hex(WARN),
+        RiskLevel::Warning => p.warning,
         RiskLevel::Critical => p.danger,
     }
 }
@@ -271,7 +272,7 @@ impl App {
             let (title, col) = if rep.critical_count > 0 {
                 (format!("⛔ {} mod(s) perigoso(s) encontrado(s)", rep.critical_count), p.danger)
             } else if rep.warning_count > 0 {
-                (format!("🛡 Nenhum vírus conhecido · {} aviso(s) para conferir", rep.warning_count), hex(WARN))
+                (format!("🛡 Nenhum vírus conhecido · {} aviso(s) para conferir", rep.warning_count), p.warning)
             } else {
                 ("🛡 Tudo limpo".to_string(), p.accent)
             };
@@ -281,7 +282,7 @@ impl App {
                     if ui.add(egui::Button::new(RichText::new("✖").size(12.0).color(p.muted)).frame(false)).clicked() {
                         close = true;
                     }
-                    if ui.small_button("Verificar de novo").clicked() {
+                    if ui.small_button(tr("Verificar de novo", "Check again")).clicked() {
                         self.start_security_scan(mods_dir);
                     }
                 });
@@ -291,7 +292,7 @@ impl App {
                 for (n, label, c) in [
                     (rep.scanned_count, "verificados", p.text),
                     (rep.verified_modrinth_count, "idênticos ao oficial do Modrinth", p.accent),
-                    (rep.warning_count, "com aviso", hex(WARN)),
+                    (rep.warning_count, "com aviso", p.warning),
                     (rep.critical_count, "perigosos", p.danger),
                 ] {
                     egui::Frame::new().fill(p.bg).stroke(Stroke::new(1.0_f32, p.border)).corner_radius(8).inner_margin(egui::Margin::symmetric(9, 4)).show(ui, |ui| {
@@ -317,12 +318,12 @@ impl App {
                 Ok(items)=>for item in items {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(&item.filename).on_hover_text(item.findings.iter().map(|f|f.message.as_str()).collect::<Vec<_>>().join("\n"));
-                        if ui.small_button("Restaurar").on_hover_text("O jogo poderá carregar este mod de novo. Restaure apenas se confiar nele.").clicked(){
+                        if ui.small_button(tr("Restaurar", "Restore")).on_hover_text("O jogo poderá carregar este mod de novo. Restaure apenas se confiar nele.").clicked(){
                             change=Some(audit::restore_quarantined_mod(game,&item.id));
                         }
                         if self.ex.delete_id.as_ref()==Some(&item.id){
                             if ui.small_button("Excluir definitivamente").clicked(){change=Some(audit::delete_quarantined_mod(game,&item.id));}
-                            if ui.small_button("Cancelar").clicked(){self.ex.delete_id=None;}
+                            if ui.small_button(tr("Cancelar", "Cancel")).clicked(){self.ex.delete_id=None;}
                         }else if ui.small_button("Excluir").clicked(){self.ex.delete_id=Some(item.id.clone());}
                     });
                 }
@@ -343,7 +344,7 @@ impl App {
                                 if ui.small_button("Quarentena").clicked() {
                                     change=Some(audit::quarantine_mod(game,it));
                                 }
-                                if ui.add(egui::Button::new(RichText::new("Remover").size(12.5).color(p.danger)).frame(false)).clicked() {
+                                if ui.add(egui::Button::new(RichText::new(tr("Remover", "Remove")).size(12.5).color(p.danger)).frame(false)).clicked() {
                                     remove = Some(it.filename.clone());
                                 }
                                 if ui.add(egui::Button::new(RichText::new("VirusTotal").size(12.5)).frame(false)).on_hover_text("Ver o que 70 antivírus dizem deste arquivo (abre no navegador)").clicked() {
@@ -483,7 +484,7 @@ impl App {
                                 ui.horizontal(|ui| {
                                     ui.add(egui::TextEdit::singleline(&mut self.ex.map_search).hint_text("procurar mod…").desired_width(145.0));
                                     map_filters(ui, &mut self.ex);
-                                    if ui.small_button("Centralizar").clicked() {
+                                    if ui.small_button(tr("Centralizar", "Center")).clicked() {
                                         self.ex.map_fit = true;
                                     }
                                 });
@@ -540,7 +541,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Mapa dos mods").strong().size(15.5));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Centralizar").clicked() {
+                    if ui.small_button(tr("Centralizar", "Center")).clicked() {
                         self.ex.map_fit = true;
                     }
                     if ui.small_button("⟳").on_hover_text("Ler os mods de novo").clicked() {
@@ -653,7 +654,7 @@ fn node_ring_color(n: &crate::modmap::MapNode, title: &str, p: &Palette, is_prob
         return p.danger;
     }
     if n.kind == NodeKind::Library {
-        return hex(0x38bdf8);
+        return p.info;
     }
     const RINGS: &[u32] = &[0xc084fc, 0x38bdf8, 0x34d399, 0xf472b6, 0xfbbf24, 0x60a5fa, 0xfb7185];
     let family = title.split(|c: char| !c.is_alphanumeric()).next().unwrap_or(title).to_ascii_lowercase();
@@ -673,7 +674,7 @@ fn focus_map_node(ex: &mut Extras, g: &ModGraph, idx: usize) {
 
 #[allow(clippy::too_many_arguments)]
 fn map_filters(ui: &mut egui::Ui, ex: &mut Extras) {
-    for (value, label) in [(MapFilter::All, "Todos"), (MapFilter::Libraries, "Bibliotecas"),
+    for (value, label) in [(MapFilter::All, tr("Todos", "All")), (MapFilter::Libraries, tr("Bibliotecas", "Libraries")),
         (MapFilter::Client, "Só cliente"), (MapFilter::Problems, "Problemas")] {
         if ui.selectable_value(&mut ex.map_filter, value, label).changed() {
             ex.map_sel = None;
@@ -707,7 +708,7 @@ fn draw_selected_mod_details(
         ui.label(RichText::new(title).strong().size(14.0));
         ui.label(RichText::new(kind_lbl).size(12.0).color(if kind == NodeKind::Missing { p.danger } else { p.muted }));
         if client_only && kind != NodeKind::Missing {
-            ui.label(RichText::new("· só cliente").size(11.5).color(hex(0x38bdf8)));
+            ui.label(RichText::new("· só cliente").size(11.5).color(p.info));
         }
         if !file.is_empty() {
             ui.label(RichText::new(file).size(11.5).color(p.muted));
@@ -765,7 +766,7 @@ fn draw_selected_mod_details(
         ui.label(RichText::new("Não depende de outros mods e nenhum mod depende dele.").size(12.0).color(p.muted));
     }
     if kind != NodeKind::Missing && !used_by.is_empty() {
-        ui.label(RichText::new("Remover este faz os mods de \"Usado por\" pararem de abrir.").size(11.5).color(hex(WARN)));
+        ui.label(RichText::new("Remover este faz os mods de \"Usado por\" pararem de abrir.").size(11.5).color(p.warning));
     }
     jump
 }
@@ -977,7 +978,7 @@ fn draw_map(
         if Some(i) == focus || matches(i) {
             painter.circle_filled(c, r + 6.5, ring_col.gamma_multiply(0.22));
         }
-        painter.circle_filled(c, r, hex(0x16161a).gamma_multiply(a.max(0.35)));
+        painter.circle_filled(c, r, p.soft.gamma_multiply(a.max(0.35)));
 
         if let Some(tex) = mod_circle_tex(n, visuals, mods_dir) {
             let img_rect = egui::Rect::from_center_size(c, Vec2::splat((r - 1.2).max(4.0) * 2.0));

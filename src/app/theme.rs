@@ -17,6 +17,9 @@ pub(super) struct Palette {
     pub(super) text: Color32,
     pub(super) secondary: Color32,
     pub(super) muted: Color32,
+    pub(super) warning: Color32,
+    pub(super) info: Color32,
+    pub(super) on_danger: Color32,
     pub(super) danger: Color32,
 }
 
@@ -32,13 +35,15 @@ impl Palette {
                 border: hex(0x2b3444), border_soft: hex(0x242c3a), border_focus: hex(0x485970),
                 accent: hex(0x64e6b0), accent_bg: hex(0x18372f), on_accent: hex(0x092e25),
                 text: hex(0xf2f5fb), secondary: hex(0xc1cad8), muted: hex(0x94a1b7), danger: hex(0xff807c),
+                warning: hex(0xffbf57), info: hex(0x74c9ff), on_danger: hex(0x350b0b),
             }
         } else {
             Palette {
                 bg: hex(0xf4f6fa), bar: hex(0xfafbfd), soft: Color32::WHITE, subtle: hex(0xeef2f8),
-                border: hex(0xd9e0eb), border_soft: hex(0xe4e9f0), border_focus: hex(0x9cabc1),
+                border: hex(0xbac7da), border_soft: hex(0xced8e6), border_focus: hex(0x657992),
                 accent: hex(0x007856), accent_bg: hex(0xdaf4e9), on_accent: Color32::WHITE,
-                text: hex(0x172031), secondary: hex(0x3c4c63), muted: hex(0x586880), danger: hex(0xb62b3e),
+                text: hex(0x172031), secondary: hex(0x3c4c63), muted: hex(0x506078), danger: hex(0xb62b3e),
+                warning: hex(0x884500), info: hex(0x15588a), on_danger: Color32::WHITE,
             }
         }
     }
@@ -423,5 +428,34 @@ pub(super) fn bold(painter: &egui::Painter, pos: Pos2, galley: Arc<egui::Galley>
     } else {
         painter.galley(pos, galley.clone(), color);
         painter.galley(pos + Vec2::new(0.45, 0.0), galley, color);
+    }
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::*;
+
+    fn luminance(color: Color32) -> f64 {
+        let linear = |byte: u8| {
+            let s = f64::from(byte) / 255.0;
+            if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+    }
+
+    #[test]
+    fn both_themes_meet_wcag_aa() {
+        for dark in [true, false] {
+            let p = Palette::new(dark);
+            for (fg, bg) in [
+                (p.text, p.bg), (p.text, p.soft), (p.secondary, p.bg), (p.muted, p.bg),
+                (p.on_accent, p.accent), (p.warning, p.soft), (p.on_danger, p.danger),
+                (p.info, p.bg), (p.accent, p.bg),
+            ] {
+                let (a, b) = (luminance(fg), luminance(bg));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(ratio >= 4.5, "{fg:?} on {bg:?}: {ratio}");
+            }
+        }
     }
 }

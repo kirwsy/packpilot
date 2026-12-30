@@ -522,18 +522,18 @@ pub fn add_days(ymd: &str, delta: i64) -> String {
 
 pub fn month_short_pt(m: u32) -> &'static str {
     match m {
-        1 => "jan",
-        2 => "fev",
-        3 => "mar",
-        4 => "abr",
-        5 => "mai",
-        6 => "jun",
-        7 => "jul",
-        8 => "ago",
-        9 => "set",
-        10 => "out",
-        11 => "nov",
-        12 => "dez",
+        1 => crate::i18n::tr("jan", "Jan"),
+        2 => crate::i18n::tr("fev", "Feb"),
+        3 => crate::i18n::tr("mar", "Mar"),
+        4 => crate::i18n::tr("abr", "Apr"),
+        5 => crate::i18n::tr("mai", "May"),
+        6 => crate::i18n::tr("jun", "Jun"),
+        7 => crate::i18n::tr("jul", "Jul"),
+        8 => crate::i18n::tr("ago", "Aug"),
+        9 => crate::i18n::tr("set", "Sep"),
+        10 => crate::i18n::tr("out", "Oct"),
+        11 => crate::i18n::tr("nov", "Nov"),
+        12 => crate::i18n::tr("dez", "Dec"),
         _ => "—",
     }
 }
@@ -541,26 +541,26 @@ pub fn month_short_pt(m: u32) -> &'static str {
 pub fn weekday_short_pt(ymd: &str) -> &'static str {
     let Some((y, m, d)) = parse_ymd(ymd) else { return "" };
     match weekday_from_days(days_from_civil(y, m, d)) {
-        0 => "Dom",
-        1 => "Seg",
-        2 => "Ter",
-        3 => "Qua",
-        4 => "Qui",
-        5 => "Sex",
-        _ => "Sáb",
+        0 => crate::i18n::tr("Dom", "Sun"),
+        1 => crate::i18n::tr("Seg", "Mon"),
+        2 => crate::i18n::tr("Ter", "Tue"),
+        3 => crate::i18n::tr("Qua", "Wed"),
+        4 => crate::i18n::tr("Qui", "Thu"),
+        5 => crate::i18n::tr("Sex", "Fri"),
+        _ => crate::i18n::tr("Sáb", "Sat"),
     }
 }
 
 pub fn weekday_long_pt(ymd: &str) -> &'static str {
     let Some((y, m, d)) = parse_ymd(ymd) else { return "" };
     match weekday_from_days(days_from_civil(y, m, d)) {
-        0 => "Domingo",
-        1 => "Segunda",
-        2 => "Terça",
-        3 => "Quarta",
-        4 => "Quinta",
-        5 => "Sexta",
-        _ => "Sábado",
+        0 => crate::i18n::tr("Domingo", "Sunday"),
+        1 => crate::i18n::tr("Segunda", "Monday"),
+        2 => crate::i18n::tr("Terça", "Tuesday"),
+        3 => crate::i18n::tr("Quarta", "Wednesday"),
+        4 => crate::i18n::tr("Quinta", "Thursday"),
+        5 => crate::i18n::tr("Sexta", "Friday"),
+        _ => crate::i18n::tr("Sábado", "Saturday"),
     }
 }
 
@@ -571,7 +571,7 @@ pub fn format_day_short_pt(ymd: &str) -> String {
 
 pub fn format_day_full_pt(ymd: &str) -> String {
     let Some((y, m, d)) = parse_ymd(ymd) else { return ymd.to_string() };
-    format!("{}, {} de {} de {}", weekday_long_pt(ymd), d, month_short_pt(m), y)
+    crate::i18n::fmt!("{}, {} de {} de {}", "{}, {} {} {}", weekday_long_pt(ymd), d, month_short_pt(m), y)
 }
 
 pub fn format_range_pt(from: &str, through: &str) -> String {
@@ -589,21 +589,21 @@ pub fn format_range_pt(from: &str, through: &str) -> String {
 
 pub fn format_sync_age_pt(epoch: u64) -> String {
     if epoch == 0 {
-        return "ainda não sincronizado".into();
+        return crate::i18n::tr("ainda não sincronizado", "not synced yet").into();
     }
     let now = storage::now_secs();
     let diff = now.saturating_sub(epoch);
     if diff < 60 {
-        "agora mesmo".into()
+        crate::i18n::tr("agora mesmo", "just now").into()
     } else if diff < 3600 {
         let mins = diff / 60;
-        if mins == 1 { "há 1 min".into() } else { format!("há {mins} min") }
+        if mins == 1 { crate::i18n::tr("há 1 min", "1 min ago").into() } else { crate::i18n::fmt!("há {mins} min", "{mins} min ago") }
     } else if diff < 86_400 {
         let hrs = diff / 3600;
-        if hrs == 1 { "há 1 h".into() } else { format!("há {hrs} h") }
+        if hrs == 1 { crate::i18n::tr("há 1 h", "1 h ago").into() } else { crate::i18n::fmt!("há {hrs} h", "{hrs} h ago") }
     } else {
         let days = diff / 86_400;
-        if days == 1 { "há 1 dia".into() } else { format!("há {days} dias") }
+        if days == 1 { crate::i18n::tr("há 1 dia", "1 day ago").into() } else { crate::i18n::fmt!("há {days} dias", "{days} days ago") }
     }
 }
 

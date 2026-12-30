@@ -24,6 +24,9 @@ enum Action {
     HighContrast,
     ScaleDelta(i16),
     ScaleReset,
+    Guide,
+    Updates,
+    Support,
     ClearCache,
     Language,
     NewPack,
@@ -87,6 +90,9 @@ impl App {
         for (page, pt, en) in PAGES {
             c.add(tr(pt, en), Action::Page(page));
         }
+        c.add(tr("Reabrir guia inicial","Reopen setup guide"),Action::Guide);
+        c.add(tr("Verificar atualizações","Check for updates"),Action::Updates);
+        c.add(tr("Exportar pacote de suporte (.zip)","Export support bundle (.zip)"),Action::Support);
         c.add(tr("Nova conversa", "New chat"), Action::Page(View::Chat));
         c.add(tr("Novo modpack", "New modpack"), Action::NewPack);
         c.add(tr("Coleções", "Collections"), Action::Collections);
@@ -152,6 +158,9 @@ impl App {
             self.show_ai_switcher = false;
         }
         match action {
+            Action::Guide=>self.guide.reopen(),
+            Action::Updates=>{self.view=View::Settings;self.check_updates_now();}
+            Action::Support=>self.ex.support_open=true,
             Action::Page(View::Chat) => self.go_home(),
             Action::Page(v) => self.apply_nav(NavAct::View(v)),
             Action::Chat(i) => self.apply_nav(NavAct::Chat(i)),

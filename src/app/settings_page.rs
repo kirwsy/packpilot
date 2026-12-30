@@ -53,6 +53,78 @@ impl App {
 }
 
 impl App {
+    pub(super) fn appearance_controls(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        ui.label(RichText::new("Idioma / Language").strong().size(17.0));
+        ui.horizontal_wrapped(|ui| {
+            for (pref, name) in [("", "Automático / Auto"), ("pt-BR", "Português (Brasil)"), ("en", "English")] {
+                ui.radio_value(&mut self.settings.language, pref.to_owned(), name);
+            }
+        });
+        ui.add_space(10.0);
+        ui.label(RichText::new(tr("Aparência", "Appearance")).strong().size(17.0));
+        ui.horizontal_wrapped(|ui| {
+            ui.radio_value(&mut self.settings.dark, true, tr("Escuro", "Dark"));
+            ui.radio_value(&mut self.settings.dark, false, tr("Claro", "Light"));
+            ui.add_space(10.0);
+            ui.checkbox(
+                &mut self.settings.high_contrast,
+                tr("Alto contraste (WCAG AAA)", "High contrast (WCAG AAA)"),
+            );
+        });
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(tr("Escala da interface", "Interface scale")).size(13.5).color(p.secondary));
+            let cur_scale = self.settings.clamped_ui_scale_pct();
+            for pct in [90u16, 100, 110, 120, 125] {
+                if ui.selectable_label(cur_scale == pct, format!("{pct}%")).clicked() {
+                    self.settings.ui_scale_pct = pct;
+                }
+            }
+            ui.label(RichText::new("Ctrl + / Ctrl - / Ctrl 0").size(11.5).color(p.muted));
+        });
+    }
+
+    pub(super) fn support_button(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .button(tr(
+                "Exportar pacote de suporte (.zip)",
+                "Export support bundle (.zip)",
+            ))
+            .clicked()
+        {
+            self.ex.support_open = true;
+        }
+    }
+
+    pub(super) fn support_dialog(&mut self, ctx: &egui::Context) {
+        if !self.ex.support_open {
+            return;
+        }
+        egui::Modal::new("support_bundle".into()).show(ctx,|ui|{
+            ui.set_width((ctx.screen_rect().width()-64.).clamp(190.,450.));
+            ui.heading(tr("Pacote de suporte","Support bundle"));
+            ui.label(tr("Inclui versão, sistema, preferências, cache, contagens de mods e perfis, histórico de rede e trechos sanitizados dos logs do app e do pack selecionado.",
+                "Includes version, system, preferences, cache, mod and profile counts, network history and sanitized excerpts from app and selected pack logs."));
+            ui.label(tr("Exclui conversas, anexos, mundos, saves, credenciais, chaves, cookies e tokens. Revise o ZIP antes de compartilhar. Nada é enviado automaticamente.",
+                "Excludes chats, attachments, worlds, saves, credentials, keys, cookies and tokens. Review the ZIP before sharing. Nothing is uploaded automatically."));
+            if !self.ex.support_result.is_empty(){ui.label(&self.ex.support_result);}
+            ui.horizontal_wrapped(|ui|{
+                if ui.button(tr("Salvar ZIP…","Save ZIP…")).clicked(){
+                    if let Some(dest)=rfd::FileDialog::new().add_filter("ZIP",&["zip"])
+                        .set_file_name(format!("packpilot-support-v{}.zip",env!("CARGO_PKG_VERSION"))).save_file(){
+                        let active=self.support_target();
+                        let profiles=&self.detection.as_ref().unwrap().profiles;
+                        self.ex.support_result=match crate::support::export_support_bundle(&self.settings,profiles,active.as_deref(),&dest){
+                            Ok(())=>tr("Pacote salvo.","Bundle saved.").into(),
+                            Err(e)=>format!("{} {e}",tr("Falha ao exportar.","Export failed.")),
+                        };
+                    }
+                }
+                if ui.button(tr("Fechar","Close")).clicked(){self.ex.support_open=false;self.ex.support_result.clear();}
+            });
+        });
+    }
+
     // ---------- settings ----------
 
     pub(super) fn settings_view(&mut self, ui: &mut egui::Ui) {
@@ -66,35 +138,17 @@ impl App {
                     ui.set_width(width);
                     ui.add_space(12.0);
                     ui.heading(RichText::new(tr("Configurações", "Settings")).strong());
+                    card(ui,&p,|ui|{
+                        self.update_controls(ui,true);
+                        ui.separator();
+                        ui.strong(tr("Suporte e diagnóstico","Support and diagnostics"));
+                        self.support_button(ui);
+                    });
                     card(ui, &p, |ui| {
-                        ui.label(RichText::new("Idioma / Language").strong().size(17.0));
-                        ui.horizontal_wrapped(|ui| {
-                            for (pref, name) in [("", "Automático / Auto"), ("pt-BR", "Português (Brasil)"), ("en", "English")] {
-                                ui.radio_value(&mut self.settings.language, pref.to_owned(), name);
-                            }
-                        });
-                        ui.add_space(10.0);
-                        ui.label(RichText::new(tr("Aparência", "Appearance")).strong().size(17.0));
-                        ui.horizontal_wrapped(|ui| {
-                            ui.radio_value(&mut self.settings.dark, true, tr("Escuro", "Dark"));
-                            ui.radio_value(&mut self.settings.dark, false, tr("Claro", "Light"));
-                            ui.add_space(10.0);
-                            ui.checkbox(
-                                &mut self.settings.high_contrast,
-                                tr("Alto contraste (WCAG AAA)", "High contrast (WCAG AAA)"),
-                            );
-                        });
-                        ui.add_space(8.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(tr("Escala da interface", "Interface scale")).size(13.5).color(p.secondary));
-                            let cur_scale = self.settings.clamped_ui_scale_pct();
-                            for pct in [90u16, 100, 110, 120, 125] {
-                                if ui.selectable_label(cur_scale == pct, format!("{pct}%")).clicked() {
-                                    self.settings.ui_scale_pct = pct;
-                                }
-                            }
-                            ui.label(RichText::new("Ctrl + / Ctrl - / Ctrl 0").size(11.5).color(p.muted));
-                        });
+                        if ui.button(tr("Reabrir guia inicial", "Reopen setup guide")).clicked() {
+                            self.guide.reopen();
+                        }
+                        self.appearance_controls(ui, &p);
                     });
                     ui.add_space(6.0);
                     card(ui, &p, |ui| {

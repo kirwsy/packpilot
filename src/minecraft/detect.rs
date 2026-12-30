@@ -123,6 +123,23 @@ pub struct Profile {
     pub note: Option<String>,
 }
 
+pub fn launcher_id(p: &Profile) -> &'static str {
+    for id in ["modrinth", "curseforge", "atlauncher"] {
+        if p.profile_name.starts_with(&format!("{id}-")) {
+            return id;
+        }
+    }
+    if Path::new(&p.mods_dir)
+        .ancestors()
+        .take(4)
+        .any(|p| p.join("mmc-pack.json").is_file())
+    {
+        "prism"
+    } else {
+        "official"
+    }
+}
+
 impl Profile {
     pub fn title(&self) -> String {
         let loader = match self.loader.as_str() {
@@ -329,6 +346,10 @@ pub fn detect_profiles(env: &Env) -> Detection {
     }
     #[cfg(target_os="linux")]
     if let Some(home) = dirs::home_dir() { extra.extend(linux_profiles(&home)); }
+    #[cfg(not(target_os="linux"))]
+    if let Some(data) = dirs::data_dir() {
+        extra.extend(atlauncher_profiles([data.join("ATLauncher/instances")]));
+    }
     let mr_dir = default_modrinth_profiles_dir();
     if mr_dir.is_dir() {
         extra.extend(detect_modrinth_app(&mr_dir));
@@ -792,10 +813,16 @@ fn linux_profiles(home: &Path) -> Vec<Profile> {
     profiles.extend(detect_modrinth_app(
         &flat.join("com.modrinth.ModrinthApp/data/ModrinthApp/profiles"),
     ));
-    for root in [
+    profiles.extend(atlauncher_profiles([
         home.join(".local/share/ATLauncher/instances"),
         flat.join("com.atlauncher.ATLauncher/data/ATLauncher/instances"),
-    ] {
+    ]));
+    profiles
+}
+
+fn atlauncher_profiles(roots: impl IntoIterator<Item = PathBuf>) -> Vec<Profile> {
+    let mut profiles = Vec::new();
+    for root in roots {
         let Ok(entries) = std::fs::read_dir(root) else { continue };
         for e in entries.flatten() {
             let dir = e.path();

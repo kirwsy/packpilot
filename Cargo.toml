@@ -1,6 +1,6 @@
 [package]
 name = "packpilot"
-version = "0.8.5"
+version = "0.9.0"
 edition = "2021"
 description = "Minecraft mod installer chat that uses your own AI (your key or a local model)."
 
@@ -9,6 +9,8 @@ name = "packpilot"
 path = "src/main.rs"
 
 [dependencies]
+regex = "1"
+url = "2"
 sys-locale = "0.3"
 unicode-normalization = "0.1"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }

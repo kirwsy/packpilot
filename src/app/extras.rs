@@ -11,7 +11,37 @@ use std::sync::mpsc::{channel, Receiver};
 
 
 
+use app_update::{Outcome, Progress};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
+struct Install {
+    rx: Receiver<Progress>,
+    cancel: Arc<AtomicBool>,
+    progress: (u64, Option<u64>),
+}
+
+fn check_worker(version: Option<String>) -> Receiver<Result<AppReleaseInfo, String>> {
+    let (tx, rx) = channel();
+    let lang = crate::i18n::ui_language();
+    std::thread::spawn(move || {
+        crate::i18n::set_ui(lang);
+        let _ = tx.send(match version {
+            Some(v) => app_update::check_version(&v),
+            None => app_update::check_latest_release(),
+        });
+    });
+    rx
+}
+
 pub(super) struct Extras {
+    install:Option<Install>,
+    status:String,
+    version_query:String,
+    pub support_open:bool,
+    pub support_result:String,
     // safety check
     sec_rx: Option<Receiver<(String, PackSecurityReport)>>,
     sec_report: Option<(String, PackSecurityReport)>,
@@ -49,19 +79,15 @@ pub(super) struct Extras {
 
 impl Extras {
     pub fn new(check_updates: bool) -> Self {
-        let upd_rx = check_updates.then(|| {
-            let (tx, rx) = channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(app_update::check_latest_release());
-            });
-            rx
-        });
         // PACKPILOT_FAKE_UPDATE=v9.9.9 shows the notice without asking GitHub (for screenshots).
         let fake = crate::env_var("FAKE_UPDATE").map(|latest| AppReleaseInfo {
             current: env!("CARGO_PKG_VERSION").into(),
             has_update: true,
             release_url: app_update::REPO_RELEASES_PAGE.into(),
             download_url: None,
+            checksums_url: None,
+            sha256: None,
+            asset_name: None,
             notes_preview: String::new(),
             latest,
         });
@@ -92,7 +118,12 @@ impl Extras {
             map_share_pending: false,
             map_share_notice: None,
             show_quests: crate::env_var("VIEW").as_deref() == Some("installed-quests"),
-            upd_rx: if fake.is_some() { None } else { upd_rx },
+            install:None,
+            status:String::new(),
+            version_query:String::new(),
+            support_open:false,
+            support_result:String::new(),
+            upd_rx: (check_updates && fake.is_none()).then(||check_worker(None)),
             upd_info: fake,
         }
     }
@@ -127,18 +158,44 @@ fn risk_color(p: &Palette, r: RiskLevel) -> Color32 {
 impl App {
     /// Results that arrive while any page is open.
     pub(super) fn extras_poll(&mut self, ctx: &egui::Context) {
-        let mut busy = false;
+        let mut busy = self.ex.upd_rx.is_some() || self.ex.install.is_some();
+        if let Some(job) = &mut self.ex.install {
+            while let Ok(event) = job.rx.try_recv() {
+                match event {
+                    Progress::Download { downloaded, total } => job.progress = (downloaded, total),
+                    Progress::Verifying => {
+                        self.ex.status = tr("Verificando SHA-256…", "Verifying SHA-256…").into()
+                    }
+                    Progress::Done(result) => {
+                        match result {
+                            #[cfg(not(target_os = "macos"))]
+                            Ok(Outcome::Restart) => {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close)
+                            }
+                            Ok(Outcome::Manual(msg)) | Err(msg) => self.ex.status = msg,
+                        }
+                        self.ex.install = None;
+                        break;
+                    }
+                }
+            }
+        }
         if let Some(rx) = &self.ex.upd_rx {
             if let Ok(res) = rx.try_recv() {
-                self.ex.upd_info = res.ok();
+                match res {
+                    Ok(info) => self.ex.upd_info = Some(info),
+                    Err(msg) => self.ex.status = msg,
+                }
                 self.ex.upd_rx = None;
             }
         }
         if let Some(rx) = &self.ex.sec_rx {
             busy = true;
             if let Ok(r) = rx.try_recv() {
-                self.ex.isolated = std::path::Path::new(&r.0).parent()
-                    .ok_or_else(||"Pasta de mods inválida.".to_owned()).and_then(audit::list_quarantine);
+                self.ex.isolated = std::path::Path::new(&r.0)
+                    .parent()
+                    .ok_or_else(|| "Pasta de mods inválida.".to_owned())
+                    .and_then(audit::list_quarantine);
                 self.ex.delete_id = None;
                 self.ex.sec_report = Some(r);
                 self.ex.sec_rx = None;
@@ -162,47 +219,160 @@ impl App {
 
     // ---------------- "nova versão" notice ----------------
 
+    pub(super) fn check_updates_now(&mut self) {
+        if self.ex.install.is_some() || self.ex.upd_rx.is_some() {
+            return;
+        }
+        self.settings.dismissed_release.clear();
+        self.ex.status.clear();
+        if crate::env_var("FAKE_UPDATE").is_some() {
+            return;
+        }
+        self.ex.upd_info = None;
+        self.ex.upd_rx = Some(check_worker(None));
+    }
+
+    pub(super) fn update_controls(&mut self, ui: &mut egui::Ui, settings: bool) {
+        let ex = &mut self.ex;
+        if settings {
+            ui.strong(tr("Atualizações do Packpilot", "Packpilot updates"));
+            ui.label(format!(
+                "{} v{}",
+                tr("Versão atual", "Current version"),
+                env!("CARGO_PKG_VERSION")
+            ));
+            if ex.upd_rx.is_some() {
+                ui.spinner();
+            }
+        }
+        if let Some(info) = ex.upd_info.clone() {
+            let downgrade = (settings || ex.install.is_some())
+                && app_update::is_newer(&info.current, &info.latest);
+            if info.has_update || downgrade {
+                ui.strong(format!("Packpilot {} → {}", info.current, info.latest));
+                if let Some(job) = &ex.install {
+                    let (done, total) = job.progress;
+                    let fraction = total
+                        .filter(|n| *n > 0)
+                        .map(|n| done as f32 / n as f32)
+                        .unwrap_or_default();
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .desired_width(150.)
+                            .animate(true)
+                            .text(format!("{:.1} MiB", done as f64 / 1048576.)),
+                    );
+                    if ui.button(tr("Cancelar", "Cancel")).clicked() {
+                        job.cancel.store(true, Ordering::Release);
+                    }
+                } else if ui
+                    .add_enabled(
+                        info.download_url.is_some(),
+                        egui::Button::new(if downgrade {
+                            tr("Rebaixar (SHA-256)", "Downgrade (SHA-256)")
+                        } else {
+                            tr("Atualizar agora (SHA-256)", "Update now (SHA-256)")
+                        }),
+                    )
+                    .clicked()
+                {
+                    let (tx, rx) = channel();
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    ex.install = Some(Install {
+                        rx,
+                        cancel: cancel.clone(),
+                        progress: (0, None),
+                    });
+                    ex.status = tr("Baixando…", "Downloading…").into();
+                    let lang = crate::i18n::ui_language();
+                    let release = info.clone();
+                    std::thread::spawn(move || {
+                        crate::i18n::set_ui(lang);
+                        let result = app_update::install(&release, cancel, |p| {
+                            let _ = tx.send(p);
+                        });
+                        let _ = tx.send(Progress::Done(result));
+                    });
+                }
+                if ui
+                    .button(tr("Abrir release no GitHub", "Open release on GitHub"))
+                    .on_hover_text(info.notes_preview)
+                    .clicked()
+                {
+                    crate::hosting::open_url(&info.release_url);
+                }
+                if !settings
+                    && ex.install.is_none()
+                    && ui
+                        .button("×")
+                        .on_hover_text(tr("Ignorar esta versão", "Dismiss this version"))
+                        .clicked()
+                {
+                    self.settings.dismissed_release = info.latest;
+                }
+            } else if settings {
+                ui.label(tr(
+                    "Você está na versão mais recente.",
+                    "You are up to date.",
+                ));
+            }
+        }
+        if !ex.status.is_empty() {
+            ui.label(&ex.status);
+        }
+        if settings
+            && ex.upd_rx.is_none()
+            && ex.install.is_none()
+            && crate::env_var("FAKE_UPDATE").is_none()
+        {
+            ui.collapsing(
+                tr(
+                    "Instalar outra versão / Rebaixar",
+                    "Install another version / Downgrade",
+                ),
+                |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut ex.version_query)
+                                .desired_width(100.)
+                                .hint_text("0.8.5"),
+                        );
+                        if ui.button(tr("Consultar versão", "Find version")).clicked() {
+                            ex.status.clear();
+                            ex.upd_info = None;
+                            ex.upd_rx = Some(check_worker(Some(ex.version_query.clone())));
+                        }
+                    });
+                },
+            );
+        }
+        if settings
+            && ui
+                .add_enabled(
+                    ex.upd_rx.is_none() && ex.install.is_none(),
+                    egui::Button::new(tr("Verificar atualizações", "Check for updates")),
+                )
+                .clicked()
+        {
+            self.check_updates_now();
+        }
+    }
+
     pub(super) fn update_banner(&mut self, ctx: &egui::Context, p: &Palette) {
-        let Some(info) = self.ex.upd_info.clone() else { return };
-        if !info.has_update || self.settings.dismissed_release == info.latest {
+        if self.view == super::View::Settings
+            || (self.ex.install.is_none()
+                && !self
+                    .ex
+                    .upd_info
+                    .as_ref()
+                    .is_some_and(|i| i.has_update && i.latest != self.settings.dismissed_release))
+        {
             return;
         }
         egui::TopBottomPanel::top("update_banner")
-            .exact_height(34.0)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(p.accent_bg).inner_margin(egui::Margin::symmetric(22, 0)))
+            .frame(egui::Frame::new().fill(p.accent_bg).inner_margin(8))
             .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new("↗").color(p.accent).size(14.0));
-                    ui.label(
-                        RichText::new(format!("Nova versão do Packpilot: {} (você está na {}).", info.latest, info.current))
-                            .size(13.0)
-                            .color(p.text),
-                    );
-                    let os = if cfg!(target_os = "macos") { "Mac" } else if cfg!(windows) { "Windows" } else { "Linux" };
-                    if ui
-                        .add(egui::Button::new(RichText::new(format!("Baixar para {os}")).size(12.5).color(p.on_accent)).fill(p.accent).corner_radius(7))
-                        .clicked()
-                    {
-                        crate::hosting::open_url(info.download_url.as_deref().unwrap_or(&info.release_url));
-                    }
-                    let mut notes_resp = ui.add(egui::Button::new(RichText::new("Ver novidades").size(12.5)).frame(false));
-                    if !info.notes_preview.trim().is_empty() {
-                        notes_resp = notes_resp.on_hover_text(info.notes_preview.trim());
-                    }
-                    if notes_resp.clicked() {
-                        crate::hosting::open_url(&info.release_url);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(egui::Button::new(RichText::new("✖").size(12.0).color(p.muted)).frame(false))
-                            .on_hover_text("Não avisar sobre esta versão de novo")
-                            .clicked()
-                        {
-                            self.settings.dismissed_release = info.latest.clone();
-                        }
-                    });
-                });
+                ui.horizontal_wrapped(|ui| self.update_controls(ui, false));
             });
     }
 

@@ -514,6 +514,24 @@ impl App {
         self.catalog=super::catalog::Catalog::targeted(target,text,cf);
         self.view=View::Catalog;
     }
+    // Unlike normal navigation, exporting must never select the first pack implicitly.
+    pub(super) fn support_target(&mut self) -> Option<PathBuf> {
+        self.ensure_detection();
+        if self.view == View::Desk && !self.desk.target.root.as_os_str().is_empty() {
+            return Some(self.desk.target.root.clone());
+        }
+        if let Some(pack) = &self.shell.pack.current {
+            return Some(PathBuf::from(&pack.game_dir));
+        }
+        self.detection
+            .as_ref()?
+            .profiles
+            .iter()
+            .map(Target::from)
+            .find(|t| !self.settings.last_pack.is_empty() && t.path() == self.settings.last_pack)
+            .map(|t| t.root)
+    }
+
     pub(super) fn active_target(&mut self)->Option<Target>{
         self.ensure_detection();
         let profiles=&self.detection.as_ref().unwrap().profiles;
@@ -699,6 +717,7 @@ impl App {
                 ui.label("Escolha um pack acima ou abra uma pasta em Meus modpacks.");return;
             }
             if t.root!=d.target.root {return;}
+            if d.tab==Diagnose {self.support_button(ui);}
             if busy && d.tab==Diagnose{
                 card(ui,&p,|ui|{
                     ui.strong(tr("Verificação antes de jogar", "Pre-launch check"));

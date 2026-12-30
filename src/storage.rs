@@ -79,6 +79,8 @@ fn default_cache_limit_mb() -> u32 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default = "default_onboarding_done_for_existing")]
+    pub onboarding_done: bool,
     /// Empty follows the operating system.
     #[serde(default)]
     pub language: String,
@@ -118,9 +120,12 @@ pub struct Settings {
     pub play_launcher: String,
 }
 
+fn default_onboarding_done_for_existing() -> bool { true }
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            onboarding_done: false,
             language: String::new(),
             last_pack: String::new(),
             pinned_chats: vec![],
@@ -454,7 +459,26 @@ fn encode_settings(s: &Settings, previous: Option<&Settings>) -> Result<Vec<u8>,
 }
 
 pub fn read_settings() -> Result<(Settings, bool), String> {
-    match std::fs::read(data_dir().join("settings.json")) {
+    read_settings_in(&data_dir())
+}
+
+#[test]
+fn onboarding_migration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let read = || read_settings_in(tmp.path()).unwrap().0.onboarding_done;
+    assert!(!read());
+    let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+    legacy.as_object_mut().unwrap().remove("onboarding_done");
+    let file = tmp.path().join("settings.json");
+    std::fs::write(&file, legacy.to_string()).unwrap();
+    assert!(read());
+    legacy["onboarding_done"] = false.into();
+    std::fs::write(file, legacy.to_string()).unwrap();
+    assert!(!read());
+}
+
+fn read_settings_in(dir: &std::path::Path) -> Result<(Settings, bool), String> {
+    match std::fs::read(dir.join("settings.json")) {
         Ok(bytes) => decode_settings(&bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Settings::default(), false)),
         Err(e) => Err(format!("Erro ao ler configurações. {e}")),

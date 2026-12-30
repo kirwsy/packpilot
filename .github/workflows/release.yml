@@ -154,6 +154,10 @@ jobs:
           $zip = "dist/Packpilot-$env:TAG-windows-x64.zip"
           Copy-Item "target/release/packpilot.exe" $exe -Force
           Compress-Archive -Path $exe, "README.md" -DestinationPath $zip -Force
+          $exe, $zip | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path -Leaf $_)"
+          } | Set-Content -Encoding ascii -Path dist/SHA256SUMS-windows.txt
 
       - name: Upload Windows assets to GitHub Release
         env:
@@ -167,6 +171,7 @@ jobs:
           gh release upload "$TAG" \
             "dist/Packpilot-${TAG}-windows-x64.exe" \
             "dist/Packpilot-${TAG}-windows-x64.zip" \
+            "dist/SHA256SUMS-windows.txt" \
             --clobber
 
   build-linux:

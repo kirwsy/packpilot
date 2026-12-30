@@ -32,6 +32,7 @@ mod quests_editor;
 mod preferences;
 mod kits;
 mod extras;
+mod onboarding;
 mod home;
 mod installed_page;
 mod pack_chat;
@@ -207,6 +208,7 @@ pub struct App {
     editor: editors::Editor,
     kits: kits::Kits,
     desk: desk::Desk,
+    guide: onboarding::Guide,
     settings: Settings,
     saved_settings: Settings,
     settings_error: Option<String>,
@@ -453,6 +455,8 @@ impl App {
             editor: Default::default(),
             kits: Default::default(),
             desk: Default::default(),
+            guide: onboarding::Guide::new(!settings.onboarding_done && settings_error.is_none()
+                && screenshot.is_none() && crate::env_var("SKIP_ONBOARDING").as_deref() != Some("1")),
             saved_settings: settings.clone(),
             settings_readonly: settings_error.is_some(),
             settings_error,
@@ -1204,7 +1208,7 @@ fn fetch_game_versions() -> Vec<String> {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         crate::i18n::set_ui(Lang::resolve(&self.settings.language));
-        self.shortcuts(ctx);
+        if !self.guide.open() && !self.ex.support_open { self.shortcuts(ctx); }
         self.apply_style(ctx);
         self.poll(ctx);
         self.desk_poll(ctx);
@@ -1340,6 +1344,8 @@ impl eframe::App for App {
                 p.muted,
             );
         }
+        self.support_dialog(ctx);
+        self.setup_guide(ctx);
         if self.screenshot.is_none() && self.settings_error.is_none()
             && (self.migrate_settings || self.settings != self.saved_settings) {
             match storage::save_settings(&self.settings, &self.saved_settings, self.migrate_settings) {

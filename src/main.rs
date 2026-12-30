@@ -32,6 +32,7 @@ mod security;
 mod server;
 mod share;
 mod storage;
+mod support;
 mod tools;
 mod updater;
 
@@ -47,6 +48,8 @@ fn load_window_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    app_update::cleanup_old();
     let args: Vec<String> = std::env::args().collect();
     // Developer check: `--tool <name> '<json args>'` runs one tool and prints its result.
     if let Some(i) = args.iter().position(|a| a == "--tool") {

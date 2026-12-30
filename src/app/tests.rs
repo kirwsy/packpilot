@@ -20,6 +20,7 @@ pub(super) fn test_app() -> App {
     let chats = vec![Chat::new()];
     let (chat_image_tx, chat_image_rx) = channel();
     App {
+        guide: onboarding::Guide::new(false),
         commands: None,
         editor: Default::default(),
         kits: Default::default(),

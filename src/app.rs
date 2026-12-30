@@ -19,6 +19,7 @@ mod home;
 mod installed_page;
 mod pack_chat;
 mod server_page;
+mod server_panels;
 mod shell;
 
 use crate::agent::{self, Event, RunInput};
@@ -5334,6 +5335,8 @@ fn mode_label(id: &str) -> &'static str {
 
 fn loader_label(id: &str) -> &'static str {
     match id {
+        "paper" => "Paper",
+        "purpur" => "Purpur",
         "fabric" => "Fabric",
         "forge" => "Forge",
         "neoforge" => "NeoForge",

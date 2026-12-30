@@ -7,6 +7,12 @@
 //! - the "play without a server" path (the e4mc mod: open a singleplayer world to friends),
 //! - installing the Playit tunnel when the internet provider uses CGNAT.
 
+pub mod backups;
+pub mod metrics;
+pub mod plugins;
+pub mod players;
+pub mod upgrade;
+
 use crate::{http, minecraft, modrinth, net, server, storage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -61,6 +67,12 @@ pub struct ServerCfg {
     pub upnp: bool,
     /// The address friends use (a Playit address, a domain...), typed by the person.
     pub public_address: String,
+    #[serde(default)]
+    pub backup_interval_mins: u32,
+    #[serde(default)]
+    pub backup_on_stop: bool,
+    #[serde(default = "backups::default_keep")]
+    pub backup_keep: usize,
     pub created: u64,
 }
 
@@ -79,6 +91,9 @@ impl Default for ServerCfg {
             autostart: false,
             upnp: false,
             public_address: String::new(),
+            backup_interval_mins: 0,
+            backup_on_stop: false,
+            backup_keep: backups::default_keep(),
             created: 0,
         }
     }
@@ -562,12 +577,12 @@ pub fn create_server(env: &minecraft::Env, args: &Value, progress: &dyn Fn(Strin
         _ => {
             let mc = want_mc.clone().unwrap_or_else(latest_release);
             let lo = want_loader.clone().unwrap_or_else(|| "vanilla".into());
-            if !["vanilla", "fabric", "forge", "neoforge"].contains(&lo.as_str()) {
-                return Err(format!("Tipo de servidor \"{lo}\" não suportado: use vanilla, fabric, forge ou neoforge."));
+            if !["vanilla", "fabric", "forge", "neoforge", "paper", "purpur"].contains(&lo.as_str()) {
+                return Err(format!("Tipo de servidor \"{lo}\" não suportado: use vanilla, fabric, forge, neoforge, paper ou purpur."));
             }
             let name = want_name.clone().unwrap_or_else(|| format!("Servidor {mc}"));
             let dir = free_folder(&root, &safe_name(&name));
-            std::fs::create_dir_all(dir.join("mods")).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(dir.join(if plugins::supported(&lo) { "plugins" } else { "mods" })).map_err(|e| e.to_string())?;
             (dir, name, mc, lo, String::new(), json!({}))
         }
     };
@@ -603,6 +618,7 @@ pub fn create_server(env: &minecraft::Env, args: &Value, progress: &dyn Fn(Strin
         upnp: args["upnp"].as_bool().unwrap_or(false),
         public_address: String::new(),
         created: storage::now_secs(),
+        ..Default::default()
     };
     cfg.save()?;
     register(&dir);
@@ -661,6 +677,9 @@ impl State {
 }
 
 pub struct Handle {
+    maintenance: Mutex<()>,
+    pid: AtomicU32,
+    pub metrics: Mutex<metrics::Sample>,
     log: Mutex<VecDeque<String>>,
     state: Mutex<State>,
     players: Mutex<BTreeSet<String>>,
@@ -677,6 +696,9 @@ pub struct Handle {
 impl Handle {
     fn new() -> Self {
         Self {
+            maintenance: Mutex::new(()),
+            pid: AtomicU32::new(0),
+            metrics: Mutex::default(),
             log: Mutex::new(VecDeque::new()),
             state: Mutex::new(State::Stopped),
             players: Mutex::new(BTreeSet::new()),
@@ -781,6 +803,7 @@ fn message_of(line: &str) -> &str {
 /// the usual problems.
 pub fn parse_line(h: &Handle, line: &str) {
     let msg = message_of(line);
+    h.metrics.lock().unwrap().parse(msg);
     if line.contains("Done (") && line.contains("help") {
         h.set_state(State::Online);
         h.note("O servidor está online. Os amigos já podem entrar.");
@@ -880,6 +903,8 @@ impl Drop for KeepAwake {
 
 /// Turn a server on (in the background). The console fills as it starts.
 pub fn start_server(dir: &Path) -> Result<(), String> {
+    let guard = handle(dir);
+    let _lock = guard.maintenance.try_lock().map_err(|_| "Aguarde a operação em andamento.")?;
     let cfg = load_cfg(dir).ok_or("Esta pasta não é um servidor do Packpilot.")?;
     let h = handle(dir);
     if h.running.swap(true, Ordering::SeqCst) {
@@ -907,7 +932,23 @@ fn supervise(first: ServerCfg, h: Arc<Handle>) {
     loop {
         let cfg = load_cfg(&dir).unwrap_or_else(|| first.clone());
         let started = Instant::now();
+        *h.metrics.lock().unwrap() = metrics::Sample::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = {
+            let c = cfg.clone();
+            let h = h.clone();
+            std::thread::spawn(move || metrics::monitor(c, h, rx))
+        };
         let res = if cfg.is_docker() { run_docker_once(&cfg, &h) } else { run_native_once(&cfg, &h) };
+        h.pid.store(0, Ordering::Relaxed);
+        drop(tx);
+        let _ = worker.join();
+        let current = load_cfg(&dir).unwrap_or_else(|| cfg.clone());
+        if current.backup_on_stop && res.is_ok()
+            && (!cfg.is_docker() || matches!(docker(&cfg, &["ps", "--status", "running", "-q"]), Ok(s) if s.trim().is_empty()))
+        {
+            backups::automatic(&current, &h, false);
+        }
         h.players.lock().unwrap().clear();
         *h.stdin.lock().unwrap() = None;
         if h.stop_requested.load(Ordering::SeqCst) {
@@ -1086,6 +1127,7 @@ fn run_native_once(cfg: &ServerCfg, h: &Arc<Handle>) -> Result<bool, String> {
     if let Some(e) = child.stderr.take() {
         spawn_reader(h.clone(), e);
     }
+    h.pid.store(child.id(), Ordering::Relaxed);
     *h.stdin.lock().unwrap() = child.stdin.take();
     *h.child.lock().unwrap() = Some(child);
     wait_child(h)
@@ -1118,6 +1160,8 @@ pub fn project_name(cfg: &ServerCfg) -> String {
 pub fn compose_yaml(cfg: &ServerCfg) -> String {
     let java = java_major_for(&cfg.mc_version);
     let ty = match cfg.loader.as_str() {
+        "paper" => "PAPER",
+        "purpur" => "PURPUR",
         "fabric" => "FABRIC",
         "forge" => "FORGE",
         "neoforge" => "NEOFORGE",
@@ -1220,6 +1264,9 @@ pub fn stop_server(dir: &Path) -> Result<(), String> {
     if !h.is_running() {
         if cfg.is_docker() && docker_running(&cfg) {
             docker(&cfg, &["stop"])?;
+            if cfg.backup_on_stop {
+                backups::automatic(&cfg, &h, false);
+            }
         }
         h.set_state(State::Stopped);
         return Ok(());

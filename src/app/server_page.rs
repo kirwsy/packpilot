@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 const EULA_URL: &str = "https://aka.ms/MinecraftEULA";
 const DOCKER_URL: &str = "https://www.docker.com/products/docker-desktop/";
-const LOADERS: [&str; 4] = ["vanilla", "fabric", "forge", "neoforge"];
+const LOADERS: [&str; 6] = ["vanilla", "fabric", "forge", "neoforge", "paper", "purpur"];
 
 #[derive(PartialEq, Clone, Copy, Default)]
 pub(super) enum SrvTab {
@@ -113,6 +113,7 @@ impl SettingsForm {
 
 #[derive(Default)]
 pub(super) struct ServerPage {
+    panels: super::server_panels::Panels,
     pub tab: SrvTab,
     list: Vec<ServerCfg>,
     listed_at: Option<Instant>,
@@ -535,7 +536,7 @@ impl App {
                             }
                         });
                         ui.label("Tipo");
-                        let names = ["Vanilla (sem mods)", "Fabric", "Forge", "NeoForge"];
+                        let names = ["Vanilla (sem mods)", "Fabric", "Forge", "NeoForge", "Paper", "Purpur"];
                         egui::ComboBox::from_id_salt("srv_loader").width(160.0).selected_text(names[f.loader]).show_ui(ui, |ui| {
                             for (i, n) in names.iter().enumerate() {
                                 ui.selectable_value(&mut f.loader, i, *n);
@@ -682,6 +683,7 @@ impl App {
 
     fn srv_detail(&mut self, ui: &mut egui::Ui, p: &Palette, cfg: &ServerCfg, width: f32) {
         let h = hosting::handle(&cfg.dir);
+        self.srv.panels.select(cfg);
         let st = h.state();
         let running = h.is_running();
         let mut msg: Option<(bool, String)> = None;
@@ -693,16 +695,13 @@ impl App {
                 ui.painter().circle_filled(r.center(), 5.0, state_color(&st, p));
                 ui.label(RichText::new(st.label()).color(state_color(&st, p)).strong());
             });
-            let mut facts = vec![
+            let facts = vec![
                 format!("{} {}", if cfg.loader == "vanilla" { "Vanilla".to_string() } else { loader_label(&cfg.loader).to_string() }, cfg.mc_version),
                 format!("{} GB de RAM", cfg.ram_gb),
                 format!("porta {}", cfg.port),
                 cfg.mode_label().to_string(),
             ];
-            if let Some(u) = h.uptime() {
-                let m = u.as_secs() / 60;
-                facts.push(if m >= 60 { format!("ligado há {}h{:02}", m / 60, m % 60) } else { format!("ligado há {m} min") });
-            }
+            self.srv.panels.metrics(ui, cfg, p);
             ui.label(RichText::new(facts.join("  ·  ")).color(p.muted).size(13.0));
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
@@ -805,6 +804,13 @@ impl App {
             ui.add_space(4.0);
             ui.label(RichText::new(if players.is_empty() { "Ninguém online agora.".to_string() } else { format!("Online ({}): {}", players.len(), players.join(", ")) }).size(13.0));
         });
+        ui.add_space(8.0);
+
+        let env = minecraft::resolve_env(&self.prefs());
+        if self.srv.panels.show(ui, p, cfg, env) {
+            self.srv.listed_at = None;
+            self.srv.edit = None;
+        }
         ui.add_space(8.0);
 
         // Console

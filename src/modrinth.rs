@@ -528,7 +528,7 @@ fn fetch_pack(version_id: &str) -> Result<(PathBuf, String), String> {
     Ok((path, file.project_id))
 }
 
-fn read_index(pack: &Path) -> Result<String, String> {
+pub(crate) fn read_index(pack: &Path) -> Result<String, String> {
     let f = std::fs::File::open(pack).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipArchive::new(f).map_err(|e| format!("The pack file is not a valid archive: {e}"))?;
     let mut entry = zip.by_name("modrinth.index.json").map_err(|_| "The archive has no modrinth.index.json — not a Modrinth modpack.".to_string())?;
@@ -616,7 +616,7 @@ pub fn install_mrpack_server(pack: &Path, dir: &Path, progress: &dyn Fn(String))
     let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
     for prefix in ["overrides/", "server-overrides/"] {
         for i in 0..zip.len() {
-            let Ok(mut entry) = zip.by_index(i) else { continue };
+            let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
             let name = entry.name().replace('\\', "/");
             let Some(rel) = name.strip_prefix(prefix) else { continue };
             if rel.is_empty() || entry.is_dir() || escapes(rel) {
@@ -624,12 +624,11 @@ pub fn install_mrpack_server(pack: &Path, dir: &Path, progress: &dyn Fn(String))
             }
             let dest = dir.join(rel);
             if let Some(parent) = dest.parent() {
-                let _ = std::fs::create_dir_all(parent);
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            let mut buf = Vec::new();
-            if entry.read_to_end(&mut buf).is_ok() && std::fs::write(&dest, buf).is_ok() {
-                written += 1;
-            }
+            let mut out = std::fs::File::create(&dest).map_err(|e| e.to_string())?;
+            std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+            written += 1;
         }
     }
     Ok(json!({

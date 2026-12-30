@@ -201,14 +201,20 @@ pub fn definitions() -> Vec<ToolDef> {
             "accept_eula": {"type": "boolean", "description": "Set eula=true in eula.txt (only when the user agrees to Minecraft's EULA; default false)."}
         }), &["source_dir"])),
         d("list_servers", "List the dedicated Minecraft servers this app manages (name, folder, mode native/docker, version, loader, RAM, port, state online/stopped/crashed, players, LAN address, hints) plus this computer's total RAM.", obj(json!({}), &[])),
-        d("create_server", "Create a dedicated Minecraft server managed by the app (in Documents/Packpilot Servidores), ready to turn on. source: 'blank' (new vanilla/fabric/forge/neoforge server), 'profile' (from a modpack the user plays: client-only mods are left out; pass profile = the profile's gameDir), 'mrpack' (mrpack_path) or 'modrinth' (modpack = Modrinth slug or name). mode 'native' runs Java directly (the app downloads the right Java), 'docker' uses Docker Desktop. Only pass accept_eula=true after the user said they agree to Minecraft's EULA (https://aka.ms/MinecraftEULA). Tell the user the plan and get their OK first.", obj(json!({
+        d("search_server_plugins", "Find compatible Paper/Purpur plugins and versions.", obj(json!({
+            "server":{"type":"string"}, "query":{"type":"string"}, "source":{"type":"string","enum":["Modrinth","Hangar"]}
+        }), &["server","query","source"])),
+        d("install_server_plugin", "Install a compatible plugin after user approval. Use exact source, project and version from search_server_plugins.", obj(json!({
+            "server":{"type":"string"}, "source":{"type":"string","enum":["Modrinth","Hangar"]}, "project":{"type":"string"}, "version":{"type":"string"}
+        }), &["server","source","project","version"])),
+        d("create_server", "Create a dedicated Minecraft server managed by the app (in Documents/Packpilot Servidores), ready to turn on. source: 'blank' (new vanilla/fabric/forge/neoforge/paper/purpur server), 'profile' (from a modpack the user plays: client-only mods are left out; pass profile = the profile's gameDir), 'mrpack' (mrpack_path) or 'modrinth' (modpack = Modrinth slug or name). mode 'native' runs Java directly (the app downloads the right Java), 'docker' uses Docker Desktop. Only pass accept_eula=true after the user said they agree to Minecraft's EULA (https://aka.ms/MinecraftEULA). Tell the user the plan and get their OK first.", obj(json!({
             "source": {"type": "string", "enum": ["blank", "profile", "mrpack", "modrinth"]},
             "name": {"type": "string", "description": "Server name."},
             "profile": {"type": "string", "description": "For source=profile: the profile's absolute gameDir."},
             "mrpack_path": {"type": "string", "description": "For source=mrpack: absolute path of the .mrpack file."},
             "modpack": {"type": "string", "description": "For source=modrinth: modpack slug or name on Modrinth."},
             "mc_version": {"type": "string", "description": "Minecraft version (blank servers; default latest release)."},
-            "loader": {"type": "string", "enum": ["vanilla", "fabric", "forge", "neoforge"]},
+            "loader": {"type": "string", "enum": ["vanilla", "fabric", "forge", "neoforge", "paper", "purpur"]},
             "world": {"type": "string", "description": "For source=profile: optional world folder name in saves/ to use as the server world."},
             "mode": {"type": "string", "enum": ["native", "docker"]},
             "ram_gb": {"type": "integer", "description": "Memory for the server; omit to use the recommendation (by mod count and the computer's RAM)."},
@@ -754,6 +760,8 @@ pub fn call_with_preview(
         "export_mrpack" => crate::export::export_mrpack(&ctx.env(), args, progress),
         "create_server_pack" => crate::server::create_server_pack(&ctx.env(), args, progress),
         "list_servers" => Ok(crate::hosting::tool_list_servers()),
+        "search_server_plugins" => crate::hosting::plugins::tool(args, false),
+        "install_server_plugin" => crate::hosting::plugins::tool(args, true),
         "create_server" => crate::hosting::create_server(&ctx.env(), args, progress),
         "server_status" => crate::hosting::tool_server_status(args),
         "control_server" => crate::hosting::tool_control_server(args),
@@ -1040,6 +1048,8 @@ pub fn label(name: &str, args: &Value) -> String {
         "export_mrpack" => "Exportando o modpack (.mrpack)".into(),
         "create_server_pack" => "Montando pasta de servidor do modpack".into(),
         "list_servers" => "Vendo seus servidores".into(),
+        "search_server_plugins" => "Buscando plugins compatíveis".into(),
+        "install_server_plugin" => "Instalando plugin no servidor".into(),
         "create_server" => format!("Criando o servidor {}", arg(args, "name")),
         "server_status" => "Lendo o console do servidor".into(),
         "control_server" => match arg(args, "action") {
@@ -1169,6 +1179,8 @@ pub fn summarize(name: &str, ok: bool, result: &str) -> String {
             v["portedCount"].as_u64().unwrap_or(0),
             v["worldsCopied"].as_array().map(|a| a.len()).unwrap_or(0)
         ),
+        "search_server_plugins" => format!("{} versão(ões) compatível(is)", v.as_array().map_or(0, Vec::len)),
+        "install_server_plugin" => v["message"].as_str().unwrap_or("Plugin instalado").to_string(),
         "list_servers" => format!("{} servidor(es)", v["servers"].as_array().map(|a| a.len()).unwrap_or(0)),
         "create_server" => format!("{} criado ({} {})", v["name"].as_str().unwrap_or("servidor"), v["loader"].as_str().unwrap_or(""), v["minecraftVersion"].as_str().unwrap_or("")),
         "server_status" | "control_server" | "edit_server_settings" => v["stateText"].as_str().unwrap_or("").to_string(),

@@ -33,6 +33,67 @@ const KNOWN_CLIENT_ONLY: &[&str] = &[
     "citresewn", "animatica", "capes", "drippyloadingscreen", "fancymenu",
 ];
 
+pub(crate) fn client_mods(jar_paths: &[PathBuf], offline: bool, detected_mc: &mut Option<String>, detected_loader: &mut Option<String>) -> HashSet<PathBuf> {
+    // Check Modrinth server_side for recognised mods
+    let mut hash_to_project: HashMap<String, String> = HashMap::new();
+    let mut unsupported_projects: HashSet<String> = HashSet::new();
+
+    let jar_hashes: Vec<(PathBuf, String)> = jar_paths.iter().map(|p| (p.clone(), sha1_file(p).unwrap_or_default())).collect();
+    if !offline && !jar_hashes.is_empty() {
+        let hashes: Vec<String> = jar_hashes.iter().map(|(_, h)| h.clone()).filter(|h| !h.is_empty()).collect();
+        for chunk in hashes.chunks(200) {
+            if let Ok(resp) = http::agent(60)
+                .post(&format!("{API}/version_files"))
+                .set("Content-Type", "application/json")
+                .send_json(json!({"hashes": chunk, "algorithm": "sha1"}))
+            {
+                if let Ok(Value::Object(map)) = resp.into_json::<Value>() {
+                    for (h, v) in map {
+                        if let Some(pid) = v["project_id"].as_str() {
+                            hash_to_project.insert(h.to_lowercase(), pid.to_string());
+                        }
+                        if detected_mc.is_none() {
+                            *detected_mc = v["game_versions"].as_array().and_then(|a| a.first()).and_then(|x| x.as_str()).map(|s| s.to_string());
+                        }
+                        if detected_loader.is_none() {
+                            *detected_loader = v["loaders"].as_array().and_then(|a| a.first()).and_then(|x| x.as_str()).map(|s| s.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let pids: Vec<String> = hash_to_project.values().cloned().collect::<HashSet<_>>().into_iter().collect();
+        for chunk in pids.chunks(100) {
+            let list = serde_json::to_string(chunk).unwrap_or_default();
+            if let Ok(Value::Array(projs)) = http::get_json(&format!("{API}/projects?ids={}", http::url_encode(&list))) {
+                for p in projs {
+                    if p["server_side"].as_str() == Some("unsupported") {
+                        if let Some(id) = p["id"].as_str() {
+                            unsupported_projects.insert(id.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut skipped = HashSet::new();
+    for (p, h) in &jar_hashes {
+        let meta = health::read_jar_meta(p);
+        let is_meta_client = meta.as_ref().map(|m| m.client_only).unwrap_or(false);
+        let is_known_client = meta
+            .as_ref()
+            .map(|m| m.mod_ids.iter().any(|id| KNOWN_CLIENT_ONLY.contains(&id.as_str())))
+            .unwrap_or(false);
+        let is_modrinth_client = hash_to_project.get(h).map(|pid| unsupported_projects.contains(pid)).unwrap_or(false);
+
+        if is_meta_client || is_known_client || is_modrinth_client {
+            skipped.insert(p.clone());
+        }
+    }
+    skipped
+}
+
 fn downloads_dir() -> PathBuf {
     dirs::download_dir().or_else(dirs::desktop_dir).or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir)
 }
@@ -139,9 +200,16 @@ pub fn write_runtime(
     download: bool,
     progress: &dyn Fn(String),
 ) -> Result<(Option<String>, String), String> {
-    let (server_jar_name, start_bat, start_sh, server_note): (Option<String>, String, String, String) = if loader == "fabric" || loader == "vanilla" {
+    let (server_jar_name, start_bat, start_sh, server_note): (Option<String>, String, String, String) = if matches!(loader, "fabric" | "vanilla" | "paper" | "purpur") {
         let mut jar_dl: Option<String> = None;
-        if download && loader == "fabric" {
+        if crate::hosting::plugins::supported(loader) {
+            std::fs::create_dir_all(server_dir.join("plugins")).map_err(|e| e.to_string())?;
+            if download {
+                progress(format!("Baixando o servidor {loader} {mc_ver}…"));
+                crate::hosting::plugins::runtime(server_dir, loader, mc_ver)?;
+                jar_dl = Some("server.jar".into());
+            }
+        } else if download && loader == "fabric" {
             if let (Ok(lv), Ok(iv)) = (minecraft::latest_stable_fabric(mc_ver), minecraft::latest_fabric_installer()) {
                 let jar_name = format!("fabric-server-mc.{mc_ver}-loader.{lv}-launcher.{iv}.jar");
                 let url = format!(
@@ -167,6 +235,7 @@ pub fn write_runtime(
         let bat = format!("@echo off\r\ntitle Servidor {pack_name}\r\njava -Xms2G -Xmx{ram_gb}G -jar \"{jar}\" nogui\r\npause\r\n");
         let sh = format!("#!/usr/bin/env bash\ncd \"$(dirname \"$0\")\"\njava -Xms2G -Xmx{ram_gb}G -jar \"{jar}\" nogui\n");
         let note = match (jar_dl.is_some(), loader) {
+            (_, "paper" | "purpur") => format!("Servidor {loader}. Coloque os plugins na pasta plugins/."),
             (true, "fabric") => "O servidor Fabric já foi baixado pronto dentro da pasta.".to_string(),
             (true, _) => "O servidor oficial do Minecraft já foi baixado pronto dentro da pasta.".to_string(),
             (false, "fabric") => "Baixe o jar do servidor Fabric em fabricmc.net/use/server/ e coloque nesta pasta.".to_string(),
@@ -247,51 +316,9 @@ pub fn create_server_pack(env: &Env, args: &Value, progress: &dyn Fn(String)) ->
         .collect();
     jar_paths.sort();
 
-    // Check Modrinth server_side for recognised mods
-    let mut hash_to_project: HashMap<String, String> = HashMap::new();
-    let mut unsupported_projects: HashSet<String> = HashSet::new();
     let mut detected_mc = args["mc_version"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_string()).or(source.mc.clone());
     let mut detected_loader = args["loader"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_lowercase()).or(source.loader.clone());
-
-    let jar_hashes: Vec<(PathBuf, String)> = jar_paths.iter().map(|p| (p.clone(), sha1_file(p).unwrap_or_default())).collect();
-    if !offline && !jar_hashes.is_empty() {
-        let hashes: Vec<String> = jar_hashes.iter().map(|(_, h)| h.clone()).filter(|h| !h.is_empty()).collect();
-        for chunk in hashes.chunks(200) {
-            if let Ok(resp) = http::agent(60)
-                .post(&format!("{API}/version_files"))
-                .set("Content-Type", "application/json")
-                .send_json(json!({"hashes": chunk, "algorithm": "sha1"}))
-            {
-                if let Ok(Value::Object(map)) = resp.into_json::<Value>() {
-                    for (h, v) in map {
-                        if let Some(pid) = v["project_id"].as_str() {
-                            hash_to_project.insert(h.to_lowercase(), pid.to_string());
-                        }
-                        if detected_mc.is_none() {
-                            detected_mc = v["game_versions"].as_array().and_then(|a| a.first()).and_then(|x| x.as_str()).map(|s| s.to_string());
-                        }
-                        if detected_loader.is_none() {
-                            detected_loader = v["loaders"].as_array().and_then(|a| a.first()).and_then(|x| x.as_str()).map(|s| s.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        let pids: Vec<String> = hash_to_project.values().cloned().collect::<HashSet<_>>().into_iter().collect();
-        for chunk in pids.chunks(100) {
-            let list = serde_json::to_string(chunk).unwrap_or_default();
-            if let Ok(Value::Array(projs)) = http::get_json(&format!("{API}/projects?ids={}", http::url_encode(&list))) {
-                for p in projs {
-                    if p["server_side"].as_str() == Some("unsupported") {
-                        if let Some(id) = p["id"].as_str() {
-                            unsupported_projects.insert(id.to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-
+    let clients = client_mods(&jar_paths, offline, &mut detected_mc, &mut detected_loader);
     let mc_ver = detected_mc.unwrap_or_else(|| "1.21.1".into());
     let loader = detected_loader.unwrap_or_else(|| "fabric".into());
 
@@ -304,17 +331,9 @@ pub fn create_server_pack(env: &Env, args: &Value, progress: &dyn Fn(String)) ->
     let mut included_mods: Vec<String> = vec![];
     let mut skipped_client_mods: Vec<String> = vec![];
 
-    for (p, h) in &jar_hashes {
+    for p in &jar_paths {
         let fname = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let meta = health::read_jar_meta(p);
-        let is_meta_client = meta.as_ref().map(|m| m.client_only).unwrap_or(false);
-        let is_known_client = meta
-            .as_ref()
-            .map(|m| m.mod_ids.iter().any(|id| KNOWN_CLIENT_ONLY.contains(&id.as_str())))
-            .unwrap_or(false);
-        let is_modrinth_client = hash_to_project.get(h).map(|pid| unsupported_projects.contains(pid)).unwrap_or(false);
-
-        if is_meta_client || is_known_client || is_modrinth_client {
+        if clients.contains(p) {
             skipped_client_mods.push(fname);
         } else {
             std::fs::copy(p, server_dir.join("mods").join(&fname)).map_err(|e| format!("Could not copy mod {fname}: {e}"))?;

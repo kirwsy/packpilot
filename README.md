@@ -126,6 +126,10 @@ Crie progressões completas para o seu modpack apenas descrevendo o tema ou o ri
 
 ### 8. Aba **Servidores** — hospede no seu PC ou jogue sem servidor
 - **Meus servidores**: crie servidores dedicados a partir de um modpack instalado, do Modrinth, de um `.mrpack` ou do zero — rodando **direto no computador** (baixa o Java certo automaticamente e impede o PC de dormir enquanto ligado) ou via **Docker**. Inclui console ao vivo, comandos rápidos, lista de jogadores, configurações de `server.properties`, auto-restart em caso de queda e início automático com o sistema.
+- **Paper e Purpur** — crie um servidor do zero em modo direto ou Docker. Em **Plugins**, busque no Modrinth ou Hangar, escolha uma versão compatível e clique em **Instalar**. O Packpilot confere o hash e analisa o JAR. Instale apenas plugins de confiança e reinicie para aplicar as mudanças.
+- **Backups** — faça uma cópia agora, ao desligar ou a cada 30 minutos, 1, 3 ou 6 horas com o servidor online no Packpilot. O padrão é manter oito cópias em `.packpilot-server-backups/`. O ZIP inclui o mundo de `level-name`, Nether e End separados quando existirem, propriedades, whitelist, operadores e banidos. Desligue o servidor para restaurar. O app cria outra cópia antes de substituir os arquivos.
+- **Atualizar modpack do servidor** — com o servidor desligado, selecione uma pasta de cliente ou um `.mrpack`. Revise os mods que entram, mudam, saem ou ficam de fora. A atualização preserva o mundo e as listas administrativas. Guarde à parte suas personalizações de `mods/`, `config/`, `defaultconfigs/`, `kubejs/`, `scripts/` e `server-overrides/`. Essas pastas são substituídas e ficam fora do backup do mundo.
+- **Jogadores e desempenho** — gerencie whitelist, permissões de OP e banimentos. Use **Medir TPS** para consultar o desempenho quando o servidor aceitar o comando. No modo direto, acompanhe também a RAM e a CPU do Java.
 - **Jogar sem servidor (LAN pela internet)**: instala o mod gratuito **e4mc** com um clique para abrir seu mundo singleplayer para amigos sem mexer no roteador.
 - **Conexão e portas (diagnóstico completo de rede)**:
   - **UPnP inteligente**: identifica a placa de rede local do gateway padrão (evitando que VPNs como Tailscale, ZeroTier ou WSL sequestrem a descoberta) + Plano B que varre todas as placas IPv4 ativas da rede local.
@@ -174,6 +178,15 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 | `.jar.disabled` | Mod desativado (não apagado) |
 
 ---
+
+## Novidades da versão 0.6.0
+
+**Servidores v2** reúne a administração do servidor na mesma tela do console.
+
+- Crie servidores Paper e Purpur e instale plugins pelo painel ou pelo chat.
+- Programe backups, ajuste quantas cópias manter e confirme a restauração com o servidor desligado.
+- Confira as mudanças do modpack antes de atualizar o servidor.
+- Gerencie os jogadores e acompanhe o tempo ligado, a memória, a CPU e as medições de TPS e MSPT.
 
 ## Novidades da versão 0.5.5
 
@@ -242,11 +255,11 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 ## Como usar
 
 ### Windows
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.5.5-windows-x64.exe`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.6.0-windows-x64.exe`** (ou o `.zip`).
 2. Abra o executável diretamente — não precisa instalar.
 
 ### macOS (Apple Silicon M1–M4 e Intel)
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.5.5-macos-universal.dmg`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.6.0-macos-universal.dmg`** (ou o `.zip`).
 2. Abra o `.dmg` e arraste o **Packpilot.app** para a pasta **Aplicativos** (*Applications*).
 3. Na primeira vez que abrir, se o macOS avisar sobre desenvolvedor não identificado, clique com o botão direito em **Packpilot.app** → **Abrir** → **Abrir** (ou em *Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim*).
 

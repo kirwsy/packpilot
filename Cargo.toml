@@ -1,6 +1,6 @@
 [package]
 name = "packpilot"
-version = "0.5.5"
+version = "0.6.0"
 edition = "2021"
 description = "Minecraft mod installer chat that uses your own AI (your key or a local model)."
 
@@ -9,6 +9,8 @@ name = "packpilot"
 path = "src/main.rs"
 
 [dependencies]
+tempfile = "3"
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
 egui = "=0.31.1"
 serde = { version = "1", features = ["derive"] }

@@ -50,7 +50,7 @@ fn is_private_config(rel: &str) -> bool {
         || low.contains("account")
 }
 
-fn add_overrides_tree(zw: &mut zip::ZipWriter<std::fs::File>, from: &Path, rel_prefix: &str, count: &mut usize) -> Result<(), String> {
+fn add_overrides_tree(zw: &mut zip::ZipWriter<std::fs::File>, from: &Path, rel_prefix: &str, count: &mut usize, server: bool) -> Result<(), String> {
     let Ok(rd) = std::fs::read_dir(from) else { return Ok(()) };
     let mut entries: Vec<_> = rd.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
@@ -58,12 +58,19 @@ fn add_overrides_tree(zw: &mut zip::ZipWriter<std::fs::File>, from: &Path, rel_p
         let Ok(ft) = e.file_type() else { continue };
         let name = e.file_name().to_string_lossy().to_string();
         let rel = format!("{rel_prefix}/{name}");
-        if is_private_config(&rel) {
+        if is_private_config(&rel) || (server && (crate::hosting::sync::private(&name) || crate::packs::plain(&e.path()).is_err())) {
             continue;
         }
         if ft.is_dir() {
-            add_overrides_tree(zw, &e.path(), &rel, count)?;
+            add_overrides_tree(zw, &e.path(), &rel, count, server)?;
         } else if ft.is_file() {
+            if server {
+                let Some(data) = crate::hosting::sync::public_data(&e.path())? else { continue };
+                zw.start_file(format!("overrides/{rel}"), zip::write::SimpleFileOptions::default()).map_err(|e| e.to_string())?;
+                zw.write_all(&data).map_err(|e| e.to_string())?;
+                *count += 1;
+                continue;
+            }
             let zip_path = format!("overrides/{rel}");
             zw.start_file(zip_path, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated))
                 .map_err(|err| err.to_string())?;
@@ -78,8 +85,13 @@ fn add_overrides_tree(zw: &mut zip::ZipWriter<std::fs::File>, from: &Path, rel_p
 /// Export a modpack folder to `<pack_name>.mrpack` in Downloads (or `out_dir`).
 pub fn export_mrpack(env: &Env, args: &Value, progress: &dyn Fn(String)) -> Result<Value, String> {
     let source = port::resolve_source_flex(env, args["source_dir"].as_str().unwrap_or(""), true)?;
+    export_source(source, args, progress, None)
+}
+
+pub(crate) fn export_source(source:port::Source, args:&Value, progress:&dyn Fn(String), server_loader:Option<&str>) -> Result<Value,String> {
+    let server = server_loader.is_some();
     let include_unmatched = args["include_unmatched"].as_bool().unwrap_or(true);
-    let include_options = args["include_options"].as_bool().unwrap_or(false);
+    let include_options = !server && args["include_options"].as_bool().unwrap_or(false);
     let lookup_modrinth = args["offline_test"].as_bool() != Some(true);
     let pack_name = args["pack_name"]
         .as_str()
@@ -98,7 +110,9 @@ pub fn export_mrpack(env: &Env, args: &Value, progress: &dyn Fn(String)) -> Resu
     }
     let mut tracked: Vec<TrackedFile> = vec![];
     for (folder, ext) in [("mods", ".jar"), ("shaderpacks", ".zip"), ("resourcepacks", ".zip")] {
+        if server && folder != "mods" { continue; }
         let dir = source.game_dir.join(folder);
+        if server && dir.exists() { crate::packs::plain(&dir)?; }
         if let Ok(rd) = std::fs::read_dir(&dir) {
             let mut entries: Vec<_> = rd.flatten().collect();
             entries.sort_by_key(|e| e.file_name());
@@ -107,6 +121,7 @@ pub fn export_mrpack(env: &Env, args: &Value, progress: &dyn Fn(String)) -> Resu
                     continue;
                 }
                 let name = e.file_name().to_string_lossy().to_string();
+                if server && (crate::packs::plain(&e.path()).is_err() || crate::hosting::sync::private(&name)) { continue; }
                 if !name.to_lowercase().ends_with(ext) {
                     continue;
                 }
@@ -177,11 +192,11 @@ pub fn export_mrpack(env: &Env, args: &Value, progress: &dyn Fn(String)) -> Resu
         "quilt" => "quilt-loader",
         _ => "fabric-loader",
     };
-    let loader_ver = match loader.as_str() {
+    let loader_ver = if let Some(v) = server_loader.filter(|s| !s.is_empty()) { v.into() } else { match loader.as_str() {
         "fabric" => if lookup_modrinth { minecraft::latest_stable_fabric(&mc_ver).unwrap_or_else(|_| "0.16.10".into()) } else { "0.16.10".into() },
         "forge" | "neoforge" => if lookup_modrinth { minecraft::loader_release(&loader, &mc_ver).unwrap_or_else(|_| "latest".into()) } else { "latest".into() },
         _ => "0.16.10".into(),
-    };
+    }};
     deps.insert(loader_key.into(), json!(loader_ver));
 
     let mut index_files: Vec<Value> = vec![];
@@ -253,10 +268,12 @@ pub fn export_mrpack(env: &Env, args: &Value, progress: &dyn Fn(String)) -> Resu
             }
         }
         // Include config/ (includes quests!) and defaultconfigs/
-        for dir_name in ["config", "defaultconfigs"] {
+        for dir_name in ["config", "defaultconfigs", "kubejs"] {
+            if !server && dir_name == "kubejs" { continue; }
             let d = source.game_dir.join(dir_name);
             if d.is_dir() {
-                add_overrides_tree(&mut zw, &d, dir_name, &mut overrides_count)?;
+                if server { crate::packs::plain(&d)?; }
+                add_overrides_tree(&mut zw, &d, dir_name, &mut overrides_count, server)?;
             }
         }
         if include_options && source.game_dir.join("options.txt").is_file() {

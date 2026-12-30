@@ -279,7 +279,8 @@ pub fn duplicate(root: &Path, parent: &Path, mc: &str, loader: &str, lv: &str, d
     Ok(dst)
 }
 
-pub struct World { pub path: PathBuf, pub size:u64, pub last:u64, pub backups:usize }
+mod worlds;
+pub use worlds::World;
 fn world_dir(root: &Path, world: &Path) -> PathBuf {
     root.join(".packpilot-backups/worlds").join(world.file_name().unwrap())
 }
@@ -290,7 +291,7 @@ pub fn worlds(root: &Path) -> Result<Vec<World>> {
         let last = plain(&path.join("level.dat"))?.modified().map_err(err)?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         let size = tree(&path, None)?;
         let backups = children(&world_dir(root,&path))?.iter().filter(|d| d.join("level.dat").is_file() && d.extension().is_none()).count();
-        list.push(World { path, last, size, backups });
+        list.push(World::load(path, last, size, backups));
     }
     list.sort_by_key(|w| std::cmp::Reverse(w.last));
     Ok(list)

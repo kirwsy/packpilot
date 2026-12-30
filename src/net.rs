@@ -14,6 +14,7 @@
 //! The checks only read: nothing on the router or the firewall changes unless the person presses
 //! "Abrir porta automaticamente" or "Liberar no firewall".
 
+pub mod v2;
 use crate::http;
 use serde_json::{json, Value};
 use std::io::Write as _;
@@ -169,22 +170,21 @@ pub fn is_ignored_interface(alias: &str, ip: Ipv4Addr) -> bool {
     if ip.is_loopback() || ip.is_unspecified() || ip.is_link_local() || is_cgnat_range(ip) {
         return true;
     }
+    ignored_adapter(alias)
+}
+
+fn ignored_adapter(alias: &str) -> bool {
     let a = alias.trim().to_ascii_lowercase();
     if a == "lo" || a.starts_with("lo:") || a.starts_with("utun") || a.starts_with("wg") || a.starts_with("tun") || a.starts_with("tap") {
         return true;
     }
-    const IGNORED: [&str; 14] = [
-        "tailscale",
-        "zerotier",
+    if v2::vpn(&a) { return true; }
+    const IGNORED: &[&str] = &[
         "vethernet",
         "wsl",
         "hyper-v",
         "loopback",
         "docker",
-        "wireguard",
-        "wintun",
-        "hamachi",
-        "radmin",
         "virtualbox",
         "vmware",
         "npcap",
@@ -1337,6 +1337,7 @@ pub fn diagnose(port: u16) -> Value {
 
 /// `diagnose` plus what listens on the port here and which firewall rules cover it. Read-only.
 pub fn diagnose_full(port: u16) -> Value {
+    let probe = v2::probe();
     let mut v = diagnose(port);
     let listener = listener_report(port);
     let local = v["localIp"].as_str().and_then(|s| s.parse::<Ipv4Addr>().ok());
@@ -1344,6 +1345,7 @@ pub fn diagnose_full(port: u16) -> Value {
     v["firewallCovered"] = fw["covered"].clone();
     v["listener"] = listener;
     v["firewall"] = fw;
+    v2::finish(&mut v, probe);
     v
 }
 

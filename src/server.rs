@@ -151,6 +151,9 @@ fn copy_world_for_server(env: &Env, game_dir: &Path, world_name: &str, dest_worl
             None
         }
     });
+    if player.is_some() && owner_uuid.is_none() {
+        return Err("Não consegui identificar o dono do mundo para preservar o inventário. Entre na conta do Minecraft e tente novamente.".into());
+    }
     let separated = player.is_some() && owner_uuid.is_some();
 
     copy_tree_skip(&src_world, dest_world, &["session.lock", "level.dat_old"])?;
@@ -294,7 +297,8 @@ pub fn write_runtime(
 
 /// Build a ready-to-run server folder in Downloads (or `out_dir`).
 pub fn create_server_pack(env: &Env, args: &Value, progress: &dyn Fn(String)) -> Result<Value, String> {
-    let source = port::resolve_source_flex(env, args["source_dir"].as_str().unwrap_or(""), true)?;
+    let has_world = args["world"].as_str().is_some_and(|s| !s.trim().is_empty());
+    let source = port::resolve_source_flex(env, args["source_dir"].as_str().unwrap_or(""), !has_world)?;
     let pack_name = args["pack_name"]
         .as_str()
         .map(str::trim)
@@ -320,7 +324,9 @@ pub fn create_server_pack(env: &Env, args: &Value, progress: &dyn Fn(String)) ->
     let mut detected_loader = args["loader"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_lowercase()).or(source.loader.clone());
     let clients = client_mods(&jar_paths, offline, &mut detected_mc, &mut detected_loader);
     let mc_ver = detected_mc.unwrap_or_else(|| "1.21.1".into());
-    let loader = detected_loader.unwrap_or_else(|| "fabric".into());
+    let loader = detected_loader.unwrap_or_else(|| {
+        if has_world && jar_paths.is_empty() { "vanilla".into() } else { "fabric".into() }
+    });
 
     let out_base = args["out_dir"].as_str().filter(|s| !s.trim().is_empty()).map(PathBuf::from).unwrap_or_else(downloads_dir);
     std::fs::create_dir_all(&out_base).map_err(|e| format!("Could not create {}: {e}", out_base.display()))?;
@@ -432,6 +438,23 @@ mod tests {
         zw.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
         zw.write_all(fabric_json.to_string().as_bytes()).unwrap();
         zw.finish().unwrap();
+    }
+
+    #[test]
+    fn hosts_vanilla_save_without_mods_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let save = root.join("saves/Casa");
+        std::fs::create_dir_all(&save).unwrap();
+        let level = Tag::Compound(vec![(b"Data".to_vec(), Tag::Compound(vec![]))]);
+        std::fs::write(save.join("level.dat"), nbt::write_gz(b"", &level)).unwrap();
+        let env = Env::Official { mc_dir: root.join("mc") };
+        let result = create_server_pack(&env, &json!({
+            "source_dir": root, "world": "Casa", "mc_version": "1.21.1",
+            "out_dir": root.join("out"), "offline_test": true
+        }), &|_| {}).unwrap();
+        assert_eq!(result["loader"], "vanilla");
+        assert!(Path::new(result["folder"].as_str().unwrap()).join("world/level.dat").is_file());
     }
 
     #[test]

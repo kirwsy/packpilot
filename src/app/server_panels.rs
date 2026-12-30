@@ -27,6 +27,9 @@ pub(super) struct Panels {
     query: String,
     hangar: bool,
     results: Vec<plugins::Choice>,
+    client: String,
+    radius: u32,
+    chunky: bool,
     player: String,
     path: String,
     interval: u32,
@@ -41,6 +44,7 @@ impl Panels {
         if self.dir != c.dir {
             *self = Self {
                 dir: c.dir.clone(),
+                radius: 1000,
                 interval: c.backup_interval_mins,
                 keep: c.backup_keep,
                 on_stop: c.backup_on_stop,
@@ -131,7 +135,14 @@ impl Panels {
             }
         });
     }
-    pub fn show(&mut self, ui: &mut Ui, p: &Palette, c: &ServerCfg, env: Env) -> bool {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        p: &Palette,
+        c: &ServerCfg,
+        env: Env,
+        clients: &[(String, String)],
+    ) -> bool {
         let mut refresh = false;
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
@@ -158,6 +169,7 @@ impl Panels {
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
         {
             self.lists.clear();
+            self.chunky = hosting::tuning::installed(c);
             self.whitelist = hosting::get_property(&c.dir, "white-list").as_deref() == Some("true");
             self.refreshed = Some(Instant::now());
         }
@@ -177,6 +189,20 @@ impl Panels {
                 };
             }
             ui.add_enabled_ui(self.rx.is_none(), |ui| {
+                if matches!(c.loader.as_str(), "fabric" | "forge" | "neoforge") {
+                    ui.collapsing("Sincronizar clientes", |ui| {
+                        self.sync_clients(ui, c, clients)
+                    });
+                    ui.separator();
+                }
+                if plugins::supported(&c.loader)
+                    || matches!(c.loader.as_str(), "fabric" | "forge" | "neoforge")
+                {
+                    ui.collapsing("Pré-geração de chunks (Chunky)", |ui| {
+                        self.chunky_panel(ui, c, running)
+                    });
+                    ui.separator();
+                }
                 ui.collapsing("Jogadores", |ui| self.players(ui, c, running));
                 ui.separator();
                 ui.collapsing("Backups", |ui| self.backups(ui, c, running));
@@ -478,5 +504,72 @@ impl Panels {
                 }
             }
         }
+    }
+}
+
+impl Panels {
+    fn sync_clients(&mut self, ui: &mut Ui, c: &ServerCfg, clients: &[(String, String)]) {
+        let selected = clients.iter().find(|v| v.1 == self.client);
+        egui::ComboBox::from_id_salt("sync_client")
+            .selected_text(selected.map_or("Escolha um modpack", |v| v.0.as_str()))
+            .show_ui(ui, |ui| {
+                for (name, path) in clients {
+                    ui.selectable_value(&mut self.client, path.clone(), name)
+                        .on_hover_text(path);
+                }
+            });
+        ui.small("Mods exclusivos do cliente são opcionais.");
+        if ui
+            .add_enabled(selected.is_some(), Button::new("Comparar mods"))
+            .clicked()
+        {
+            let root = PathBuf::from(&self.client);
+            self.action(c, move |c| hosting::sync::compare(c, &root));
+        }
+        ui.small("Revise scripts e configurações antes de compartilhar o pacote.");
+        if ui.button("Gerar pacote para amigos (.mrpack)").clicked() {
+            self.action(c, |c| {
+                hosting::sync::export_pack(c, &serde_json::Value::Null)
+                    .map(|file| format!("Pacote salvo em {file}"))
+            });
+        }
+    }
+    fn chunky_panel(&mut self, ui: &mut Ui, c: &ServerCfg, running: bool) {
+        if !self.chunky {
+            if running {
+                ui.label("Desligue o servidor para instalar o Chunky.");
+            }
+            if ui
+                .add_enabled(!running, Button::new("Instalar Chunky (Modrinth)"))
+                .clicked()
+            {
+                self.action(c, hosting::tuning::install);
+            }
+            return;
+        }
+        if hosting::handle(&c.dir).state() != State::Online {
+            ui.label("Chunky instalado. Ligue o servidor para preparar o terreno.");
+            return;
+        }
+        ui.small("Raios maiores exigem mais espaço em disco e tempo de processamento.");
+        ui.add(egui::Slider::new(&mut self.radius, 500..=5000).text("Raio em blocos"));
+        ui.horizontal_wrapped(|ui| {
+            for (label, action) in [
+                ("Iniciar", "start"),
+                ("Pausar", "pause"),
+                ("Continuar", "continue"),
+                ("Cancelar", "cancel"),
+            ] {
+                if ui.button(label).clicked() {
+                    let radius = self.radius;
+                    self.action(c, move |c| {
+                        for cmd in hosting::tuning::commands(action, radius)? {
+                            hosting::send_command(&c.dir, &cmd)?;
+                        }
+                        Ok("Comando enviado ao Chunky. Confira o progresso no console.".into())
+                    });
+                }
+            }
+        });
     }
 }

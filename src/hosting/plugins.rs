@@ -152,7 +152,7 @@ pub struct Choice {
     hash: String,
     pub file: String,
 }
-fn versions(c: &ServerCfg, source: &str, id: &str, title: &str) -> Result<Vec<Choice>, String> {
+pub(super) fn versions(c: &ServerCfg, source: &str, id: &str, title: &str) -> Result<Vec<Choice>, String> {
     if !basename(id) {
         return Err("Identificador de plugin inválido.".into());
     }

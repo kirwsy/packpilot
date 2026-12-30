@@ -19,7 +19,7 @@ impl Target {
     fn path(&self) -> String { self.root.to_string_lossy().into() }
 }
 enum Reply {
-    Scan(Diagnosis), Worlds(Vec<World>), Diff(packs::PackDiff),
+    WorldSaved(String,Vec<World>), Shared(String,String), Scan(Diagnosis), Worlds(Vec<World>), Diff(packs::PackDiff),
     Done(String), Copy(PathBuf), Installed(String,Vec<String>),
 }
 #[derive(Clone)]
@@ -68,7 +68,10 @@ impl Action {
                 msg
             }
             Self::Copy(parent,set) => return packs::duplicate(root,&parent,&t.mc,&t.loader,&t.lv,&set).map(Reply::Copy),
-            Self::World(w,restore) => packs::backup_world(root,&w,restore)?,
+            Self::World(w,restore) => {
+                let notice=packs::backup_world(root,&w,restore)?;
+                return Ok(Reply::WorldSaved(notice,packs::worlds(root)?));
+            }
             Self::Update(list) => {
                 let res=crate::updater::apply_updates(root,&root.join("mods"),&list)?;
                 format!("{} mods atualizados. Backup salvo.",res.updated_count)
@@ -82,6 +85,7 @@ impl Action {
 pub(super) struct Desk {
     target: Target, tab: Tab, notes: Notes, report: Option<Diagnosis>,
     working: Option<Receiver<Result<Reply,String>>>, status:String, failure:bool,
+    share_save:Option<String>, host_save:Option<(String,String)>, zip_folder:Option<String>,
     missing:Vec<String>,
     confirm:Option<Action>, retry:Option<Action>, copy:Option<PathBuf>, worlds:Option<Vec<World>>,
     differences: Option<packs::PackDiff>, sync:Option<packs::PackDiff>, compare_path:String, pin_filter:String, log:Option<PathBuf>,
@@ -146,6 +150,8 @@ impl Desk {
         let mut refresh=false;
         match result {
             Err(e)=>self.status=e,
+            Ok(Reply::WorldSaved(msg,list))=>{self.status=msg;self.worlds=Some(list);}
+            Ok(Reply::Shared(file,folder))=>{self.status=format!("ZIP pronto em {file}");self.zip_folder=Some(folder);}
             Ok(Reply::Scan(d))=>self.report=Some(d),
             Ok(Reply::Worlds(v))=>self.worlds=Some(v),
             Ok(Reply::Diff(v))=>self.differences=Some(v),
@@ -179,7 +185,7 @@ impl Desk {
         }
         if self.target.root!=t.root || self.target.mc!=t.mc || self.target.loader!=t.loader {
             self.retry=None;self.differences=None;
-            self.worlds=None;self.copy=None;self.split.clear();self.testing.clear();self.group.clear();
+            self.zip_folder=None;self.worlds=None;self.copy=None;self.split.clear();self.testing.clear();self.group.clear();
             self.notes=Notes::default();self.pin_filter.clear();
         }
         self.missing.clear();
@@ -376,17 +382,40 @@ impl Desk {
             }
             Worlds=>{
                 if ui.button("Atualizar mundos").clicked(){self.worlds=None;self.switch(Worlds);}
-                if let Some(list)=&self.worlds{
+                ui.small("Feche o mundo no Minecraft antes de copiar ou hospedar.");
+                if let Some(folder)=&self.zip_folder {
+                    if ui.button("Abrir pasta do ZIP").clicked(){minecraft::open_folder(folder);}
+                }
+                if let Some(list)=&mut self.worlds{
                     if list.is_empty(){ui.label("Não há mundos locais com level.dat neste pack.");}
                     for w in list{
-                        card(ui,p,|ui|{
-                            ui.strong(w.path.file_name().unwrap().to_string_lossy().as_ref());
-                            ui.label(format!("{}  ·  Última gravação {}  ·  {} backups",format_size(w.size),crate::backup::format_age(w.last),w.backups));
-                            ui.horizontal_wrapped(|ui|{
-                                if ui.button("Criar backup").clicked(){self.confirm=Some(Action::World(w.path.clone(),false));}
-                                if w.backups>0 && ui.button("Restaurar em cópia").clicked(){self.confirm=Some(Action::World(w.path.clone(),true));}
+                        ui.push_id(w.path.clone(), |ui| card(ui,p,|ui|{
+                            ui.horizontal(|ui|{
+                                if let Some(id)=w.texture(ui.ctx()){
+                                    let image=ui.image((id,egui::vec2(64.,64.)));
+                                    if let Some(path)=&w.icon{image.on_hover_text(path.display().to_string());}
+                                }
+                                ui.vertical(|ui|{
+                                    ui.horizontal_wrapped(|ui|{
+                                        ui.heading(&w.name);
+                                        ui.colored_label(p.accent,&w.mode);
+                                        if w.hardcore {ui.colored_label(p.danger,"Hardcore");}
+                                    });
+                                    ui.small(format!("Pasta {}  ·  Minecraft {}  ·  {}",w.folder,w.version,format_size(w.size)));
+                                    ui.label(format!("Última partida {}  ·  {} backups",crate::backup::format_age(w.last),w.backups));
+                                });
                             });
-                        });
+                            if let Some(seed)=w.seed {ui.horizontal_wrapped(|ui|{
+                                ui.monospace(format!("Seed  {seed}"));
+                                if ui.button("Copiar seed").clicked(){ui.ctx().copy_text(seed.to_string());self.status="Seed copiada.".into();}
+                            });}
+                            ui.horizontal_wrapped(|ui|{
+                                if ui.button("Backup agora").clicked(){self.confirm=Some(Action::World(w.path.clone(),false));}
+                                if ui.add_enabled(w.backups>0,egui::Button::new("Restaurar")).on_hover_text("Cria uma cópia do último backup").clicked(){self.confirm=Some(Action::World(w.path.clone(),true));}
+                                if ui.button("Mandar para amigos").clicked(){self.share_save=Some(w.folder.clone());}
+                                if ui.button("Hospedar como servidor").clicked(){self.host_save=Some((w.folder.clone(),w.version.clone()));}
+                            });
+                        }));
                     }
                 }
             }
@@ -674,6 +703,19 @@ impl App {
             });
             ui.add_space(24.0);
         });
+        if let Some(world)=d.share_save.take(){
+            let env=minecraft::resolve_env(&self.prefs());
+            let root=d.target.path();
+            d.zip_folder=None;
+            d.start("Preparando o ZIP do mundo…",move||{
+                let v=crate::share::share_world(&env,&serde_json::json!({"source_dir":root,"world":world}),&|_|{})?;
+                Ok(Reply::Shared(v["file"].as_str().unwrap_or_default().into(),v["folder"].as_str().unwrap_or_default().into()))
+            });
+        }
+        if let Some((world,version))=d.host_save.take(){
+            let mc=if d.target.mc.is_empty() && version!="Versão desconhecida"{version}else{d.target.mc.clone()};
+            self.host_world(d.target.path(),world,mc,d.target.loader.clone());
+        }
         if let Some(diff)=d.sync.take(){self.kits.sync(d.target.clone(),diff);}
         d.preview(ui,&p);
         let ask_ai = d.ask_ai.take();

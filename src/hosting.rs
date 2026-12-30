@@ -12,6 +12,8 @@ pub mod metrics;
 pub mod plugins;
 pub mod players;
 pub mod upgrade;
+pub mod tuning;
+pub mod sync;
 
 use crate::{http, minecraft, modrinth, net, server, storage};
 use serde::{Deserialize, Serialize};
@@ -60,6 +62,7 @@ pub struct ServerCfg {
     pub loader: String,
     pub loader_version: String,
     pub ram_gb: u64,
+    pub jvm_profile: String,
     pub port: u16,
     pub auto_restart: bool,
     pub autostart: bool,
@@ -86,6 +89,7 @@ impl Default for ServerCfg {
             loader: "vanilla".into(),
             loader_version: String::new(),
             ram_gb: 4,
+            jvm_profile: "default".into(),
             port: DEFAULT_PORT,
             auto_restart: true,
             autostart: false,
@@ -1032,16 +1036,6 @@ pub fn find_installer(dir: &Path) -> Option<String> {
     })
 }
 
-fn jvm_flags(ram: u64) -> Vec<String> {
-    vec![
-        "-Xms1G".into(),
-        format!("-Xmx{ram}G"),
-        "-XX:+UseG1GC".into(),
-        "-XX:+ParallelRefProcEnabled".into(),
-        "-XX:MaxGCPauseMillis=200".into(),
-    ]
-}
-
 /// Run a helper program and copy its output to the console; true when it worked.
 fn run_logged(cmd: &mut Command, h: &Arc<Handle>) -> Result<bool, String> {
     quiet(cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -1085,6 +1079,10 @@ fn run_native_once(cfg: &ServerCfg, h: &Arc<Handle>) -> Result<bool, String> {
     h.set_state(State::Preparing("Preparando o Java…".into()));
     let hl = h.clone();
     let java = ensure_java(&cfg.mc_version, &move |m| hl.note(&m))?;
+    let (opts, note) = tuning::flags(cfg, java_version_of(&java).unwrap_or_default());
+    if let Some(msg) = note { h.note(msg); }
+    let mut flags = vec!["-Xms1G".to_string(), format!("-Xmx{}G", cfg.ram_gb)];
+    flags.extend(opts.split_whitespace().map(String::from));
     let mut cmd = Command::new(&java);
     let is_forge = cfg.loader == "forge" || cfg.loader == "neoforge";
     if is_forge && find_args_file(dir).is_none() && find_server_jar(dir).is_none() {
@@ -1102,11 +1100,11 @@ fn run_native_once(cfg: &ServerCfg, h: &Arc<Handle>) -> Result<bool, String> {
     }
     if is_forge {
         if let Some(args_file) = find_args_file(dir) {
-            std::fs::write(dir.join("user_jvm_args.txt"), jvm_flags(cfg.ram_gb).join("\n") + "\n").map_err(|e| e.to_string())?;
+            std::fs::write(dir.join("user_jvm_args.txt"), flags.join("\n") + "\n").map_err(|e| e.to_string())?;
             cmd.arg("@user_jvm_args.txt").arg(format!("@{args_file}")).arg("nogui");
         } else {
             let jar = find_server_jar(dir).ok_or("não achei o programa do servidor na pasta")?;
-            cmd.args(jvm_flags(cfg.ram_gb)).arg("-jar").arg(jar).arg("nogui");
+            cmd.args(flags).arg("-jar").arg(jar).arg("nogui");
         }
     } else {
         if find_server_jar(dir).is_none() {
@@ -1115,7 +1113,7 @@ fn run_native_once(cfg: &ServerCfg, h: &Arc<Handle>) -> Result<bool, String> {
             server::write_runtime(dir, &cfg.name, &cfg.mc_version, &cfg.loader, cfg.ram_gb, true, true, &move |m| hl.note(&m))?;
         }
         let jar = find_server_jar(dir).ok_or("não achei o programa do servidor (.jar) na pasta")?;
-        cmd.args(jvm_flags(cfg.ram_gb)).arg("-jar").arg(jar).arg("nogui");
+        cmd.args(flags).arg("-jar").arg(jar).arg("nogui");
     }
     quiet(&mut cmd).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     h.set_state(State::Starting);
@@ -1173,7 +1171,7 @@ pub fn compose_yaml(cfg: &ServerCfg) -> String {
         ("TYPE".into(), ty.into()),
         ("VERSION".into(), cfg.mc_version.clone()),
         ("MEMORY".into(), format!("{}G", cfg.ram_gb)),
-        ("USE_AIKAR_FLAGS".into(), "true".into()),
+        ("JVM_OPTS".into(), tuning::flags(cfg, java).0),
         ("SKIP_SERVER_PROPERTIES".into(), "true".into()),
         ("CREATE_CONSOLE_IN_PIPE".into(), "true".into()),
     ];
@@ -1218,6 +1216,7 @@ pub fn docker_running(cfg: &ServerCfg) -> bool {
 }
 
 fn run_docker_once(cfg: &ServerCfg, h: &Arc<Handle>) -> Result<bool, String> {
+    if let Some(note) = tuning::flags(cfg, java_major_for(&cfg.mc_version)).1 { h.note(note); }
     let st = docker_status();
     if !st.installed {
         return Err("o Docker não está instalado (instale o Docker Desktop ou use o modo Direto)".into());
@@ -1404,6 +1403,10 @@ pub fn status_json(cfg: &ServerCfg, log_lines: usize) -> Value {
 /// Change a server's settings. `properties` is a map of server.properties keys.
 pub fn edit_settings(dir: &Path, args: &Value) -> Result<Value, String> {
     let mut cfg = load_cfg(dir).ok_or("Esta pasta não é um servidor do Packpilot.")?;
+    if let Some(profile) = args["jvm_profile"].as_str() {
+        if !matches!(profile,"default"|"aikar"|"zgc") { return Err("Perfil de Java inválido.".into()); }
+        cfg.jvm_profile = profile.into();
+    }
     if let Some(r) = args["ram_gb"].as_u64() {
         cfg.ram_gb = r.clamp(1, 64);
     }

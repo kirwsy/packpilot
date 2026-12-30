@@ -94,7 +94,7 @@ O cabeçalho mostra o ícone, a versão, o loader e a pasta da instância. Use o
 - **Diagnóstico e teste por eliminação**: analisa saúde do pack e logs de crash (`latest.log`, `crash-reports` ou qualquer `.log` arrastado), destaca mods suspeitos e permite testar grupos de mods desativados em uma **cópia isolada (sem mundos)** mantendo dependências consistentes.
 - **Memória e ajustes**: registre *Objetivo*, *Preferências* e *Soluções anteriores* (enviados automaticamente como contexto para a IA naquele pack), **fixe mods** para impedir remoções ou substituições acidentais e aplique **presets gráficos** em `options.txt` (*FPS*, *Equilíbrio* ou *Qualidade*) com backup prévio.
 - **Alterações e sessão funcional**: histórico local de mudanças (suas e da IA) com **desfazer individual** validado por hash SHA-256, além de marcar e restaurar a última sessão que funcionou.
-- **Mundos**: lista os mundos locais (`level.dat`) da instância para criar backups individuais e restaurá-los como um novo mundo sem sobrescrever o save atual.
+- **Mundos** — confira a miniatura, o nome e a pasta de cada mundo, a versão, o modo de jogo, o indicador de Hardcore, o tamanho, a última partida e o número de backups. Copie a seed, faça um backup ou restaure uma cópia sem sobrescrever o original. Feche o mundo antes de usar **Mandar para amigos** ou **Hospedar como servidor**. O ZIP preserva o inventário do dono em `playerdata/<uuid>.dat` quando há um personagem local.
 - **Comparar** separa os mods exclusivos de cada pack e as versões divergentes. Exporte o inventário com SHA-1 e SHA-256 ou abra uma pasta ou um JSON recebido. **Sincronizar faltantes** copia os JARs locais ou consulta o Modrinth pelo SHA-1 e lista os arquivos sem correspondência. A instalação verifica os hashes, analisa os JARs e cria um backup. Os mods divergentes permanecem como estão.
 - **Downloads**: acompanha transferências da sessão em tempo real (tamanho, velocidade e barra de progresso) com opção de tentar novamente em caso de falha.
 
@@ -126,6 +126,9 @@ Crie progressões completas para o seu modpack apenas descrevendo o tema ou o ri
 
 ### 8. Aba **Servidores** — hospede no seu PC ou jogue sem servidor
 - **Meus servidores**: crie servidores dedicados a partir de um modpack instalado, do Modrinth, de um `.mrpack` ou do zero — rodando **direto no computador** (baixa o Java certo automaticamente e impede o PC de dormir enquanto ligado) ou via **Docker**. Inclui console ao vivo, comandos rápidos, lista de jogadores, configurações de `server.properties`, auto-restart em caso de queda e início automático com o sistema.
+- **Sincronizar clientes** — em servidores Fabric, Forge e NeoForge, compare os JARs ativos por identificador, nome e hash. Mods exclusivos do cliente são opcionais. O `.mrpack` usa `mods/`, `config/`, `defaultconfigs/` e `kubejs/`. Os mods identificados usam links do Modrinth e os demais vão em `overrides/`. O filtro ignora arquivos privados conhecidos e configurações com indícios de credenciais. Revise o conteúdo antes de enviar, especialmente scripts personalizados.
+- **Perfil da JVM** — em **Configurações do servidor**, escolha G1GC, Aikar ou ZGC geracional e reinicie. O Aikar ajusta os parâmetros a partir de 12 GB. O ZGC geracional requer Java 21 ou superior. Em versões anteriores, o Packpilot usa G1GC e avisa no console. Vale para Java local e Docker.
+- **Pré-geração de chunks** — instale o Chunky com o servidor desligado. Depois de ligar, escolha um raio de 500 a 5.000 blocos e inicie, pause, continue ou cancele a geração. Acompanhe o progresso no console.
 - **Paper e Purpur** — crie um servidor do zero em modo direto ou Docker. Em **Plugins**, busque no Modrinth ou Hangar, escolha uma versão compatível e clique em **Instalar**. O Packpilot confere o hash e analisa o JAR. Instale apenas plugins de confiança e reinicie para aplicar as mudanças.
 - **Backups** — faça uma cópia agora, ao desligar ou a cada 30 minutos, 1, 3 ou 6 horas com o servidor online no Packpilot. O padrão é manter oito cópias em `.packpilot-server-backups/`. O ZIP inclui o mundo de `level-name`, Nether e End separados quando existirem, propriedades, whitelist, operadores e banidos. Desligue o servidor para restaurar. O app cria outra cópia antes de substituir os arquivos.
 - **Atualizar modpack do servidor** — com o servidor desligado, selecione uma pasta de cliente ou um `.mrpack`. Revise os mods que entram, mudam, saem ou ficam de fora. A atualização preserva o mundo e as listas administrativas. Guarde à parte suas personalizações de `mods/`, `config/`, `defaultconfigs/`, `kubejs/`, `scripts/` e `server-overrides/`. Essas pastas são substituídas e ficam fora do backup do mundo.
@@ -137,6 +140,8 @@ Crie progressões completas para o seu modpack apenas descrevendo o tema ou o ri
   - **Abertura de porta e regras manuais**: abre a porta via UPnP e reconhece conflitos (como erro SOAP `718`) como regra manual já existente, sem acusar falso erro de UPnP.
   - **Firewall do Windows**: audita regras existentes (inclusive Docker e Java) para o perfil de rede atual e libera a porta em um clique.
   - **Teste de fora da rede**: verifica se o servidor está ouvindo localmente e consulta serviços externos de status do Minecraft para confirmar se amigos conseguem entrar.
+  - **IPv6 e histórico** — se o IPv4 estiver atrás de CGNAT, amigos com IPv6 podem tentar `[IPv6]:porta` após conferir as regras de entrada. O histórico local guarda endereços, porta, NAT, UPnP, firewall e resultados de escuta e acesso externo em `net_history.json`. O teste externo é manual.
+  - **Outras opções** — use o e4mc para abrir um mundo para LAN ou crie uma rede privada com Tailscale ou ZeroTier.
   - **Playit integrado**: orienta e instala o túnel gratuito **Playit** quando a operadora usa CGNAT.
   - **Log técnico completo**: registra placa usada, respostas SSDP, URL do `rootDesc` e códigos HTTP/SOAP na interface e em `logs/rede.log`.
 
@@ -178,6 +183,13 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 | `.jar.disabled` | Mod desativado (não apagado) |
 
 ---
+
+## Novidades da versão 0.6.5
+
+- **Central de Mundos** reúne os saves com miniaturas, seed e backups. Abra **Novo servidor** com o modpack e o mundo já selecionados ou gere um ZIP para os amigos.
+- **Sincronizar clientes** compara os mods do servidor com os de uma instalação local e gera um pacote Modrinth para compartilhar.
+- **Conexão e portas** mostra o IPv6 público quando confirmado, reconhece VPNs e guarda as últimas dez verificações neste computador.
+- **Desempenho** inclui perfis da JVM e controles do Chunky para preparar o terreno antes da partida.
 
 ## Novidades da versão 0.6.0
 
@@ -255,11 +267,11 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 ## Como usar
 
 ### Windows
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.6.0-windows-x64.exe`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.6.5-windows-x64.exe`** (ou o `.zip`).
 2. Abra o executável diretamente — não precisa instalar.
 
 ### macOS (Apple Silicon M1–M4 e Intel)
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.6.0-macos-universal.dmg`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.6.5-macos-universal.dmg`** (ou o `.zip`).
 2. Abra o `.dmg` e arraste o **Packpilot.app** para a pasta **Aplicativos** (*Applications*).
 3. Na primeira vez que abrir, se o macOS avisar sobre desenvolvedor não identificado, clique com o botão direito em **Packpilot.app** → **Abrir** → **Abrir** (ou em *Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim*).
 

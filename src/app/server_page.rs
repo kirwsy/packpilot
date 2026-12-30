@@ -25,6 +25,8 @@ pub(super) enum SrvTab {
 }
 
 struct CreateForm {
+    extra_pack: Option<(String,String)>,
+    pack_version: Option<(String,String)>,
     /// 0 a pack I play, 1 Modrinth modpack, 2 .mrpack file, 3 new server.
     source: usize,
     profile: usize,
@@ -48,6 +50,8 @@ struct CreateForm {
 impl Default for CreateForm {
     fn default() -> Self {
         Self {
+            extra_pack: None,
+            pack_version: None,
             source: 0,
             profile: 0,
             modpack: String::new(),
@@ -70,6 +74,7 @@ impl Default for CreateForm {
 }
 
 struct SettingsForm {
+    jvm_profile: String,
     dir: PathBuf,
     ram: u64,
     port: String,
@@ -93,6 +98,7 @@ impl SettingsForm {
         let g = |k: &str, d: &str| pr.get(k).cloned().unwrap_or_else(|| d.to_string());
         SettingsForm {
             dir: cfg.dir.clone(),
+            jvm_profile: cfg.jvm_profile.clone(),
             ram: cfg.ram_gb,
             port: cfg.port.to_string(),
             max_players: g("max-players", "20"),
@@ -130,6 +136,7 @@ pub(super) struct ServerPage {
     edit: Option<SettingsForm>,
     settings_msg: Option<(bool, String)>,
     launch_login: Option<bool>,
+    history: Option<Vec<Value>>,
     diag: Option<Value>,
     pub(super) diag_rx: Option<Receiver<Value>>,
     action_log: Vec<String>,
@@ -264,6 +271,7 @@ impl App {
                 if self.srv.test_addr.is_empty() {
                     self.srv.test_addr = d["internetAddress"].as_str().unwrap_or("").to_string();
                 }
+                self.srv.history = None;
                 self.srv.diag = Some(d);
                 self.srv.diag_rx = None;
             }
@@ -278,6 +286,7 @@ impl App {
                 if !extra_log.is_empty() {
                     self.srv.action_log = extra_log;
                 }
+                self.srv.history = None;
                 self.srv.action_rx = None;
                 self.srv.action_label.clear();
             }
@@ -429,8 +438,26 @@ impl App {
         }
     }
 
+    pub(super) fn host_world(&mut self, root: String, world: String, mc: String, loader: String) {
+        let title = self.port_sources().into_iter().find(|s| s.1 == root)
+            .map(|s|s.0).unwrap_or_else(||root.clone());
+        self.srv.form = CreateForm {
+            pack_version: Some((mc,loader)),
+            extra_pack: Some((title,root.clone())), worlds: worlds_of(&root), worlds_for: root,
+            name: world.clone(), world, ..Default::default()
+        };
+        self.srv.tab = SrvTab::Servers;
+        self.srv.creating = true;
+        self.srv.create_msg = None;
+        self.view = View::Server;
+    }
+
     fn srv_create_card(&mut self, ui: &mut egui::Ui, p: &Palette, width: f32) {
-        let sources = if self.srv.form.source == 0 { self.port_sources() } else { vec![] };
+        let mut sources = if self.srv.form.source == 0 { self.port_sources() } else { vec![] };
+        if let Some(pack) = &self.srv.form.extra_pack {
+            sources.retain(|s| s.1 != pack.1);
+            sources.insert(0, pack.clone());
+        }
         let versions = self.versions.clone();
         let total = self.srv.total_ram;
         let busy = self.srv.create_rx.is_some();
@@ -644,6 +671,12 @@ impl App {
             match f.source {
                 0 => {
                     args["profile"] = json!(profile_dir);
+                    if f.profile == 0 {
+                        if let Some((mc,loader)) = &f.pack_version {
+                            if !mc.is_empty() { args["mc_version"] = json!(mc); }
+                            if matches!(loader.as_str(),"fabric"|"forge"|"neoforge"|"vanilla") { args["loader"] = json!(loader); }
+                        }
+                    }
                     if !f.world.is_empty() {
                         args["world"] = json!(f.world);
                     }
@@ -807,7 +840,8 @@ impl App {
         ui.add_space(8.0);
 
         let env = minecraft::resolve_env(&self.prefs());
-        if self.srv.panels.show(ui, p, cfg, env) {
+        let clients = if matches!(cfg.loader.as_str(),"fabric"|"forge"|"neoforge") { self.port_sources() } else { vec![] };
+        if self.srv.panels.show(ui, p, cfg, env, &clients) {
             self.srv.listed_at = None;
             self.srv.edit = None;
         }
@@ -903,6 +937,13 @@ impl App {
                     ui.label("Memória RAM");
                     ui.add(egui::Slider::new(&mut e.ram, 2..=total.saturating_sub(2).max(4).min(32)).suffix(" GB"));
                     ui.end_row();
+                    ui.label("Perfil da JVM");
+                    let profiles = [("default","Padrão (G1GC)"),("aikar","Aikar (G1GC)"),("zgc","ZGC geracional (Java 21+)")];
+                    let selected = profiles.iter().find(|(id,_)| *id == e.jvm_profile).unwrap_or(&profiles[0]).1;
+                    egui::ComboBox::from_id_salt("jvm_profile").selected_text(selected).show_ui(ui, |ui| {
+                        for (id,label) in profiles { ui.selectable_value(&mut e.jvm_profile, id.into(), label); }
+                    });
+                    ui.end_row();
                     ui.label("Jogadores no máximo");
                     ui.add(egui::TextEdit::singleline(&mut e.max_players).desired_width(60.0));
                     ui.end_row();
@@ -972,6 +1013,7 @@ impl App {
             let e = self.srv.edit.as_ref().unwrap();
             let args = json!({
                 "ram_gb": e.ram,
+                "jvm_profile": e.jvm_profile,
                 "port": e.port.trim().parse::<u64>().unwrap_or(cfg.port as u64),
                 "auto_restart": e.auto_restart,
                 "autostart": e.autostart,
@@ -1087,6 +1129,10 @@ impl App {
     fn srv_network_tab(&mut self, ui: &mut egui::Ui, p: &Palette, _width: f32) {
         let cfg = self.selected_cfg();
         let port = cfg.as_ref().map(|c| c.port).unwrap_or(hosting::DEFAULT_PORT);
+        if self.srv.diag.as_ref().is_some_and(|d| d["port"] != port) {
+            self.srv.diag = None;
+            self.srv.test_addr.clear();
+        }
         if self.srv.diag.is_none() && self.srv.diag_rx.is_none() {
             self.srv_diagnose(port);
         }
@@ -1118,13 +1164,22 @@ impl App {
             let (title, color) = match verdict {
                 "router_ok" if upnp_ok => ("Dá para abrir a porta no roteador", p.accent),
                 "router_ok" => ("Sem CGNAT: o redirecionamento manual no roteador funciona", p.accent),
-                "cgnat" => ("Sua operadora usa CGNAT: use o Playit", p.danger),
+                "cgnat" if d["publicIpv6"].is_string() => ("CGNAT no IPv4 · IPv6 disponível", p.accent),
+                "cgnat" => ("CGNAT no IPv4 · veja as alternativas abaixo", p.danger),
                 "double_nat" => ("Há dois roteadores no caminho", hex(0xd49a2a)),
                 _ => ("Não deu para confirmar o tipo de conexão", hex(0xd49a2a)),
             };
             ui.label(RichText::new(title).strong().color(color).size(15.0));
             ui.add(egui::Label::new(RichText::new(d["advice"].as_str().unwrap_or("")).size(13.0)).wrap());
             ui.add_space(4.0);
+            if let Some(ip) = d["publicIpv6"].as_str() {
+                let addr = format!("[{ip}]:{port}");
+                ui.horizontal_wrapped(|ui| {
+                    ui.monospace(&addr);
+                    if ui.button("Copiar IPv6").clicked() { ui.ctx().copy_text(addr); }
+                });
+            }
+            if d["historyError"] == true { ui.label("Não consegui salvar o histórico desta verificação."); }
             let listener = &d["listener"];
             egui::Grid::new("net_grid").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
                 let row = |ui: &mut egui::Ui, k: &str, v: String, c: Option<Color32>| {
@@ -1292,10 +1347,34 @@ impl App {
             });
         }
         ui.add_space(8.0);
+        card(ui,p,|ui| {
+            ui.collapsing("Histórico da rede · últimas 10 verificações", |ui| {
+                let rows = self.srv.history.get_or_insert_with(net::v2::history);
+                if rows.is_empty() { ui.label("Ainda não há verificações salvas."); }
+                for row in rows {
+                    let flag = |key:&str| match row[key].as_bool() {Some(true)=>"sim",Some(false)=>"não",None=>"—"};
+                    let nat = match row["verdict"].as_str() {Some("cgnat")=>"CGNAT",Some("router_ok")=>"Sem CGNAT",Some("double_nat")=>"NAT duplo",_=>"NAT indefinido"};
+                    ui.strong(format!("{} · porta {} · {nat}",crate::backup::format_age(row["timestamp"].as_u64().unwrap_or_default()),row["port"]));
+                    ui.label(format!("IPv4 {} · IPv6 {}",row["ipv4"].as_str().unwrap_or("—"),row["ipv6"].as_str().unwrap_or("—")));
+                    ui.small(format!("UPnP {} · Firewall {} · Escuta local {} · Acesso externo {}",flag("upnp"),flag("firewall"),flag("listening"),flag("reachable")));
+                    ui.separator();
+                }
+                ui.small("Um traço indica que o resultado não está disponível. O teste de fora é manual.");
+            });
+        });
         // Playit
         let playit = d["playitInstalled"].as_bool() == Some(true);
         card(ui, p, |ui| {
-            step_title(ui, "⭐", "Playit: quando a operadora usa CGNAT");
+            step_title(ui, "⭐", "Alternativas para jogar com CGNAT");
+            ui.strong("Mundo aberto para LAN");
+            if ui.button("Jogar sem servidor com e4mc").clicked() { self.srv.tab = SrvTab::Lan; }
+            ui.strong("Rede privada com Tailscale ou ZeroTier");
+            ui.label("Instalem o mesmo aplicativo, entrem na mesma rede e autorizem os dispositivos dos amigos. Compartilhe o IP da rede privada com a porta do servidor.");
+            for addr in d["mesh"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                ui.monospace(format!("{addr}:{port}"));
+            }
+            ui.separator();
+            ui.strong("Túnel com Playit");
             ui.label(RichText::new("O Playit é um túnel gratuito: os amigos entram por um endereço do Playit e ele leva até o seu computador, sem abrir porta. Ele roda em segundo plano e liga junto com o computador.").size(12.5));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -1389,9 +1468,11 @@ impl App {
                     .any(|m| !m.is_empty() && (a == *m || a.starts_with(&format!("{m}:"))));
                 let local_port = if mine { Some(port) } else { None };
                 self.srv.tested = true;
+                let snapshot = d.clone();
                 self.srv_action("Testando de fora", move || {
                     let v = net::test_reachable(&a, local_port)?;
                     let ok = v["reachableFromInternet"].as_bool() == Some(true);
+                    if mine && snapshot["port"] == port { net::v2::external(&snapshot, ok).map_err(|_| "Teste concluído, mas não consegui gravar o histórico.")?; }
                     let mut n = v["note"].as_str().unwrap_or("").to_string();
                     if let (Some(s), Some(age)) = (v["service"].as_str(), v["checkedSecondsAgo"].as_u64()) {
                         n.push_str(&if age <= 10 { format!(" (verificado agora por {s})") } else { format!(" (resposta guardada pelo {s} há {age} s)") });

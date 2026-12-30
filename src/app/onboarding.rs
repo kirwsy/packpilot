@@ -14,7 +14,7 @@ impl Guide {
         settings.onboarding_done = true;
         self.0 = 0;
     }
-    fn next(&mut self, settings: &mut Settings) {
+    pub(super) fn next(&mut self, settings: &mut Settings) {
         if self.0 == 3 {
             self.finish(settings);
         } else {

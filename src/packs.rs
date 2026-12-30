@@ -726,3 +726,13 @@ mod tests {
         assert!(crate::http::transfers().iter().any(|t|t.name=="test.jar"&&t.state=="Falhou"));
     }
 }
+
+#[test]
+fn rc_stress_giant_log_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("latest.log");
+    let file = fs::File::create(&path).unwrap();
+    file.set_len(32_000_000).unwrap();
+    drop(file);
+    assert_eq!(tail(&path).unwrap().len(), 2_000_000);
+}

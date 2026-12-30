@@ -1177,3 +1177,13 @@ pub fn list_ftb_quests(args: &Value) -> Result<Value, String> {
         "loadErrors": load_errors,
     }))
 }
+
+#[test]
+fn rc_stress_ftb_lang() {
+    for s in crate::rc_stress::corpus() {
+        let lines: Vec<_> = format!("{{\n\"quest.A.title\": {s}\nkey: [\n{s}").lines().map(str::to_owned).collect();
+        for entry in parse_ftb_lang(&lines) {
+            assert!(entry.start <= entry.end && entry.end < lines.len());
+        }
+    }
+}

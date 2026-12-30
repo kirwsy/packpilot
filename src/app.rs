@@ -350,7 +350,14 @@ impl App {
             Ok((settings, migrate)) => (settings, migrate, None),
             Err(e) => (Settings::default(), false, Some(format!("{e} Arquivo preservado. Salvamento desativado nesta sessão."))),
         };
+        let isolated = screenshot.is_some() && crate::env_var("VISUAL_TEST").as_deref() == Some("1");
+        if isolated {
+            settings.prism_dir = "prism".into();
+        }
         if screenshot.is_some() {
+            if let Some(value) = crate::env_var("HIGH_CONTRAST") {
+                settings.high_contrast = value == "1";
+            }
             match crate::env_var("THEME").as_deref() {
                 Some("light") => settings.dark = false,
                 Some("dark") => settings.dark = true,
@@ -366,19 +373,21 @@ impl App {
         let mut chats = if screenshot.is_some() { Vec::new() } else { storage::load_chats() };
         chats.insert(0, Chat::new());
         let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(fetch_game_versions());
-        });
         let (ptx, prx) = channel();
-        std::thread::spawn(move || {
-            let _ = ptx.send(fetch_popular());
-        });
         let (ntx, nrx) = channel();
-        std::thread::spawn(move || {
-            let _ = ntx.send(crate::calendar::fetch_home_new_mods(4));
-        });
-        let crx_cli = crate::cli::probe_stream();
-        let crx_models = crate::cli::fetch_live_models_stream();
+        if !isolated {
+            std::thread::spawn(move || {
+                let _ = tx.send(fetch_game_versions());
+            });
+            std::thread::spawn(move || {
+                let _ = ptx.send(fetch_popular());
+            });
+            std::thread::spawn(move || {
+                let _ = ntx.send(crate::calendar::fetch_home_new_mods(4));
+            });
+        }
+        let crx_cli = (!isolated).then(crate::cli::probe_stream);
+        let crx_models = (!isolated).then(crate::cli::fetch_live_models_stream);
         let mut cli_models_catalog = storage::load_cli_models_cache();
         if let Some(models) = cli_models_catalog.get_mut("cli_chatgpt") {
             for model in models.iter_mut().filter(|m| m.id == "gpt-6.3-astra") {
@@ -455,7 +464,9 @@ impl App {
             editor: Default::default(),
             kits: Default::default(),
             desk: Default::default(),
-            guide: onboarding::Guide::new(!settings.onboarding_done && settings_error.is_none()
+            guide: onboarding::Guide::new(
+                (screenshot.is_some() && crate::env_var("ONBOARDING").as_deref() == Some("1"))
+                || !settings.onboarding_done && settings_error.is_none()
                 && screenshot.is_none() && crate::env_var("SKIP_ONBOARDING").as_deref() != Some("1")),
             saved_settings: settings.clone(),
             settings_readonly: settings_error.is_some(),
@@ -465,7 +476,7 @@ impl App {
             chats,
             current: 0,
             view: match env_view.as_deref() {
-                Some("desk") => View::Desk,
+                Some("desk" | "diagnose") => View::Desk,
                 Some("settings") => View::Settings,
                 Some("installed") | Some("installed-chat") | Some("modmap") | Some("security") | Some("installed-quests") => View::Installed,
                 Some("catalog" | "catalog-packs") => View::Catalog,
@@ -483,16 +494,18 @@ impl App {
             progress: None,
             scroll_to_bottom: false,
             versions: FALLBACK_VERSIONS.iter().map(|s| s.to_string()).collect(),
-            versions_rx: Some(rx),
+            versions_rx: (!isolated).then_some(rx),
             mode: String::new(),
             show_history: env_view.as_deref() == Some("history"),
             popular: fallback_popular(),
-            popular_rx: Some(prx),
+            popular_rx: (!isolated).then_some(prx),
             popular_tex: vec![],
             new_mods: vec![],
-            new_mods_rx: Some(nrx),
+            new_mods_rx: (!isolated).then_some(nrx),
             new_mods_tex: vec![],
-            catalog: catalog::Catalog::new(env_view.as_deref() == Some("catalog-packs")),
+            catalog: if isolated { catalog::Catalog::offline() } else {
+                catalog::Catalog::new(env_view.as_deref() == Some("catalog-packs"))
+            },
             cal: {
                 let mut cp = calendar_page::CalendarPage::new(env_view.as_deref() == Some("calendar-new"));
                 if env_view.as_deref() == Some("calendar-week") {
@@ -518,7 +531,13 @@ impl App {
             },
             show_ai_switcher: env_view.as_deref() == Some("picker"),
             fav_name_input: String::new(),
-            detection: None,
+            // Never merge profiles from other launchers into the visual fixture.
+            detection: isolated.then(|| Detection {
+                shared_mods_dir: "minecraft/mods".into(),
+                shared_shaderpacks_dir: "minecraft/shaderpacks".into(),
+                shared_resourcepacks_dir: "minecraft/resourcepacks".into(),
+                profiles: Vec::new(),
+            }),
             profile_idx: 0,
             installed_custom_dir: String::new(),
             installed: None,
@@ -554,7 +573,7 @@ impl App {
             ram_shader_tier: minecraft::ShaderRamTier::Auto,
             ram_selected_gb: 0,
             ram_cached: None,
-            installed_launchers: None,
+            installed_launchers: isolated.then(Vec::new),
             launch_rx: None,
             launch_progress_rx: None,
             launch_status: None,
@@ -576,13 +595,13 @@ impl App {
             cli_search: String::new(),
             cli_selected: initial_cli_sel,
             cli_statuses: vec![],
-            cli_probe_rx: Some(crx_cli),
+            cli_probe_rx: crx_cli,
             cli_update_rx: None,
             picker_provider: initial_picker_prov,
             picker_search: String::new(),
             picker_show_legacy: false,
             cli_models_catalog,
-            cli_models_rx: Some(crx_models),
+            cli_models_rx: crx_models,
             screenshot,
             frame: 0,
             shot_requested: false,
@@ -1207,6 +1226,26 @@ fn fetch_game_versions() -> Vec<String> {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.draw_frame(ctx);
+        if self.screenshot.is_none() && self.settings_error.is_none()
+            && (self.migrate_settings || self.settings != self.saved_settings) {
+            match storage::save_settings(&self.settings, &self.saved_settings, self.migrate_settings) {
+                Ok(()) => {
+                    self.saved_settings = self.settings.clone();
+                    self.migrate_settings = false;
+                }
+                Err(e) => {
+                    self.settings_error = Some(e);
+                    ctx.request_repaint();
+                }
+            }
+        }
+        self.handle_screenshot(ctx);
+    }
+}
+
+impl App {
+    fn draw_frame(&mut self, ctx: &egui::Context) {
         crate::i18n::set_ui(Lang::resolve(&self.settings.language));
         if !self.guide.open() && !self.ex.support_open { self.shortcuts(ctx); }
         self.apply_style(ctx);
@@ -1264,7 +1303,6 @@ impl eframe::App for App {
             self.mod_map_fullscreen_view(ctx, &p);
             self.ai_confirm_dialog(ctx, &p);
             self.command_palette(ctx);
-            self.handle_screenshot(ctx);
             return;
         }
         if let Some(error) = self.settings_error.clone() {
@@ -1346,20 +1384,6 @@ impl eframe::App for App {
         }
         self.support_dialog(ctx);
         self.setup_guide(ctx);
-        if self.screenshot.is_none() && self.settings_error.is_none()
-            && (self.migrate_settings || self.settings != self.saved_settings) {
-            match storage::save_settings(&self.settings, &self.saved_settings, self.migrate_settings) {
-                Ok(()) => {
-                    self.saved_settings = self.settings.clone();
-                    self.migrate_settings = false;
-                }
-                Err(e) => {
-                    self.settings_error = Some(e);
-                    ctx.request_repaint();
-                }
-            }
-        }
-        self.handle_screenshot(ctx);
     }
 }
 

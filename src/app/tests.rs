@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "rc_tests.rs"]
+mod rc_tests;
+
 #[test]
 fn checks_never_follow_the_selected_profile() {
     let ctx = egui::Context::default();

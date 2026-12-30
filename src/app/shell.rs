@@ -660,11 +660,26 @@ impl App {
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(p.bar).inner_margin(egui::Margin { left: 12, right: 12, top: 12, bottom: 10 }))
             .show(ctx, |ui| {
+                // Use the same transfer snapshot for measurement and painting.
+                let transfers = crate::http::transfers();
+                let activity = transfers.iter().any(|t| t.state == "Baixando")
+                    || transfers.first().is_some_and(|t| t.state == "Falhou")
+                    || self.import_pack_rx.is_some() || self.update_apply_rx.is_some() || self.desk.is_busy();
+                let footer = if !activity { 96.0 } else if compact { 136.0 } else { 154.0 };
+                // At high zoom the fixed header and footer can exceed the viewport.
+                if ui.available_height() < 464.0 + footer {
+                    egui::ScrollArea::vertical().id_salt("nav_short").show(ui, |ui| {
+                        self.nav_top(ui, p, compact, narrow, &mut act);
+                        self.nav_lists(ui, p, compact, &stats, &mut act);
+                        self.nav_bottom(ui, p, compact, &transfers, &mut act);
+                    });
+                    return;
+                }
                 egui::TopBottomPanel::top("nav_top").show_separator_line(false).frame(egui::Frame::new()).show_inside(ui, |ui| {
                     self.nav_top(ui, p, compact, narrow, &mut act);
                 });
-                egui::TopBottomPanel::bottom("nav_bottom").show_separator_line(false).frame(egui::Frame::new()).show_inside(ui, |ui| {
-                    self.nav_bottom(ui, p, compact, &mut act);
+                egui::TopBottomPanel::bottom("nav_bottom").exact_height(footer).show_separator_line(false).frame(egui::Frame::new()).show_inside(ui, |ui| {
+                    self.nav_bottom(ui, p, compact, &transfers, &mut act);
                 });
                 egui::CentralPanel::default().frame(egui::Frame::new()).show_inside(ui, |ui| {
                     egui::ScrollArea::vertical().id_salt("nav_scroll").auto_shrink([false, false]).show(ui, |ui| {
@@ -883,8 +898,7 @@ impl App {
         ui.add_space(8.0);
     }
 
-    fn nav_activity(&self, ui: &mut egui::Ui, p: &Palette, compact: bool, act: &mut Option<NavAct>) {
-        let transfers = crate::http::transfers();
+    fn nav_activity(&self, ui: &mut egui::Ui, p: &Palette, compact: bool, transfers: &[crate::http::Transfer], act: &mut Option<NavAct>) {
         let active_dl = transfers.iter().find(|t| t.state == "Baixando");
         let active_count = transfers.iter().filter(|t| t.state == "Baixando").count();
         let failed_latest = transfers.first().filter(|t| t.state == "Falhou");
@@ -982,10 +996,10 @@ impl App {
         ui.add_space(4.0);
     }
 
-    fn nav_bottom(&mut self, ui: &mut egui::Ui, p: &Palette, compact: bool, act: &mut Option<NavAct>) {
+    fn nav_bottom(&mut self, ui: &mut egui::Ui, p: &Palette, compact: bool, transfers: &[crate::http::Transfer], act: &mut Option<NavAct>) {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.add_space(4.0);
-        self.nav_activity(ui, p, compact, act);
+        self.nav_activity(ui, p, compact, transfers, act);
         if nav_row(ui, p, Icon::Settings, tr("Configurações", "Settings"), None, self.view == View::Settings, compact) {
             *act = Some(NavAct::View(View::Settings));
         }

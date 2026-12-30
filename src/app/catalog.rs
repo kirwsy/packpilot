@@ -173,6 +173,10 @@ pub(super) struct Catalog {
 }
 
 impl Catalog {
+    pub(super) fn offline() -> Self {
+        Self { results: Some(Page::default()), ..Default::default() }
+    }
+
     pub(super) fn new(pack: bool) -> Self {
         Self { query: Query { kind_index: usize::from(pack), ..Default::default() }, ..Default::default() }
     }

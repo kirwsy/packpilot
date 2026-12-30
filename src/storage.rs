@@ -404,6 +404,9 @@ pub mod jar_cache;
 pub mod profile;
 
 pub fn data_dir() -> PathBuf {
+    if let Some(dir) = crate::env_os("DATA_DIR").filter(|s| !s.is_empty()) {
+        return PathBuf::from(dir);
+    }
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     let dir = base.join("packpilot");
     let legacy = base.join("modbot-livre");
@@ -428,6 +431,8 @@ pub fn data_dir() -> PathBuf {
 }
 
 mod secrets;
+#[cfg(test)]
+mod rc_migration;
 pub(crate) fn validate_api_key(key: &str) -> Result<(), String> {
     if secrets::reserved(key) {
         Err("Esta referência de cofre não é uma chave de API.".into())
@@ -448,12 +453,20 @@ fn decode_settings(bytes: &[u8]) -> Result<(Settings, bool), String> {
 }
 
 fn encode_settings(s: &Settings, previous: Option<&Settings>) -> Result<Vec<u8>, String> {
+    encode_settings_with(s, previous, secrets::encode)
+}
+
+fn encode_settings_with(
+    s: &Settings,
+    previous: Option<&Settings>,
+    protect: impl Fn(&str, &str, bool) -> Result<String, String>,
+) -> Result<Vec<u8>, String> {
     let mut copy = s.clone();
     for (id, cfg) in &mut copy.providers {
         let unchanged = previous
             .and_then(|old| old.providers.get(id))
             .is_some_and(|old| old.api_key == cfg.api_key);
-        cfg.api_key = secrets::encode(id, &cfg.api_key, unchanged)?;
+        cfg.api_key = protect(id, &cfg.api_key, unchanged)?;
     }
     serde_json::to_vec_pretty(&copy).map_err(|e| e.to_string())
 }
@@ -541,8 +554,12 @@ fn chats_dir() -> PathBuf {
 }
 
 pub fn load_chats() -> Vec<Chat> {
+    load_chats_in(&chats_dir())
+}
+
+fn load_chats_in(dir: &std::path::Path) -> Vec<Chat> {
     let mut out: Vec<Chat> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(chats_dir()) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             if e.path().extension().map(|x| x == "json").unwrap_or(false) {
                 if let Some(c) = std::fs::read_to_string(e.path()).ok().and_then(|s| serde_json::from_str::<Chat>(&s).ok()) {

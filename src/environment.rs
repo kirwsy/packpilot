@@ -24,6 +24,12 @@ mod tests {
         assert_eq!(lookup("VIEW", |k| vars.get(k).copied()), Some("legacy"));
         vars.insert("PACKPILOT_VIEW", "current");
         assert_eq!(lookup("VIEW", |k| vars.get(k).copied()), Some("current"));
+        for suffix in ["MCDIR", "DATA_DIR", "THEME", "HIGH_CONTRAST", "ONBOARDING"] {
+            let old = format!("MBL_{suffix}");
+            let new = format!("PACKPILOT_{suffix}");
+            assert_eq!(lookup(suffix, |k| (k == old).then_some("old")), Some("old"));
+            assert_eq!(lookup(suffix, |k| Some(k == new)), Some(true));
+        }
         assert_eq!(lookup("THEME", |k| vars.get(k).copied()), None);
     }
 }

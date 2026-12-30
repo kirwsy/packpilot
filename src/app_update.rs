@@ -636,3 +636,22 @@ mod tests {
         assert!(!is_newer("v0.0.9", "0.1.0"));
     }
 }
+
+#[test]
+fn rc_stress_update() {
+    let h = "ab".repeat(32);
+    let sums = format!("\u{feff}{h} *app\r\n{h}  app");
+    assert_eq!(parse_sha256_sums(&sums, "app"), Some(h.clone()));
+    for line in [&h, "app", "   app", "bad app"] {
+        assert_eq!(parse_sha256_sums(line, "app"), None);
+    }
+    assert_eq!(parse_sha256_sums(&format!("{sums}\n{} app", "cd".repeat(32)), "app"), None);
+    for raw in ["", "https://", "ftp://github.com", "https://user:pw@github.com",
+                "https://github.com:65536", "https://github.com:80", "file:///tmp/app"] {
+        assert!(!Url::parse(raw).is_ok_and(|url| allowed(&url)));
+    }
+    for s in crate::rc_stress::corpus() {
+        let _ = parse_sha256_sums(&s, "app");
+        assert!(!Url::parse(&s).is_ok_and(|url| allowed(&url)));
+    }
+}

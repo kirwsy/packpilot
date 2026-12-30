@@ -365,7 +365,7 @@ pub fn read_jar_meta(path: &Path) -> Option<JarMeta> {
     crate::storage::jar_cache::get_or_parse(path, parse_jar_meta_uncached)
 }
 
-fn parse_jar_meta_uncached(path: &Path) -> Option<JarMeta> {
+pub(crate) fn parse_jar_meta_uncached(path: &Path) -> Option<JarMeta> {
     let file = path.file_name()?.to_string_lossy().to_string();
     let f = std::fs::File::open(path).ok()?;
     let mut za = zip::ZipArchive::new(f).ok()?;
@@ -764,5 +764,16 @@ mod tests {
         assert!(!rep.missing.iter().any(|(_, d)| d == "other"), "{:?}", rep.missing);
         assert!(rep.missing.iter().any(|(_, d)| d == "fabric-language-kotlin"), "{:?}", rep.missing);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn rc_stress_jar_metadata() {
+    for text in crate::rc_stress::corpus() {
+        let mut meta = JarMeta::default();
+        parse_fabric_json(&text, &mut meta);
+        for neo in [false, true] {
+            parse_forge_toml(&format!("[[mods]]\nmodId={text}\n[[dependencies.test]]\nversionRange=\"{text}"), neo, &mut meta);
+        }
     }
 }

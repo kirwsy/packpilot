@@ -33,6 +33,11 @@ pub struct QuestTreeView {
     pub ftb_installed: bool,
 }
 
+// Both SNBT floats and JSON numbers can overflow after scaling to canvas units.
+fn coordinate(value: f32) -> f32 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
 fn unquote_snbt(s: &str) -> String {
     let t = s.trim();
     if t.starts_with('"') && t.ends_with('"') && t.len() >= 2 {
@@ -509,9 +514,9 @@ fn parse_ftb_chapter_for_view(path: &Path, lang: &BTreeMap<String, Snbt>) -> Opt
                     subtitle: qsub,
                     description: qdesc,
                     icon_id: qicon_id,
-                    x: qx * 58.0,
-                    y: qy * 54.0,
-                    size: qsize,
+                    x: coordinate(qx * 58.0),
+                    y: coordinate(qy * 54.0),
+                    size: if qsize.is_finite() && qsize > 0.0 { qsize } else { 1.0 },
                     depends_on: deps,
                     tasks,
                     rewards,
@@ -592,8 +597,8 @@ pub fn load_quest_tree(game_dir: &Path) -> QuestTreeView {
                     subtitle: subtitle.clone(),
                     description: description.clone(),
                     icon_id: icon_id.clone(),
-                    x,
-                    y,
+                    x: coordinate(x),
+                    y: coordinate(y),
                     size: 1.0,
                     depends_on: deps.clone(),
                     tasks: tasks.clone(),

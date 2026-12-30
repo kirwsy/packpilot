@@ -220,3 +220,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn rc_stress_jar_and_cache_migration() {
+    use crate::{health::parse_jar_meta_uncached, rc_stress::archive};
+    use std::fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("fixture.jar");
+    let path = tmp.path().join("jar_meta_cache.json");
+    let mut cache = JarMetaCache::load(path.clone());
+    let mut bytes = archive(&[
+        ("fabric.mod.json", b"{\"id\":\"sample\""),
+        ("fabric.mod.js0n", b"\xff\0"),
+        ("META-INF/mods.toml", b"[[mods]]\r\nmodId=\""),
+        ("META-INF/neoforge.mods.toml", b"[[dependencies.a]\n\0"),
+    ]);
+    // ZipWriter rejects duplicate names. Rename the equal-length alias in both headers.
+    let alias = b"fabric.mod.js0n";
+    while let Some(i) = bytes.windows(alias.len()).position(|w| w == alias) {
+        bytes[i..i+alias.len()].copy_from_slice(b"fabric.mod.json");
+    }
+    for len in [0, 1, 16, bytes.len()/2, bytes.len()-1] {
+        fs::write(&file, &bytes[..len]).unwrap();
+        assert!(cache.get_or_parse(&file, parse_jar_meta_uncached).is_none());
+    }
+    fs::write(&file, bytes).unwrap();
+    assert!(cache.get_or_parse(&file, parse_jar_meta_uncached).is_some());
+    cache.flush();
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    old["version"] = 0.into();
+    for bad in [old.to_string(), "{truncated".into()] {
+        fs::write(&path, bad).unwrap();
+        let mut cache = JarMetaCache::load(path.clone());
+        assert!(cache.data.entries.is_empty());
+        cache.get_or_parse(&file, parse_jar_meta_uncached).unwrap();
+        cache.flush();
+        let mut reloaded = JarMetaCache::load(path.clone());
+        assert!(reloaded.get_or_parse(&file, |_| panic!("cache miss")).is_some());
+    }
+}

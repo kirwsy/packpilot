@@ -184,6 +184,14 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 
 ---
 
+## Novidades da versão 0.9.5 (Release Candidate)
+
+O escopo da v1.0 está congelado. Esta versão corrige o corte da barra lateral em janelas baixas e impede que coordenadas inválidas de missões FTB e Heracles prejudiquem o mapa.
+
+- Testes de interface cobrem nove telas, o guia inicial, a paleta de comandos e o aviso de atualização em 48 combinações de tamanho, escala, idioma e aparência.
+- Testes determinísticos exercitam arquivos malformados e verificam a leitura de dados antigos e a restauração de backups.
+- O [checklist da Release Candidate](docs/RELEASE_CANDIDATE.md) explica como reproduzir as verificações e capturar as telas em uma pasta temporária.
+
 ## Novidades da versão 0.9.0
 
 - **Atualizações do Packpilot** — Use **Atualizar agora (SHA-256)** no aviso ou procure uma versão em **Configurações → Verificar atualizações**. Para rebaixar, escolha **Instalar outra versão / Rebaixar**, consulte o número da versão e confirme o destino. O download pode ser cancelado. O Packpilot bloqueia a instalação se faltar o SHA-256 ou se o arquivo divergir. A versão portátil reinicia no Windows e no Linux quando a pasta permite a troca. No macOS, abra o pacote verificado e substitua o app pelo Finder. Em instalações de sistema, siga a orientação para instalar manualmente.
@@ -304,17 +312,17 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 ## Como usar
 
 ### Windows
-1. Quando a versão estiver publicada, acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.9.0-windows-x64.exe`** (ou o `.zip`).
+1. Quando a versão estiver publicada, acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.9.5-windows-x64.exe`** (ou o `.zip`).
 2. Abra o executável diretamente — não precisa instalar.
 
 ### macOS (Apple Silicon M1–M4 e Intel)
-1. Quando a versão estiver publicada, acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.9.0-macos-universal.dmg`** (ou o `.zip`).
+1. Quando a versão estiver publicada, acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.9.5-macos-universal.dmg`** (ou o `.zip`).
 2. Abra o `.dmg` e arraste o **Packpilot.app** para a pasta **Aplicativos** (*Applications*).
 3. Na primeira vez que abrir, se o macOS avisar sobre desenvolvedor não identificado, clique com o botão direito em **Packpilot.app** → **Abrir** → **Abrir** (ou em *Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim*).
 
 ### Linux (x86_64)
-1. Quando a versão estiver publicada, baixe `Packpilot-v0.9.0-linux-x86_64.deb` ou `Packpilot-v0.9.0-linux-x86_64.tar.gz` e `SHA256SUMS-linux.txt`. Na pasta do download, confira o arquivo com `sha256sum --ignore-missing -c SHA256SUMS-linux.txt`.
-2. No Debian ou Ubuntu, use `sudo apt install ./Packpilot-v0.9.0-linux-x86_64.deb`. Para a versão portátil, use `tar -xzf Packpilot-v0.9.0-linux-x86_64.tar.gz` e execute `./packpilot`.
+1. Quando a versão estiver publicada, baixe `Packpilot-v0.9.5-linux-x86_64.deb` ou `Packpilot-v0.9.5-linux-x86_64.tar.gz` e `SHA256SUMS-linux.txt`. Na pasta do download, confira o arquivo com `sha256sum --ignore-missing -c SHA256SUMS-linux.txt`.
+2. No Debian ou Ubuntu, use `sudo apt install ./Packpilot-v0.9.5-linux-x86_64.deb`. Para a versão portátil, use `tar -xzf Packpilot-v0.9.5-linux-x86_64.tar.gz` e execute `./packpilot`.
 3. Para escolher arquivos, use o portal XDG do seu ambiente gráfico. Para salvar chaves, instale o `secret-tool` (pacote `libsecret-tools` no Debian e Ubuntu) e desbloqueie um cofre compatível com Secret Service na sessão D-Bus.
 
 ### Primeiros passos

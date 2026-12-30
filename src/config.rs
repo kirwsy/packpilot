@@ -709,3 +709,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+#[test]
+fn rc_stress_shaders() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("shader.properties");
+    let mut options = BTreeMap::new();
+    let mut text = String::new();
+    for s in crate::rc_stress::corpus() {
+        parse_shader_define_line(&format!("#define FX 1 // [{s}"), &mut options);
+        parse_shader_define_line(&format!("//#define {s}"), &mut options);
+        text.push_str(&format!("FX={s}\r\n"));
+        options.clear();
+    }
+    std::fs::write(&file, text).unwrap();
+    assert!(read_shader_overrides(&file).contains_key("FX"));
+}

@@ -107,3 +107,18 @@ fn collections_crud() {
     assert!(load(&p).unwrap().is_empty());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn rc_migration_collections() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("collections.json");
+    let text = r#"[{"id":"one","name":"legacy","description":"","items":[{"title":"A","project":"a","source":"modrinth"}]}]"#;
+    fs::write(&path, text).unwrap();
+    let kits = load(&path).unwrap();
+    assert_eq!(kits[0].items[0].project, "a");
+    assert!(kits[0].items[0].note.is_none());
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    fs::write(&path, "[").unwrap();
+    assert!(load(&path).is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), "[");
+}

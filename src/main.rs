@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod environment;
+#[cfg(test)]
+mod rc_stress;
 use environment::{env_os, env_var};
 
 mod agent;
@@ -48,9 +50,11 @@ fn load_window_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
-    #[cfg(windows)]
-    app_update::cleanup_old();
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(windows)]
+    if !args.iter().any(|a| a == "--screenshot") {
+        app_update::cleanup_old();
+    }
     // Developer check: `--tool <name> '<json args>'` runs one tool and prints its result.
     if let Some(i) = args.iter().position(|a| a == "--tool") {
         let name = args.get(i + 1).cloned().unwrap_or_default();

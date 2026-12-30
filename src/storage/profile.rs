@@ -73,3 +73,15 @@ fn player_roundtrip() {
     assert!(read(&dir).unwrap().context().is_empty());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn rc_migration_player() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("player_memory.json");
+    fs::write(&path, r#"{"preferred_loader":"forge"}"#).unwrap();
+    update(dir.path(), Some(&json!({"favorite_mods":["test"]}))).unwrap();
+    let p = read(dir.path()).unwrap();
+    assert_eq!(p.preferred_loader, "forge");
+    assert_eq!(p.favorite_mods, ["test"]);
+    assert!(p.hardware_notes.is_empty());
+}

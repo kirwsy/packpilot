@@ -214,7 +214,6 @@ impl Panels {
                     ui.collapsing("Atualizar modpack do servidor", |ui| {
                         ui.label("Informe a pasta do modpack do cliente ou o arquivo .mrpack.");
                         ui.text_edit_singleline(&mut self.path);
-                        #[cfg(any(windows, target_os = "macos"))]
                         ui.horizontal(|ui| {
                             if ui.button("Escolher pasta").clicked() {
                                 if let Some(path) = rfd::FileDialog::new().pick_folder() {

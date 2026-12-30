@@ -1226,14 +1226,11 @@ impl eframe::App for App {
                         bytes.extend_from_slice(&image.pixels[y * iw + x].to_srgba_unmultiplied());
                     }
                 }
-                #[cfg(any(windows, target_os = "macos"))]
                 let dest = rfd::FileDialog::new()
                     .set_title("Salvar imagem do Mapa dos mods")
                     .set_file_name("mapa-dos-mods.png")
                     .add_filter("Imagem PNG", &["png"])
                     .save_file();
-                #[cfg(not(any(windows, target_os = "macos")))]
-                let dest = dirs::download_dir().map(|d| d.join("mapa-dos-mods.png"));
                 if let Some(path) = dest {
                     if image::save_buffer(&path, &bytes, cw as u32, ch as u32, image::ColorType::Rgba8).is_ok() {
                         self.ex.map_share_notice = Some(format!("Mapa salvo em {}", path.display()));
@@ -1325,7 +1322,7 @@ impl eframe::App for App {
         }
         if self.screenshot.is_none() && self.settings_error.is_none()
             && (self.migrate_settings || self.settings != self.saved_settings) {
-            match storage::save_settings(&self.settings) {
+            match storage::save_settings(&self.settings, &self.saved_settings, self.migrate_settings) {
                 Ok(()) => {
                     self.saved_settings = self.settings.clone();
                     self.migrate_settings = false;

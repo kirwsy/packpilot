@@ -18,6 +18,9 @@ on:
 permissions:
   contents: write
 
+env:
+  RUSTFLAGS: "-D warnings"
+
 jobs:
   build-macos:
     name: Build macOS (Universal Apple Silicon + Intel)
@@ -116,7 +119,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Packpilot $TAG" --generate-notes
+            gh release create "$TAG" --title "Packpilot $TAG" --generate-notes || gh release view "$TAG" >/dev/null
           fi
           gh release upload "$TAG" \
             "dist/Packpilot-${TAG}-macos-universal.dmg" \
@@ -159,9 +162,67 @@ jobs:
         shell: bash
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Packpilot $TAG" --generate-notes
+            gh release create "$TAG" --title "Packpilot $TAG" --generate-notes || gh release view "$TAG" >/dev/null
           fi
           gh release upload "$TAG" \
             "dist/Packpilot-${TAG}-windows-x64.exe" \
             "dist/Packpilot-${TAG}-windows-x64.zip" \
             --clobber
+
+  build-linux:
+    name: Build Linux (x86_64)
+    if: ${{ github.event_name == 'push' || inputs.macos_only != true }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxkbcommon-dev libwayland-dev
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Package Linux archives
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          base="Packpilot-${TAG}-linux-x86_64"
+          mkdir -p dist pkg/DEBIAN
+          install -Dm755 target/release/packpilot pkg/usr/bin/packpilot
+          install -Dm644 assets/icon-128.png pkg/usr/share/icons/hicolor/128x128/apps/packpilot.png
+          mkdir -p pkg/usr/share/applications
+          cat > pkg/usr/share/applications/packpilot.desktop <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=Packpilot
+          Exec=packpilot
+          Icon=packpilot
+          Categories=Game;
+          Terminal=false
+          EOF
+          cat > pkg/DEBIAN/control <<EOF
+          Package: packpilot
+          Version: $version
+          Architecture: amd64
+          Maintainer: Packpilot Team <noreply@users.noreply.github.com>
+          Depends: libc6, libgcc-s1, libxkbcommon0, libx11-6, libxcb1, libwayland-client0, libsecret-tools, xdg-desktop-portal
+          Recommends: libvulkan1, xdg-utils
+          Description: Gerenciador de modpacks e servidores do Minecraft
+          EOF
+          dpkg-deb --root-owner-group --build pkg "dist/$base.deb"
+          tar -czf "dist/$base.tar.gz" README.md -C target/release packpilot
+          cd dist
+          sha256sum "$base.tar.gz" "$base.deb" > SHA256SUMS-linux.txt
+          sha256sum -c SHA256SUMS-linux.txt
+      - name: Upload Linux assets
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Packpilot $TAG" --generate-notes || gh release view "$TAG" >/dev/null
+          fi
+          gh release upload "$TAG" dist/*.tar.gz dist/*.deb dist/SHA256SUMS-linux.txt --clobber

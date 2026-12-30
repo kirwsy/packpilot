@@ -583,6 +583,12 @@ impl App {
     }
 
     fn settings_api_key_tab(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        #[cfg(all(unix, not(target_os="macos")))]
+        ui.small(if self.settings_error.is_some() {
+            "Não foi possível salvar. As alterações ficam só nesta sessão. Confira o secret-tool e desbloqueie o cofre do sistema."
+        } else {
+            "Suas chaves ficam no cofre do Linux (Secret Service). Sem acesso ao cofre, as novas chaves só valem nesta sessão."
+        });
         if storage::preset(&self.settings.provider).format == storage::ApiFormat::Cli {
             ui.label(
                 RichText::new(format!(

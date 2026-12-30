@@ -445,7 +445,6 @@ impl App {
 
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                #[cfg(any(windows, target_os = "macos"))]
                                 {
                                     let (att_rect, att_resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
                                     if att_resp.hovered() {

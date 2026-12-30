@@ -7,6 +7,7 @@
 //! - Impostor / copycat mods on CurseForge (low-download clones impersonating famous mods)
 //! - Modrinth SHA-1 authenticity check (distinguishes verified Modrinth builds from unknown/modified `.jar` files)
 
+pub mod audit;
 use serde_json::{json, Value};
 use sha1_smol::Sha1;
 use sha2::{Digest, Sha256};
@@ -14,7 +15,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RiskLevel {
     Safe,
     Warning,
@@ -38,7 +39,7 @@ impl RiskLevel {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct SecurityFinding {
     pub level: RiskLevel,
     pub code: String,
@@ -133,6 +134,18 @@ const EXFIL_ENDPOINTS: &[(&str, &str)] = &[
 /// Things a Minecraft mod has no reason to touch: browser passwords, Discord tokens, crypto
 /// wallets and Windows start-up persistence. Any of these is treated as malware.
 const STRONG_SYSTEM_TARGETS: &[(&str, &str)] = &[
+    ("bravesoftware/brave-browser/user data", "acesso aos dados do Brave"),
+    ("microsoft/edge/user data", "acesso aos dados do Edge"),
+    ("default/network/cookies", "leitura de cookies de sessão"),
+    ("logins.json", "leitura das senhas do Firefox"),
+    ("key4.db", "acesso às chaves do Firefox"),
+    ("wallet.dat", "acesso a uma carteira de criptomoedas"),
+    ("electrum/wallets", "acesso a carteiras Electrum"),
+    ("exodus/exodus.wallet", "acesso à carteira Exodus"),
+    ("nkbihfbeogaeaoehlefnkodbefgpgknn", "acesso à extensão MetaMask"),
+    ("discordcanary/local storage/leveldb", "acesso a tokens do Discord Canary"),
+    ("discordptb/local storage/leveldb", "acesso a tokens do Discord PTB"),
+    ("dqw4w9wgxcq:", "procura por tokens protegidos do Discord"),
     (r"\google\chrome\user data", "acesso aos dados/senhas do navegador Google Chrome"),
     ("google/chrome/user data", "acesso aos dados/senhas do navegador Google Chrome"),
     (r"\microsoft\edge\user data", "acesso aos dados/senhas do navegador Edge"),
@@ -271,6 +284,7 @@ fn scan_archive<R: Read + std::io::Seek>(za: &mut zip::ZipArchive<R>, prefix: &s
             || name_l.ends_with(".json")
             || name_l.ends_with(".toml")
             || name_l.ends_with(".js")
+            || name_l.ends_with(".ps1") || name_l.ends_with(".bat") || name_l.ends_with(".command")
             || name_l.ends_with(".sh")
             || name_l.ends_with(".txt");
         if !should_scan || entry.size() > 512 * 1024 {
@@ -294,8 +308,17 @@ fn scan_archive<R: Read + std::io::Seek>(za: &mut zip::ZipArchive<R>, prefix: &s
                 st.push(RiskLevel::Warning, ep, format!("Em {shown}: {desc}. Mods de chat/Discord usam isso de propósito; confira se é o caso."));
             }
         }
+        let normalized = ascii_l.replace('\\', "/");
+        if ascii_l.contains("frombase64string") || ((ascii_l.contains("powershell") || ascii_l.contains("pwsh"))
+            && ascii_l.split_whitespace().any(|s| matches!(s,"-enc"|"-encodedcommand"|"-enco"))) {
+            st.push(RiskLevel::Critical,"encoded_shell",format!("Em {shown}: comando codificado do PowerShell."));
+        }
+        if (ascii_l.contains("curl ") || ascii_l.contains("wget ")) && ascii_l.split('|').skip(1)
+            .filter_map(|s|s.split_whitespace().next()).any(|s| matches!(s,"bash"|"sh"|"/bin/bash"|"/bin/sh")) {
+            st.push(RiskLevel::Critical,"download_shell",format!("Em {shown}: envia um download diretamente ao interpretador de comandos."));
+        }
         for (cp, desc) in STRONG_SYSTEM_TARGETS {
-            if ascii_l.contains(cp) {
+            if ascii_l.contains(cp) || (!cp.contains('\\') && normalized.contains(cp)) {
                 st.push(RiskLevel::Critical, cp, format!("Acesso suspeito ao sistema em {shown}: {desc}."));
             }
         }
@@ -340,6 +363,110 @@ fn scan_archive<R: Read + std::io::Seek>(za: &mut zip::ZipArchive<R>, prefix: &s
             }
         }
     }
+}
+
+/// Inspect the central directory before reading manifests or writing any pack files.
+pub fn validate_archive_safety(zip_path: &Path) -> Result<Vec<SecurityFinding>, String> {
+    let file = std::fs::File::open(zip_path).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|_| "Arquivo de modpack inválido.")?;
+    let mut remaining = 8u64 * 1024 * 1024 * 1024;
+    let mut findings = Vec::new();
+    if zip.len() > 150_000 {
+        return Err("O modpack contém arquivos demais.".into());
+    }
+    let mut roots = vec![
+        "overrides/".into(),
+        "client-overrides/".into(),
+        "server-overrides/".into(),
+    ];
+    if let Ok(manifest) = zip.by_name("manifest.json") {
+        let mut buf = Vec::new();
+        manifest
+            .take(8 * 1024 * 1024 + 1)
+            .read_to_end(&mut buf)
+            .map_err(|_| "Manifesto inválido.")?;
+        if buf.len() > 8 * 1024 * 1024 {
+            return Err("Manifesto grande demais.".into());
+        }
+        if let Ok(v) = serde_json::from_slice::<Value>(&buf) {
+            if let Some(folder) = v["overrides"].as_str() {
+                roots.push(format!("{}/", folder.trim().trim_matches('/').to_lowercase()));
+            }
+        }
+    }
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|_| "Entrada do modpack inválida.")?;
+        let name = entry.name().replace('\\', "/").to_ascii_lowercase();
+        if entry.is_symlink()
+            || name.starts_with('/')
+            || name.contains([':', '\0'])
+            || name
+                .split('/')
+                .any(|p| p.trim_end() == ".." || p.eq_ignore_ascii_case(".packpilot-backups"))
+        {
+            return Err("Importação bloqueada. O arquivo contém um caminho inseguro ou um link.".into());
+        }
+        let size = entry.size();
+        remaining = remaining
+            .checked_sub(size)
+            .ok_or("O modpack passa de 8 GiB descompactado.")?;
+        if size > 1024 * 1024 && size > entry.compressed_size().saturating_mul(500) {
+            return Err("Importação bloqueada por taxa de compressão extrema.".into());
+        }
+        if name == "modrinth.index.json" && size > 32 * 1024 * 1024 {
+            return Err("Índice de modpack grande demais.".into());
+        }
+        if !roots.iter().any(|root| name.starts_with(root)) || entry.is_dir() {
+            continue;
+        }
+        let mut magic = [0; 4];
+        if size >= 4 {
+            entry
+                .read_exact(&mut magic)
+                .map_err(|_| "Arquivo incompleto no modpack.")?;
+        }
+        let native = magic.starts_with(b"MZ") || magic == *b"\x7fELF" || magic == [0xcf, 0xfa, 0xed, 0xfe];
+        if native
+            || [
+                ".exe", ".ps1", ".bat", ".cmd", ".vbs", ".scr", ".hta", ".sh", ".command", ".dll", ".so", ".dylib",
+            ]
+            .iter()
+            .any(|ext| name.trim_end_matches([' ', '.']).ends_with(ext))
+        {
+            findings.push(SecurityFinding {
+                level: RiskLevel::Critical,
+                code: "override_executable".into(),
+                message: format!(
+                    "Executável ou script na pasta de substituições do pack: {}",
+                    short_entry(&name)
+                ),
+            });
+        }
+    }
+    Ok(findings)
+}
+
+/// Limit actual decompression as well as the advertised size. Never install partial bytes.
+pub(crate) fn extract_override(
+    entry: &mut zip::read::ZipFile<'_, std::fs::File>,
+    dest: &Path,
+) -> Result<(), String> {
+    let parent = dest.parent().ok_or("Destino inválido.")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    let size = entry.size();
+    let written = std::io::copy(&mut entry.take(size.saturating_add(1)), &mut tmp).map_err(|e| e.to_string())?;
+    if written != size {
+        return Err("Tamanho divergente na extração do modpack.".into());
+    }
+    tmp.persist(dest).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(crate) fn require_safe_pack(path: &Path) -> Result<(), String> {
+    if let Some(f) = validate_archive_safety(path)?.first() {
+        return Err(format!("Importação bloqueada. {}", f.message));
+    }
+    Ok(())
 }
 
 /// Evaluate CurseForge listing metadata for fake/impostor mod red flags (copycat uploads).
@@ -539,6 +666,48 @@ mod tests {
         assert_eq!(r_frac.level, RiskLevel::Critical);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shell_and_credential_indicators() {
+        let tmp=tempfile::tempdir().unwrap();
+        let p=tmp.path().join("test.jar");
+        for text in ["PowerShell -enc dummy","pwsh FromBase64String","wget example | sh","curl example |bash","wallet.dat",r"DiscordCanary\Local Storage\leveldb","key4.db"] {
+            make_jar(&p,&[("Test.class",text.as_bytes())]);
+            assert_eq!(scan_jar(&p).level,RiskLevel::Critical,"{text}");
+        }
+    }
+
+    #[test]
+    fn archive_paths_limits_and_scripts(){
+        let tmp=tempfile::tempdir().unwrap();
+        let p=tmp.path().join("test.mrpack");
+        for name in ["../x","overrides/../a","/root",r"a\..\b","C:/test",r"\\server\file"] {
+            make_jar(&p,&[(name,b"x")]);
+            assert!(validate_archive_safety(&p).is_err(),"{name}");
+        }
+        make_jar(&p,&[("a",b"x"),("b",b"x"),("c",b"x")]);
+        let mut bytes=std::fs::read(&p).unwrap();
+        for i in 0..bytes.len()-28 {
+            if bytes[i..i+4]==[80,75,1,2] {
+                bytes[i+24..i+28].copy_from_slice(&3_000_000_000u32.to_le_bytes());
+                bytes[i+20..i+24].copy_from_slice(&10_000_000u32.to_le_bytes());
+            }
+        }
+        std::fs::write(&p,bytes).unwrap();
+        assert!(validate_archive_safety(&p).unwrap_err().contains("8 GiB"));
+        make_jar(&p,&[("ok.txt",&vec![0;2*1024*1024])]);
+        assert!(validate_archive_safety(&p).unwrap_err().contains("compressão"));
+        for ext in ["exe","ps1","bat","vbs","scr","hta","sh","command","dll","so","dylib"]{
+            make_jar(&p,&[(&format!("Client-overrides/test.{ext}"),b"x")]);
+            assert!(require_safe_pack(&p).is_err());
+        }
+        make_jar(&p,&[("overrides/data.bin",b"\x7fELF")]);
+        assert!(require_safe_pack(&p).is_err());
+        make_jar(&p,&[("manifest.json",br#"{"overrides":"custom"}"#),("custom/test.exe",b"x")]);
+        assert!(require_safe_pack(&p).is_err());
+        make_jar(&p,&[("overrides/config/a.json",b"{}")]);
+        assert!(require_safe_pack(&p).is_ok());
     }
 
     #[test]

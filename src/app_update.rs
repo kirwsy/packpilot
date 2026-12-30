@@ -49,10 +49,10 @@ pub fn check_latest_release() -> Result<AppReleaseInfo, String> {
     }
     let release_url = v["html_url"].as_str().unwrap_or(REPO_RELEASES_PAGE).to_string();
     let notes_preview = v["body"].as_str().unwrap_or("").lines().take(6).collect::<Vec<_>>().join("\n");
-    let want_ext = if cfg!(target_os = "macos") { ".dmg" } else { ".exe" };
+    let want_ext: &[&str] = if cfg!(target_os = "macos") { &[".dmg"][..] } else if cfg!(windows) { &[".exe"] } else { &[".tar.gz", ".deb"] };
     let download_url = v["assets"].as_array().and_then(|arr| {
         arr.iter()
-            .find(|a| a["name"].as_str().map(|n| n.ends_with(want_ext)).unwrap_or(false))
+            .find(|a| a["name"].as_str().map(|n| want_ext.iter().any(|ext| n.ends_with(ext))).unwrap_or(false))
             .and_then(|a| a["browser_download_url"].as_str().map(|s| s.to_string()))
     });
     let has_update = is_newer(&latest, &current);

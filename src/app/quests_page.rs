@@ -191,7 +191,6 @@ impl App {
                 });
                 if self.quests.source == sources.len() {
                     ui.add(egui::TextEdit::singleline(&mut self.quests.other).hint_text("pasta do modpack").desired_width(220.0));
-                    #[cfg(any(windows, target_os = "macos"))]
                     if ui.button("Escolher…").clicked() {
                         if let Some(d) = rfd::FileDialog::new().set_title("Escolha a pasta do modpack").pick_folder() {
                             self.quests.other = d.to_string_lossy().to_string();
@@ -228,7 +227,6 @@ impl App {
                             );
                             ui.add_space(10.0);
                             ui.horizontal_wrapped(|ui| {
-                                #[cfg(any(windows, target_os = "macos"))]
                                 if ui.button("Escolher pasta do modpack…").clicked() {
                                     if let Some(d) = rfd::FileDialog::new().set_title("Escolha a pasta do modpack").pick_folder() {
                                         self.quests.source = sources.len();

@@ -4,7 +4,7 @@
 use super::{card, hex, App, Palette, Pending};
 use crate::app_update::{self, AppReleaseInfo};
 use crate::modmap::{MapFilter, ModGraph, NodeKind};
-use crate::security::{PackSecurityReport, RiskLevel};
+use crate::security::{audit, PackSecurityReport, RiskLevel};
 use egui::{Align, Color32, CornerRadius, FontId, Layout, RichText, Stroke, Vec2};
 use std::sync::mpsc::{channel, Receiver};
 
@@ -15,6 +15,9 @@ pub(super) struct Extras {
     sec_rx: Option<Receiver<(String, PackSecurityReport)>>,
     sec_report: Option<(String, PackSecurityReport)>,
     sec_show_safe: bool,
+    isolated: Result<Vec<audit::Isolated>, String>,
+    audit_note: String,
+    delete_id: Option<String>,
     /// PACKPILOT_VIEW=security starts the check when the Installed page opens (for screenshots).
     auto_scan: bool,
     // mod map
@@ -65,6 +68,9 @@ impl Extras {
             sec_rx: None,
             sec_report: None,
             sec_show_safe: false,
+            isolated: Ok(vec![]),
+            audit_note: String::new(),
+            delete_id: None,
             auto_scan: crate::env_var("VIEW").as_deref() == Some("security"),
             show_map: crate::env_var("VIEW").as_deref() == Some("modmap"),
             map_fullscreen: false,
@@ -98,6 +104,8 @@ impl Extras {
     /// Forget results that belong to another profile.
     pub fn profile_changed(&mut self) {
         self.sec_report = None;
+        self.audit_note.clear();
+        self.delete_id = None;
         self.map = None;
         self.map_rx = None;
         self.map_sel = None;
@@ -128,6 +136,9 @@ impl App {
         if let Some(rx) = &self.ex.sec_rx {
             busy = true;
             if let Ok(r) = rx.try_recv() {
+                self.ex.isolated = std::path::Path::new(&r.0).parent()
+                    .ok_or_else(||"Pasta de mods inválida.".to_owned()).and_then(audit::list_quarantine);
+                self.ex.delete_id = None;
                 self.ex.sec_report = Some(r);
                 self.ex.sec_rx = None;
             }
@@ -167,7 +178,7 @@ impl App {
                             .size(13.0)
                             .color(p.text),
                     );
-                    let os = if cfg!(target_os = "macos") { "Mac" } else { "Windows" };
+                    let os = if cfg!(target_os = "macos") { "Mac" } else if cfg!(windows) { "Windows" } else { "Linux" };
                     if ui
                         .add(egui::Button::new(RichText::new(format!("Baixar para {os}")).size(12.5).color(p.on_accent)).fill(p.accent).corner_radius(7))
                         .clicked()
@@ -246,7 +257,9 @@ impl App {
 
     // ---------------- Installed page: panels ----------------
 
-    pub(super) fn security_card(&mut self, ui: &mut egui::Ui, p: &Palette, mods_dir: &str) {
+    pub(super) fn security_card(&mut self, ui: &mut egui::Ui, p: &Palette, mods_dir: &str, pack_name: &str) {
+        let Some(game) = std::path::Path::new(mods_dir).parent() else {return};
+        let mut change = None;
         let Some((dir, rep)) = self.ex.sec_report.clone() else { return };
         if dir != mods_dir {
             return;
@@ -287,6 +300,33 @@ impl App {
                 }
             });
             ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Exportar relatório").clicked() {
+                    if let Some(path) = rfd::FileDialog::new().set_file_name("auditoria.md")
+                        .add_filter("Markdown", &["md"]).add_filter("JSON", &["json"]).save_file() {
+                        self.ex.audit_note = audit::export_audit_report(&path,pack_name,&rep)
+                            .map(|_|"Relatório salvo.".to_string()).unwrap_or_else(|e|e);
+                    }
+                }
+                ui.small(&self.ex.audit_note);
+            });
+            ui.strong("Quarentena");
+            match &self.ex.isolated {
+                Err(e)=>{ui.colored_label(p.danger,e);}
+                Ok(items) if items.is_empty()=>{ui.small("Nenhum mod isolado.");}
+                Ok(items)=>for item in items {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(&item.filename).on_hover_text(item.findings.iter().map(|f|f.message.as_str()).collect::<Vec<_>>().join("\n"));
+                        if ui.small_button("Restaurar").on_hover_text("O jogo poderá carregar este mod de novo. Restaure apenas se confiar nele.").clicked(){
+                            change=Some(audit::restore_quarantined_mod(game,&item.id));
+                        }
+                        if self.ex.delete_id.as_ref()==Some(&item.id){
+                            if ui.small_button("Excluir definitivamente").clicked(){change=Some(audit::delete_quarantined_mod(game,&item.id));}
+                            if ui.small_button("Cancelar").clicked(){self.ex.delete_id=None;}
+                        }else if ui.small_button("Excluir").clicked(){self.ex.delete_id=Some(item.id.clone());}
+                    });
+                }
+            }
             let flagged: Vec<_> = rep.items.iter().filter(|i| i.level != RiskLevel::Safe).collect();
             for it in &flagged {
                 egui::Frame::new()
@@ -300,6 +340,9 @@ impl App {
                             ui.label(RichText::new(it.level.label_pt()).strong().size(12.5).color(risk_color(p, it.level)));
                             ui.add(egui::Label::new(RichText::new(&it.filename).strong().size(13.0)).truncate());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.small_button("Quarentena").clicked() {
+                                    change=Some(audit::quarantine_mod(game,it));
+                                }
                                 if ui.add(egui::Button::new(RichText::new("Remover").size(12.5).color(p.danger)).frame(false)).clicked() {
                                     remove = Some(it.filename.clone());
                                 }
@@ -348,6 +391,18 @@ impl App {
         });
         if close {
             self.ex.sec_report = None;
+        }
+        if let Some(result)=change {
+            match result {
+                Ok(())=>{
+                    self.invalidate_pack_checks();
+                    self.installed=None;
+                    self.ex.sec_report=None;
+                    self.ex.audit_note="Quarentena atualizada.".into();
+                    self.start_security_scan(mods_dir);
+                }
+                Err(e)=>self.ex.audit_note=e,
+            }
         }
         if let Some(file) = remove {
             self.pending_remove = Some(Pending { dir: mods_dir.to_string(), file });

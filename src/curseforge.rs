@@ -960,6 +960,7 @@ pub fn install_curseforge_zip(
     ram_gb: Option<u64>,
     progress: &dyn Fn(String),
 ) -> Result<Value, String> {
+    crate::security::require_safe_pack(zip_path)?;
     let manifest_val: Value = {
         let fh = std::fs::File::open(zip_path).map_err(|e| format!("Não consegui abrir o modpack .zip: {e}"))?;
         let mut za = zip::ZipArchive::new(fh).map_err(|e| format!("Arquivo .zip do CurseForge inválido: {e}"))?;
@@ -1054,11 +1055,8 @@ pub fn install_curseforge_zip(
             if let Some(parent) = out_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            if let Ok(mut out_f) = std::fs::File::create(&out_path) {
-                if std::io::copy(&mut entry, &mut out_f).is_ok() {
-                    override_count += 1;
-                }
-            }
+            crate::security::extract_override(&mut entry,&out_path)?;
+            override_count += 1;
         }
     }
 

@@ -327,6 +327,8 @@ pub fn detect_profiles(env: &Env) -> Detection {
             }
         }
     }
+    #[cfg(target_os="linux")]
+    if let Some(home) = dirs::home_dir() { extra.extend(linux_profiles(&home)); }
     let mr_dir = default_modrinth_profiles_dir();
     if mr_dir.is_dir() {
         extra.extend(detect_modrinth_app(&mr_dir));
@@ -780,4 +782,133 @@ pub(super) fn detect_prism(instances: &Path) -> Detection {
         shared_shaderpacks_dir: s(&shared.join("shaderpacks")),
         shared_resourcepacks_dir: s(&shared.join("resourcepacks")),
     }
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn linux_profiles(home: &Path) -> Vec<Profile> {
+    let flat = home.join(".var/app");
+    let mut profiles =
+        detect_prism(&flat.join("org.prismlauncher.PrismLauncher/data/PrismLauncher/instances")).profiles;
+    profiles.extend(detect_modrinth_app(
+        &flat.join("com.modrinth.ModrinthApp/data/ModrinthApp/profiles"),
+    ));
+    for root in [
+        home.join(".local/share/ATLauncher/instances"),
+        flat.join("com.atlauncher.ATLauncher/data/ATLauncher/instances"),
+    ] {
+        let Ok(entries) = std::fs::read_dir(root) else { continue };
+        for e in entries.flatten() {
+            let dir = e.path();
+            let Ok(bytes) = std::fs::read(dir.join("instance.json")) else {
+                continue;
+            };
+            let Ok(meta) = serde_json::from_slice::<Value>(&bytes) else {
+                continue;
+            };
+            let field = |paths: &[&str]| {
+                paths.iter().find_map(|k| {
+                    meta.pointer(k)?
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_owned)
+                })
+            };
+            let mc = field(&[
+                "/launcher/minecraftVersion",
+                "/minecraftVersion",
+                "/minecraft/version",
+                "/inheritsFrom",
+                "/id",
+            ]);
+            let name = field(&["/launcher/name", "/name"]);
+            if mc.is_none() && name.is_none() {
+                continue;
+            }
+            let folder = e.file_name().to_string_lossy().into_owned();
+            let kind = field(&[
+                "/launcher/loaderVersion/type",
+                "/launcher/loaderType",
+                "/launcher/loader/type",
+                "/loader/type",
+                "/loaderType",
+                "/loader",
+                "/mainClass",
+            ])
+            .unwrap_or_default()
+            .to_lowercase();
+            let loader = ["neoforge", "forge", "fabric", "quilt"]
+                .into_iter()
+                .find(|l| kind.contains(l))
+                .map(str::to_owned)
+                .or_else(|| sniff_loader_from_mods(&dir.join("mods")))
+                .unwrap_or_else(|| "vanilla".into());
+            profiles.push(Profile {
+                loader,
+                profile_name: format!("atlauncher-{folder}"),
+                mc_version: mc,
+                loader_version: field(&[
+                    "/launcher/loaderVersion/version",
+                    "/launcher/loaderVersion",
+                    "/launcher/loader/version",
+                    "/loader/version",
+                    "/loaderVersion",
+                ]),
+                display_name: Some(format!("{} · ATLauncher", name.unwrap_or(folder))),
+                launcher_entry_key: None,
+                game_dir: Some(s(&dir)),
+                mods_dir: s(&dir.join("mods")),
+                shaderpacks_dir: s(&dir.join("shaderpacks")),
+                resourcepacks_dir: s(&dir.join("resourcepacks")),
+                isolated: true,
+                managed_by_modbot: false,
+                note: None,
+            });
+        }
+    }
+    profiles
+}
+
+#[test]
+fn linux_launcher_layouts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    for path in [
+        ".local/share/ATLauncher/instances/a",
+        ".var/app/com.atlauncher.ATLauncher/data/ATLauncher/instances/b",
+    ] {
+        let dir = home.join(path);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("instance.json"),r#"{"launcher":{"name":"Meu pack","minecraftVersion":"1.21","loaderVersion":{"type":"NeoForge","version":"21.0"}}}"#).unwrap();
+    }
+    let prism = home.join(".var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/instances/p");
+    std::fs::create_dir_all(&prism).unwrap();
+    std::fs::write(
+        prism.join("mmc-pack.json"),
+        r#"{"components":[{"uid":"net.fabricmc.fabric-loader"}]}"#,
+    )
+    .unwrap();
+    let mr = home.join(".var/app/com.modrinth.ModrinthApp/data/ModrinthApp");
+    std::fs::create_dir_all(mr.join("profiles/m")).unwrap();
+    rusqlite::Connection::open(mr.join("app.db"))
+        .unwrap()
+        .execute_batch(
+            "
+        CREATE TABLE instances(path,name,applied_content_set_id);
+        CREATE TABLE instance_content_sets(id,game_version,loader,loader_version);
+        INSERT INTO instances VALUES('m','Modrinth',1);
+        INSERT INTO instance_content_sets VALUES(1,'1.20','quilt','0.1');",
+        )
+        .unwrap();
+    let profiles = linux_profiles(home);
+    assert_eq!(profiles.len(), 4);
+    assert_eq!(
+        profiles
+            .iter()
+            .filter(|p| p.loader == "neoforge" && p.loader_version.as_deref() == Some("21.0"))
+            .count(),
+        2
+    );
+    assert!(profiles.iter().any(|p| p.loader == "quilt"));
+    assert!(profiles.iter().any(|p| p.loader == "fabric"));
 }

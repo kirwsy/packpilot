@@ -381,41 +381,35 @@ pub fn data_dir() -> PathBuf {
     dir
 }
 
-#[cfg(windows)]
 mod secrets;
+pub(crate) fn validate_api_key(key: &str) -> Result<(), String> {
+    if secrets::reserved(key) {
+        Err("Esta referência de cofre não é uma chave de API.".into())
+    } else {
+        Ok(())
+    }
+}
 
 fn decode_settings(bytes: &[u8]) -> Result<(Settings, bool), String> {
     let mut s: Settings = serde_json::from_slice(bytes).map_err(|_| "Configuração do Packpilot inválida.")?;
-    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut migrate = false;
-    for cfg in s.providers.values_mut() {
-        if cfg.api_key.is_empty() { continue; }
-        #[cfg(windows)]
-        if let Some(hex) = cfg.api_key.strip_prefix(secrets::PREFIX) {
-            cfg.api_key = secrets::unlock(hex)?;
-        } else {
-            migrate = true;
-        }
-        #[cfg(not(windows))]
-        if cfg.api_key.starts_with("dpapi:v1:") {
-            return Err("Abra a configuração na conta original do Windows.".into());
-        }
+    for (id, cfg) in &mut s.providers {
+        let (key, legacy) = secrets::decode(id, &cfg.api_key)?;
+        cfg.api_key = key;
+        migrate |= legacy;
     }
     Ok((s, migrate))
 }
 
-fn encode_settings(s: &Settings) -> Result<Vec<u8>, String> {
-    #[cfg(windows)]
-    let s = {
-        let mut copy = s.clone();
-        for cfg in copy.providers.values_mut() {
-            if !cfg.api_key.is_empty() {
-                cfg.api_key = secrets::protect(&cfg.api_key)?;
-            }
-        }
-        copy
-    };
-    serde_json::to_vec_pretty(&s).map_err(|e| e.to_string())
+fn encode_settings(s: &Settings, previous: Option<&Settings>) -> Result<Vec<u8>, String> {
+    let mut copy = s.clone();
+    for (id, cfg) in &mut copy.providers {
+        let unchanged = previous
+            .and_then(|old| old.providers.get(id))
+            .is_some_and(|old| old.api_key == cfg.api_key);
+        cfg.api_key = secrets::encode(id, &cfg.api_key, unchanged)?;
+    }
+    serde_json::to_vec_pretty(&copy).map_err(|e| e.to_string())
 }
 
 pub fn read_settings() -> Result<(Settings, bool), String> {
@@ -446,11 +440,19 @@ pub(crate) fn atomic_write(path: &std::path::Path, data: &[u8]) -> std::io::Resu
     result
 }
 
-pub fn save_settings(s: &Settings) -> Result<(), String> {
-    let bytes = encode_settings(s)?;
+pub fn save_settings(s: &Settings, previous: &Settings, migrate: bool) -> Result<(), String> {
+    let bytes = encode_settings(s, (!migrate).then_some(previous))?;
     let dir = data_dir();
-    std::fs::create_dir_all(&dir).and_then(|_| atomic_write(&dir.join("settings.json"), &bytes))
-        .map_err(|e| format!("Erro ao salvar as configurações. {e}"))
+    std::fs::create_dir_all(&dir)
+        .and_then(|_| atomic_write(&dir.join("settings.json"), &bytes))
+        .map_err(|e| format!("Erro ao salvar as configurações. {e}"))?;
+    #[cfg(unix)]
+    for (id, old) in &previous.providers {
+        if !old.api_key.is_empty() && s.providers.get(id).is_none_or(|c| c.api_key.is_empty()) {
+            secrets::clear(id)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(all(test, windows))]
@@ -460,7 +462,7 @@ fn legacy_keys_migrate_and_bad_secrets_do_not_load_as_api_keys() {
     settings.current_mut().api_key = "fake-test-secret".into();
     let (plain, migrate) = decode_settings(&serde_json::to_vec(&settings).unwrap()).unwrap();
     assert!(migrate);
-    let protected = encode_settings(&plain).unwrap();
+    let protected = encode_settings(&plain,None).unwrap();
     assert!(!String::from_utf8_lossy(&protected).contains("fake-test-secret"));
     let (restored, migrate) = decode_settings(&protected).unwrap();
     assert!(!migrate);

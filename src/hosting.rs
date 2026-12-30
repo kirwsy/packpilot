@@ -264,6 +264,12 @@ fn quiet(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+#[cfg(target_os="macos")]
+pub(crate) fn mac_ram_bytes() -> Option<u64> {
+    let out = Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output().ok()?;
+    String::from_utf8(out.stdout).ok()?.trim().parse().ok().filter(|&n| n > 0)
+}
+
 /// Total memory of this computer in GB (0 when unknown).
 pub fn total_ram_gb() -> u64 {
     #[cfg(windows)]
@@ -278,10 +284,7 @@ pub fn total_ram_gb() -> u64 {
     }
     #[cfg(target_os = "macos")]
     {
-        let out = Command::new("sysctl").args(["-n", "hw.memsize"]).output();
-        return out
-            .ok()
-            .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok())
+        return mac_ram_bytes()
             .map(|b| (b as f64 / 1_073_741_824.0).round() as u64)
             .unwrap_or(0);
     }

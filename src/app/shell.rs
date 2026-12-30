@@ -56,7 +56,10 @@ pub(super) struct Shell {
     landscape: Option<egui::TextureHandle>,
     total_ram_gb: u64,
     mon_last: Option<Instant>,
+    #[cfg(not(target_os="macos"))]
     cpu_prev: Option<(u64, u64)>,
+    #[cfg(target_os="macos")]
+    mac_sample: Option<std::thread::JoinHandle<(Option<f32>, Option<(u64,u64)>)>>,
     cpu: Option<f32>,
     ram: Option<(u64, u64)>,
 }
@@ -80,7 +83,10 @@ impl Shell {
             landscape: None,
             total_ram_gb: crate::hosting::total_ram_gb(),
             mon_last: None,
+            #[cfg(not(target_os="macos"))]
             cpu_prev: None,
+            #[cfg(target_os="macos")]
+            mac_sample: None,
             cpu: None,
             ram: None,
         }
@@ -92,6 +98,16 @@ impl Shell {
             return;
         }
         self.mon_last = Some(Instant::now());
+        #[cfg(target_os="macos")]
+        {
+            if self.mac_sample.as_ref().is_some_and(|h| !h.is_finished()) { return; }
+            if let Some(Ok((cpu,ram))) = self.mac_sample.take().map(|h| h.join()) {
+                self.cpu = cpu;
+                self.ram = ram;
+            }
+            self.mac_sample = Some(std::thread::spawn(|| (cpu_times(),mem_bytes())));
+        }
+        #[cfg(not(target_os="macos"))]
         if let Some((idle, total)) = cpu_times() {
             let pct = match self.cpu_prev {
                 Some((pi, pt)) if total > pt => {
@@ -105,6 +121,7 @@ impl Shell {
             self.cpu_prev = Some((idle, total));
             self.cpu = Some(pct);
         }
+        #[cfg(not(target_os="macos"))]
         if let Some((used, total)) = mem_bytes() {
             self.ram = Some((used, total));
         }
@@ -140,8 +157,69 @@ fn cpu_times() -> Option<(u64, u64)> {
 }
 
 #[cfg(target_os = "macos")]
-fn cpu_times() -> Option<(u64, u64)> {
-    None
+fn cpu_times() -> Option<f32> {
+    let out = std::process::Command::new("/usr/bin/top")
+        .env("LC_ALL", "C")
+        .args(["-l", "2", "-n", "0", "-s", "0"])
+        .output()
+        .ok()?;
+    parse_mac_cpu(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+fn parse_mac_cpu(text: &str) -> Option<f32> {
+    let line = text.lines().rev().find(|l| l.trim_start().starts_with("CPU usage:"))?;
+    let idle = line
+        .split_once("% idle")?
+        .0
+        .split_whitespace()
+        .next_back()?
+        .parse::<f32>()
+        .ok()?;
+    (0.0..=100.0).contains(&idle).then_some((100.0 - idle) / 100.0)
+}
+
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+fn parse_vm_stat(text: &str, total: u64) -> Option<(u64, u64)> {
+    let size = text
+        .split_once("page size of ")?
+        .1
+        .split_whitespace()
+        .next()?
+        .parse::<u64>()
+        .ok()?;
+    if size == 0 || total == 0 {
+        return None;
+    }
+    let pages = |label: &str| {
+        text.lines()
+            .find_map(|l| l.trim().strip_prefix(label))?
+            .trim()
+            .trim_end_matches('.')
+            .parse::<u64>()
+            .ok()
+    };
+    let used = pages("Pages active:")?
+        .checked_add(pages("Pages wired down:")?)?
+        .checked_add(pages("Pages occupied by compressor:")?)?
+        .checked_mul(size)?;
+    Some((used.min(total), total))
+}
+
+#[test]
+fn mac_cpu_uses_last_interval() {
+    assert_eq!(
+        parse_mac_cpu("CPU usage: 10% user, 90% idle\nCPU usage: 20% user, 5% sys, 75.0% idle"),
+        Some(0.25)
+    );
+    assert_eq!(parse_mac_cpu("CPU usage: 101% idle"), None);
+}
+
+#[test]
+fn mac_memory_counts_physical_compressed_pages() {
+    let text="Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages active: 3.\nPages wired down: 2.\nPages stored in compressor: 99.\nPages occupied by compressor: 1.";
+    assert_eq!(parse_vm_stat(text, 200000), Some((98304, 200000)));
+    assert_eq!(parse_vm_stat("invalid", 200000), None);
 }
 
 /// (used, total) memory of this computer in bytes.
@@ -172,7 +250,8 @@ fn mem_bytes() -> Option<(u64, u64)> {
 
 #[cfg(target_os = "macos")]
 fn mem_bytes() -> Option<(u64, u64)> {
-    None
+    let out = std::process::Command::new("/usr/bin/vm_stat").env("LC_ALL","C").output().ok()?;
+    parse_vm_stat(&String::from_utf8_lossy(&out.stdout), crate::hosting::mac_ram_bytes()?)
 }
 
 fn count_jars(dir: &str) -> usize {

@@ -25,7 +25,6 @@ enum Reply {
 #[derive(Clone)]
 enum Action {
     Install(Build), Mark, Revert(String, super::RestorePreview), Tune(usize), Undo(Change), Repair,
-    #[cfg_attr(not(any(windows,target_os="macos")), allow(dead_code))]
     Copy(PathBuf,BTreeSet<String>), World(PathBuf,bool),
     Update(Vec<crate::updater::ModUpdate>),
 }
@@ -313,7 +312,6 @@ impl Desk {
                 ui.label(format!("{} candidatos · {} desativados com dependentes",self.split.len(),self.group.len()));
                 if self.split.len()==1 {ui.strong(format!("Candidato para conferir · {}",self.split[0]));}
                 ui.collapsing("Ver grupo",|ui|{ui.label(self.group.iter().cloned().collect::<Vec<_>>().join("\n"));});
-                #[cfg(any(windows,target_os="macos"))]
                 if ui.button("Testar em uma cópia").clicked(){
                     if let Some(path)=rfd::FileDialog::new().set_title("Pasta onde criar o teste").pick_folder(){ self.confirm=Some(Action::Copy(path,self.group.clone())); }
                 }
@@ -421,7 +419,6 @@ impl Desk {
             }
             Compare=>{
                 ui.label("Compare os mods ativos por identificador, versão e SHA-256. O inventário exportado não inclui mundos nem caminhos pessoais.");
-                #[cfg(any(windows,target_os="macos"))]
                 ui.horizontal_wrapped(|ui|{
                     let t=self.target.clone();
                     if ui.button("Exportar inventário").clicked(){
@@ -447,16 +444,6 @@ impl Desk {
                         let t=self.target.clone();
                         self.differences=None;
                         self.start("Comparando…",move||packs::compare(&t.root,&path,&t.loader).map(Reply::Diff));
-                    }
-                    #[cfg(not(any(windows,target_os="macos")))]
-                    if ui.button("Exportar inventário na pasta do pack").clicked(){
-                        let t=self.target.clone();
-                        self.start("Gerando inventário…",move||{
-                            let data=packs::inventory(&t.root,&t.loader)?;
-                            let path=t.root.join(format!("mods-{}.json",storage::now_secs()));
-                            storage::atomic_write(&path,&serde_json::to_vec_pretty(&data).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
-                            Ok(Reply::Done(format!("Inventário salvo em {}",path.display())))
-                        });
                     }
                 });
                 if let Some(d)=&self.differences{
@@ -585,7 +572,6 @@ impl App {
     pub(super) fn continue_pack(&mut self,ui:&mut egui::Ui,p:&Palette) {
         self.ensure_detection();
         let last=self.detection.as_ref().unwrap().profiles.iter().map(Target::from).find(|t|t.path()==self.settings.last_pack);
-        #[cfg(any(windows,target_os="macos"))]
         if last.is_none() {
             ui.horizontal_wrapped(|ui|{
                 if ui.button("Importar pack").clicked(){
@@ -662,7 +648,6 @@ impl App {
                     if ui.add(pill("Meus modpacks",false)).clicked(){open=Some(t.clone());}
                     let play=if d.report.as_ref().is_some_and(|r|!r.health.issues.is_empty()){"Jogar mesmo assim"}else{"Jogar"};
                     if ui.add_enabled(ready && self.launch_rx.is_none(),pill(play,true)).clicked(){launch=true;}
-                    #[cfg(any(windows,target_os="macos"))]
                     if ui.add_enabled(ready,pill("Duplicar modpack",false)).clicked(){
                         if let Some(parent)=rfd::FileDialog::new().set_title("Onde criar a cópia?").pick_folder(){d.confirm=Some(Action::Copy(parent,BTreeSet::new()));}
                     }

@@ -16,7 +16,6 @@ use std::sync::mpsc::channel;
 pub(super) struct InstalledCtx<'a> {
     pub p: Palette,
     pub options: &'a [(String, String, String, String, Option<String>, Option<String>)],
-    #[cfg_attr(not(any(windows, target_os="macos")), allow(dead_code))]
     pub profiles_count: usize,
     pub pack_name: String,
     pub cur_game_dir: String,
@@ -42,7 +41,6 @@ pub(super) struct InstalledOutcome {
 }
 
 pub(super) enum PackSource {
-    #[cfg_attr(not(any(windows, target_os="macos")), allow(dead_code))]
     Local(std::path::PathBuf),
     Modrinth(String),
     CurseForge(crate::packs::Build),
@@ -271,8 +269,6 @@ impl App {
                                            port_tab: &mut PortTab,
                                            view: &mut View,
                                            running_idle: bool| {
-                    #[cfg(not(any(windows,target_os="macos")))]
-                    let _ = (start_import,pick_folder);
                     ui.spacing_mut().item_spacing.x = 7.0;
 
                     // Primary green Play CTA
@@ -336,7 +332,6 @@ impl App {
                             },
                         );
                         ui.separator();
-                        #[cfg(any(windows, target_os = "macos"))]
                         if ui
                             .add_enabled(!play_busy, egui::Button::new("Importar pack (.mrpack / .zip)…"))
                             .clicked()
@@ -344,7 +339,6 @@ impl App {
                             *start_import = true;
                             ui.close_menu();
                         }
-                        #[cfg(any(windows, target_os = "macos"))]
                         if ui.button("Escolher outra pasta…").clicked() {
                             *pick_folder = true;
                             ui.close_menu();
@@ -717,7 +711,6 @@ impl App {
                 let _ = tx.send(res);
             });
         }
-        #[cfg(any(windows, target_os = "macos"))]
         if start_import || self.desk.import.is_some() {
             if let Some(file) = self.desk.import.take().or_else(||rfd::FileDialog::new()
                 .set_title("Escolha o modpack baixado (.mrpack ou .zip do CurseForge)")
@@ -727,7 +720,6 @@ impl App {
                 self.start_pack_import(PackSource::Local(file));
             }
         }
-        #[cfg(any(windows, target_os = "macos"))]
         if pick_folder {
             if let Some(d) = rfd::FileDialog::new().set_title("Escolha a pasta do modpack").pick_folder() {
                 self.installed_custom_dir = d.to_string_lossy().to_string();
@@ -817,16 +809,14 @@ impl App {
         out: &mut InstalledOutcome,
     ) {
         let Some(cache) = self.installed.as_ref() else { return };
-        #[cfg(not(any(windows,target_os="macos")))]
-        let _ = (start_import,pick_folder);
         let mods_all = cache.mods.clone();
-        let all_empty = ic.options.len() == 1 && cache.mods.is_empty() && cache.shaders.is_empty() && cache.packs.is_empty();
+        let all_empty = !ic.is_real_profile && !self.has_security_report(&ic.mods_dir) && ic.options.len() == 1 && cache.mods.is_empty() && cache.shaders.is_empty() && cache.packs.is_empty();
 
         if all_empty {
             card(ui, p, |ui| {
                 ui.label(RichText::new("Nenhum modpack detectado ainda").strong().size(15.5));
                 ui.label(
-                    RichText::new("O Packpilot procura automaticamente no Launcher oficial, Prism, Modrinth App e CurseForge. Você também pode importar um modpack ou montar um novo no Chat.")
+                    RichText::new("O Packpilot procura automaticamente no Launcher oficial, Prism, Modrinth App, ATLauncher e CurseForge. Você também pode importar um modpack ou montar um novo no Chat.")
                         .size(13.0)
                         .color(p.muted),
                 );
@@ -836,11 +826,9 @@ impl App {
                     if ui.add(egui::Button::new(RichText::new("Criar meu primeiro pack no Chat").color(p.on_accent).strong()).fill(p.accent)).clicked() {
                         out.ask_ai_new_pack = true;
                     }
-                    #[cfg(any(windows, target_os = "macos"))]
                     if ui.button("Importar pack (.mrpack / .zip)…").clicked() {
                         *start_import = true;
                     }
-                    #[cfg(any(windows, target_os = "macos"))]
                     if ui.button("Escolher pasta…").clicked() {
                         *pick_folder = true;
                     }
@@ -1021,7 +1009,7 @@ impl App {
 
         // Inline security report if the user just ran it from the Mods tab
         if self.has_security_report(&ic.mods_dir) {
-            self.security_card(ui, p, &ic.mods_dir);
+            self.security_card(ui, p, &ic.mods_dir, &ic.pack_name);
         }
 
         ui.add_space(8.0);
@@ -1764,7 +1752,7 @@ impl App {
 
         // ---- 3. Segurança dos mods ----
         if self.has_security_report(&ic.mods_dir) {
-            self.security_card(ui, p, &ic.mods_dir);
+            self.security_card(ui, p, &ic.mods_dir, &ic.pack_name);
         } else {
             ui.add_space(10.0);
             card(ui, p, |ui| {

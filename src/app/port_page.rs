@@ -209,7 +209,6 @@ impl App {
                         if self.port.source == sources.len() {
                             ui.horizontal(|ui| {
                                 ui.add(egui::TextEdit::singleline(&mut self.port.other).hint_text("cole a pasta do modpack (a que tem mods e saves)").desired_width(width - 190.0));
-                                #[cfg(any(windows, target_os = "macos"))]
                                 if ui.button("Escolher pasta…").clicked() {
                                     if let Some(d) = rfd::FileDialog::new().set_title("Escolha a pasta do modpack").pick_folder() {
                                         self.port.other = d.to_string_lossy().to_string();

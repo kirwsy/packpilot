@@ -536,7 +536,6 @@ impl App {
                         ui.add_space(9.0);
                         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 34.0), Layout::left_to_right(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            #[cfg(any(windows, target_os = "macos"))]
                             {
                                 let (att_rect, att_resp) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
                                 let hot = att_resp.hovered() || att_resp.has_focus();

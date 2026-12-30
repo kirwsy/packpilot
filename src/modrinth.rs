@@ -529,11 +529,15 @@ fn fetch_pack(version_id: &str) -> Result<(PathBuf, String), String> {
 }
 
 pub(crate) fn read_index(pack: &Path) -> Result<String, String> {
+    crate::security::require_safe_pack(pack)?;
     let f = std::fs::File::open(pack).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipArchive::new(f).map_err(|e| format!("The pack file is not a valid archive: {e}"))?;
     let mut entry = zip.by_name("modrinth.index.json").map_err(|_| "The archive has no modrinth.index.json — not a Modrinth modpack.".to_string())?;
     let mut text = String::new();
-    entry.read_to_string(&mut text).map_err(|e| e.to_string())?;
+    let size=entry.size();
+    if entry.by_ref().take(size+1).read_to_string(&mut text).map_err(|e|e.to_string())? as u64!=size {
+        return Err("Índice de modpack incompleto.".into());
+    }
     Ok(text)
 }
 
@@ -626,8 +630,7 @@ pub fn install_mrpack_server(pack: &Path, dir: &Path, progress: &dyn Fn(String))
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            let mut out = std::fs::File::create(&dest).map_err(|e| e.to_string())?;
-            std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+            crate::security::extract_override(&mut entry,&dest)?;
             written += 1;
         }
     }
@@ -646,6 +649,7 @@ pub fn import_mrpack_with_preview(env: &Env, args: &Value, progress: &dyn Fn(Str
         if !p.is_file() {
             return Err(format!("Arquivo de modpack não encontrado: {local_path}"));
         }
+        crate::security::require_safe_pack(&p)?;
         // Check if this is a CurseForge .zip (manifest.json without modrinth.index.json)
         let is_cf_zip = std::fs::File::open(&p)
             .ok()
@@ -826,10 +830,8 @@ pub fn import_mrpack_with_preview(env: &Env, args: &Value, progress: &dyn Fn(Str
             if let Some(parent) = dest.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            let mut buf = Vec::new();
-            if entry.read_to_end(&mut buf).is_ok() && std::fs::write(&dest, buf).is_ok() {
-                written += 1;
-            }
+            crate::security::extract_override(&mut entry,&dest)?;
+            written += 1;
         }
     }
     // Automatically allocate the recommended RAM for the installed modpack (including any bundled
@@ -900,6 +902,7 @@ pub fn import_local_modpack_archive(
     if !archive_path.is_file() {
         return Err("O arquivo selecionado não foi encontrado.".into());
     }
+    crate::security::require_safe_pack(archive_path)?;
     let (has_mrpack, has_cf_manifest) = {
         let f = std::fs::File::open(archive_path).map_err(|e| format!("Não consegui abrir o arquivo: {e}"))?;
         let mut z = zip::ZipArchive::new(f).map_err(|_| "Este arquivo não é um .mrpack nem um .zip válido de modpack.".to_string())?;

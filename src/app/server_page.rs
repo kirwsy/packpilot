@@ -369,7 +369,7 @@ impl App {
                         });
                     });
                     let intro = match self.srv.tab {
-                        SrvTab::Servers => "Crie um servidor dedicado neste computador (Windows ou Mac), ligue, desligue e cuide dele por aqui: console, jogadores, configurações e religar sozinho se cair. A IA do chat também sabe criar e cuidar dos servidores.",
+                        SrvTab::Servers => "Crie um servidor dedicado neste computador (Windows, Linux ou Mac), ligue, desligue e cuide dele por aqui: console, jogadores, configurações e religar sozinho se cair. A IA do chat também sabe criar e cuidar dos servidores.",
                         SrvTab::Lan => "O jeito mais simples: você abre o seu mundo e os amigos entram pela internet, sem servidor e sem mexer no roteador. O mundo fica aberto só enquanto você estiver jogando.",
                         SrvTab::Network => "Para amigos de fora da sua casa entrarem: primeiro pelo roteador (mais estável). Se a sua operadora usa CGNAT, use o Playit.",
                     };
@@ -542,7 +542,6 @@ impl App {
                 2 => {
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut f.mrpack).hint_text("caminho do arquivo .mrpack").desired_width(width - 200.0));
-                        #[cfg(any(windows, target_os = "macos"))]
                         if ui.button("Escolher arquivo…").clicked() {
                             if let Some(fp) = rfd::FileDialog::new().add_filter("Modpack", &["mrpack"]).pick_file() {
                                 f.mrpack = fp.to_string_lossy().to_string();

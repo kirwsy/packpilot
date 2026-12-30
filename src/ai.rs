@@ -51,6 +51,7 @@ pub fn chat(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef]) -> Re
 }
 
 pub fn chat_live(cfg: &AiConfig, system: &str, msgs: &[Msg], tools: &[ToolDef], tx:&Sender<Event>, abort:&Arc<AtomicBool>) -> Result<Reply,String> {
+    crate::storage::validate_api_key(&cfg.api_key)?;
     match cfg.format {
         ApiFormat::Cli => crate::cli::chat_cli(cfg, system, msgs, tools, tx, abort),
         ApiFormat::OpenAi => chat_openai(cfg, system, msgs, tools, tx, abort).map_err(|e| friendly_error(cfg, &e)),
@@ -246,6 +247,7 @@ fn parse_anthropic(resp:Value)->Result<Reply,HttpError>{
 
 /// The model names the service offers, for the picker in Settings.
 pub fn list_models(cfg: &AiConfig) -> Result<Vec<String>, String> {
+    crate::storage::validate_api_key(&cfg.api_key)?;
     if cfg.format == ApiFormat::Cli {
         return Ok(crate::cli::cli_spec(&cfg.cli_id)
             .map(|s| s.suggested_models.iter().filter(|m| !m.is_empty()).map(|m| m.to_string()).collect())
@@ -284,6 +286,7 @@ fn model_names(v:&Value)->Vec<String>{
 }
 
 pub fn local_models(provider:&str,url:&str,key:&str)->Result<Vec<String>,String>{
+    crate::storage::validate_api_key(key)?;
     let host=url.trim().trim_end_matches('/').trim_end_matches("/v1");
     let timeout=std::time::Duration::from_secs(2);
     let client=ureq::AgentBuilder::new().timeout_connect(timeout).timeout_read(timeout).timeout(timeout).build();

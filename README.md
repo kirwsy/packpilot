@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kirwsy/packpilot/releases/latest"><strong>Baixar última versão (Windows e macOS)</strong></a>
+  <a href="https://github.com/kirwsy/packpilot/releases/latest"><strong>Baixar última versão (Windows, macOS e Linux)</strong></a>
   ·
   <a href="#funcionalidades">Funcionalidades</a>
   ·
@@ -162,7 +162,7 @@ Você escolhe o provedor e o modelo direto no seletor do chat ou em **Configura�
 | **CLI (sua conta, sem chave de API)** | **Gemini / Antigravity (`agy`)**, **Claude (`claude`)**, **ChatGPT (`codex`)**, **OpenCode (`opencode`)** | Usa a autenticação da sua própria assinatura/conta local, com descoberta automática dos modelos disponíveis e seletor de nível de esforço (*effort*). |
 | **API / Modelos locais** | **OpenAI**, **Anthropic**, **OpenRouter**, **Gemini API**, **Ollama**, **LM Studio** ou qualquer endpoint compatível | Informe sua chave ou URL local e escolha o modelo que preferir. |
 
-> **Segurança das suas chaves e arquivos**: no Windows, chaves de API salvas nas configurações são criptografadas com **DPAPI** (vinculadas à sua conta do Windows), e configurações, conversas e backups usam gravação atômica, trava por perfil e proteção contra symlinks/junctions.
+> **Chaves de API** ficam protegidas pelo DPAPI no Windows, pelas Chaves do macOS ou pelo Secret Service no Linux. Ao salvar, o Packpilot migra as chaves antigas. Se o cofre estiver indisponível, as alterações ficam só na sessão e o arquivo anterior é preservado. Abra Configurações para conferir o aviso. Referências de outro sistema não funcionam como chaves.
 
 ---
 
@@ -183,6 +183,14 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 | `.jar.disabled` | Mod desativado (não apagado) |
 
 ---
+
+## Novidades da versão 0.7.5
+
+- **Linux** ganhou seletores de arquivos e pastas, pacotes para x86_64 e detecção de instâncias do ATLauncher, Prism Launcher e Modrinth App, inclusive via Flatpak.
+- **macOS** agora mostra o uso de CPU e RAM no monitor da tela inicial.
+- **Meus modpacks → Segurança** permite isolar mods com alertas, restaurar após conferir o SHA-256 ou excluir com confirmação. A quarentena fica em `.packpilot-backups/quarantine/`, fora da pasta de mods. A restauração preserva qualquer arquivo que já esteja no destino.
+- **Exportar relatório** salva em Markdown ou JSON a data, o nome do pack, os hashes, os alertas e a contagem de arquivos idênticos aos do Modrinth. Confira os nomes dos mods e do pack antes de compartilhar.
+- A verificação procura novos sinais de roubo de dados e execução de comandos. A importação bloqueia caminhos inseguros, expansão acima de 8 GiB, compressão extrema e executáveis nas pastas de substituições. A análise estática não garante que um mod seja seguro.
 
 ## Novidades da versão 0.7.0
 
@@ -275,13 +283,18 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 ## Como usar
 
 ### Windows
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.7.0-windows-x64.exe`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.7.5-windows-x64.exe`** (ou o `.zip`).
 2. Abra o executável diretamente — não precisa instalar.
 
 ### macOS (Apple Silicon M1–M4 e Intel)
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.7.0-macos-universal.dmg`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.7.5-macos-universal.dmg`** (ou o `.zip`).
 2. Abra o `.dmg` e arraste o **Packpilot.app** para a pasta **Aplicativos** (*Applications*).
 3. Na primeira vez que abrir, se o macOS avisar sobre desenvolvedor não identificado, clique com o botão direito em **Packpilot.app** → **Abrir** → **Abrir** (ou em *Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim*).
+
+### Linux (x86_64)
+1. Quando a versão estiver publicada, baixe `Packpilot-v0.7.5-linux-x86_64.deb` ou `Packpilot-v0.7.5-linux-x86_64.tar.gz` e `SHA256SUMS-linux.txt`. Na pasta do download, confira o arquivo com `sha256sum --ignore-missing -c SHA256SUMS-linux.txt`.
+2. No Debian ou Ubuntu, use `sudo apt install ./Packpilot-v0.7.5-linux-x86_64.deb`. Para a versão portátil, use `tar -xzf Packpilot-v0.7.5-linux-x86_64.tar.gz` e execute `./packpilot`.
+3. Para escolher arquivos, use o portal XDG do seu ambiente gráfico. Para salvar chaves, instale o `secret-tool` (pacote `libsecret-tools` no Debian e Ubuntu) e desbloqueie um cofre compatível com Secret Service na sessão D-Bus.
 
 ### Primeiros passos
 - Clique no seletor de IA no canto inferior direito do chat (ou em **Configurações**) para conectar sua IA preferida.

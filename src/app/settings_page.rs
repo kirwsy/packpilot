@@ -75,10 +75,123 @@ impl App {
                         });
                         ui.add_space(10.0);
                         ui.label(RichText::new(tr("Aparência", "Appearance")).strong().size(17.0));
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.radio_value(&mut self.settings.dark, true, tr("Escuro", "Dark"));
                             ui.radio_value(&mut self.settings.dark, false, tr("Claro", "Light"));
+                            ui.add_space(10.0);
+                            ui.checkbox(
+                                &mut self.settings.high_contrast,
+                                tr("Alto contraste (WCAG AAA)", "High contrast (WCAG AAA)"),
+                            );
                         });
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(tr("Escala da interface", "Interface scale")).size(13.5).color(p.secondary));
+                            let cur_scale = self.settings.clamped_ui_scale_pct();
+                            for pct in [90u16, 100, 110, 120, 125] {
+                                if ui.selectable_label(cur_scale == pct, format!("{pct}%")).clicked() {
+                                    self.settings.ui_scale_pct = pct;
+                                }
+                            }
+                            ui.label(RichText::new("Ctrl + / Ctrl - / Ctrl 0").size(11.5).color(p.muted));
+                        });
+                    });
+                    ui.add_space(6.0);
+                    card(ui, &p, |ui| {
+                        ui.label(RichText::new(tr("Cache e desempenho", "Cache & performance")).strong().size(17.0));
+                        ui.label(
+                            RichText::new(tr(
+                                "Metadados de .jar e ícones ficam em cache local para acelerar packs grandes. Configurações, conversas e backups nunca são apagados.",
+                                "Cached .jar metadata and icons speed up large modpacks. Settings, chats, and backups are never deleted.",
+                            ))
+                            .size(12.5)
+                            .color(p.muted),
+                        );
+                        ui.add_space(6.0);
+                        let cache_id = ui.id().with("disk_cache_panel");
+                        let (mut stats, mut msg) = ui
+                            .data_mut(|d| d.get_temp::<(storage::cache::CacheStats, String)>(cache_id))
+                            .unwrap_or_else(|| (storage::cache::inspect(), String::new()));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}: {} ({} {})",
+                                    tr("Uso atual", "Current usage"),
+                                    format_size(stats.total_bytes),
+                                    stats.file_count,
+                                    if stats.file_count == 1 { tr("arquivo", "file") } else { tr("arquivos", "files") }
+                                ))
+                                .strong()
+                                .size(13.0),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "· {} {} · {} {} · {} {}",
+                                    tr("Ícones", "Icons"),
+                                    format_size(stats.icons_bytes),
+                                    tr("Metadados JAR", "JAR metadata"),
+                                    format_size(stats.jar_cache_bytes),
+                                    tr("Outros", "Other"),
+                                    format_size(stats.other_bytes)
+                                ))
+                                .size(12.0)
+                                .color(p.muted),
+                            );
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(tr("Limite de cache (LRU)", "Cache limit (LRU)")).size(13.0).color(p.secondary));
+                            let cur_lim = self.settings.clamped_cache_limit_mb();
+                            for mb in [64u32, 128, 256, 512, 1024] {
+                                let lbl = if mb >= 1024 { "1 GB".to_string() } else { format!("{mb} MB") };
+                                if ui.selectable_label(cur_lim == mb, lbl).clicked() {
+                                    self.settings.cache_limit_mb = mb;
+                                }
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(tr("Aplicar limite agora", "Apply limit now")).clicked() {
+                                match storage::cache::enforce_limit(self.settings.clamped_cache_limit_mb()) {
+                                    Ok(res) => {
+                                        stats = storage::cache::inspect();
+                                        msg = if res.removed_files == 0 {
+                                            tr("O cache já está dentro do limite.", "Cache is already within the limit.").into()
+                                        } else {
+                                            format!(
+                                                "{} ({} {})",
+                                                tr("Cache reduzido", "Cache trimmed"),
+                                                format_size(res.freed_bytes),
+                                                tr("liberados", "freed")
+                                            )
+                                        };
+                                    }
+                                    Err(e) => msg = e,
+                                }
+                            }
+                            if ui.button(tr("Limpar cache", "Clear cache")).clicked() {
+                                match storage::cache::clear() {
+                                    Ok(res) => {
+                                        stats = storage::cache::inspect();
+                                        msg = format!(
+                                            "{} ({} {})",
+                                            tr("Cache limpo", "Cache cleared"),
+                                            format_size(res.freed_bytes),
+                                            tr("liberados", "freed")
+                                        );
+                                    }
+                                    Err(e) => msg = e,
+                                }
+                            }
+                            if ui.button(tr("Atualizar", "Refresh")).clicked() {
+                                stats = storage::cache::inspect();
+                                msg.clear();
+                            }
+                            if !msg.is_empty() {
+                                ui.label(RichText::new(&msg).size(12.0).color(p.accent));
+                            }
+                        });
+                        ui.data_mut(|d| d.insert_temp(cache_id, (stats, msg)));
                     });
                     preferences::memory(ui);
                     ui.add_space(6.0);

@@ -184,6 +184,13 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 
 ---
 
+## Novidades da versão 0.8.5
+
+- **Cache persistente de metadados de `.jar`**: os dados extraídos dos mods (`fabric.mod.json`, `mods.toml`, `neoforge.mods.toml`) agora ficam salvos em disco por caminho, tamanho e data de modificação (`jar_meta_cache.json`), evitando reabrir centenas de arquivos inalterados ao inspecionar packs grandes.
+- **Gerenciador de cache em disco (LRU)**: em **Configurações → Cache e desempenho**, acompanhe o espaço usado por ícones e metadados, defina um limite entre **64 MB e 1 GB** (com limpeza automática dos arquivos mais antigos ao iniciar) ou use **Limpar cache** (também disponível via **Ctrl+K**) sem tocar em configurações, conversas ou backups.
+- **Listas virtualizadas**: o console do servidor (até 3.000 linhas com botão **Copiar log**), o histórico de alterações, as comparações entre packs e as listas longas de atualizações agora renderizam apenas as linhas visíveis na tela (`show_rows`).
+- **Escala da interface e Alto contraste (WCAG AAA)**: ajuste a escala entre **90% e 125%** em **Configurações**, pela paleta de comandos ou pelos atalhos **Ctrl +**, **Ctrl -** e **Ctrl 0**, e ative o modo **Alto contraste** nos temas escuro e claro com bordas reforçadas e contraste mínimo 7:1 validado em testes.
+
 ## Novidades da versão 0.8.0
 
 - Em **Configurações → Idioma / Language**, escolha Português (Brasil), English ou detecção automática. A interface muda na hora e a próxima resposta da IA segue o idioma escolhido.
@@ -291,17 +298,17 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 ## Como usar
 
 ### Windows
-1. Quando a versão estiver publicada, acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.8.0-windows-x64.exe`** (ou o `.zip`).
+1. Quando a versão estiver publicada, acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.8.5-windows-x64.exe`** (ou o `.zip`).
 2. Abra o executável diretamente — não precisa instalar.
 
 ### macOS (Apple Silicon M1–M4 e Intel)
-1. Quando a versão estiver publicada, acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.8.0-macos-universal.dmg`** (ou o `.zip`).
+1. Quando a versão estiver publicada, acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.8.5-macos-universal.dmg`** (ou o `.zip`).
 2. Abra o `.dmg` e arraste o **Packpilot.app** para a pasta **Aplicativos** (*Applications*).
 3. Na primeira vez que abrir, se o macOS avisar sobre desenvolvedor não identificado, clique com o botão direito em **Packpilot.app** → **Abrir** → **Abrir** (ou em *Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim*).
 
 ### Linux (x86_64)
-1. Quando a versão estiver publicada, baixe `Packpilot-v0.8.0-linux-x86_64.deb` ou `Packpilot-v0.8.0-linux-x86_64.tar.gz` e `SHA256SUMS-linux.txt`. Na pasta do download, confira o arquivo com `sha256sum --ignore-missing -c SHA256SUMS-linux.txt`.
-2. No Debian ou Ubuntu, use `sudo apt install ./Packpilot-v0.8.0-linux-x86_64.deb`. Para a versão portátil, use `tar -xzf Packpilot-v0.8.0-linux-x86_64.tar.gz` e execute `./packpilot`.
+1. Quando a versão estiver publicada, baixe `Packpilot-v0.8.5-linux-x86_64.deb` ou `Packpilot-v0.8.5-linux-x86_64.tar.gz` e `SHA256SUMS-linux.txt`. Na pasta do download, confira o arquivo com `sha256sum --ignore-missing -c SHA256SUMS-linux.txt`.
+2. No Debian ou Ubuntu, use `sudo apt install ./Packpilot-v0.8.5-linux-x86_64.deb`. Para a versão portátil, use `tar -xzf Packpilot-v0.8.5-linux-x86_64.tar.gz` e execute `./packpilot`.
 3. Para escolher arquivos, use o portal XDG do seu ambiente gráfico. Para salvar chaves, instale o `secret-tool` (pacote `libsecret-tools` no Debian e Ubuntu) e desbloqueie um cofre compatível com Secret Service na sessão D-Bus.
 
 ### Primeiros passos

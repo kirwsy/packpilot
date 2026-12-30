@@ -989,19 +989,23 @@ impl App {
                             .size(11.5)
                             .color(p.muted),
                     );
-                    egui::ScrollArea::vertical().id_salt("available_updates").max_height(160.0).show(ui, |ui| {
-                        for u in &plan.available {
-                            let mut checked = self.selected_updates.contains(&u.old_filename);
-                            let label = format!("{}  ·  {} → {}  ·  {}", u.old_filename, u.old_version, u.new_version, format_size(u.size_bytes));
-                            if ui.add_enabled(!upd_busy, egui::Checkbox::new(&mut checked, RichText::new(label).size(12.5))).changed() {
-                                if checked {
-                                    self.selected_updates.insert(u.old_filename.clone());
-                                } else {
-                                    self.selected_updates.remove(&u.old_filename);
+                    egui::ScrollArea::vertical()
+                        .id_salt("available_updates")
+                        .max_height(160.0)
+                        .auto_shrink([false, false])
+                        .show_rows(ui, 22.0, plan.available.len(), |ui, range| {
+                            for u in &plan.available[range] {
+                                let mut checked = self.selected_updates.contains(&u.old_filename);
+                                let label = format!("{}  ·  {} → {}  ·  {}", u.old_filename, u.old_version, u.new_version, format_size(u.size_bytes));
+                                if ui.add_enabled(!upd_busy, egui::Checkbox::new(&mut checked, RichText::new(label).size(12.5))).changed() {
+                                    if checked {
+                                        self.selected_updates.insert(u.old_filename.clone());
+                                    } else {
+                                        self.selected_updates.remove(&u.old_filename);
+                                    }
                                 }
                             }
-                        }
-                    });
+                        });
                 });
             }
         }

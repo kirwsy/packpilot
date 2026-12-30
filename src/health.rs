@@ -3,6 +3,7 @@
 //! wrong-loader jars, missing shader loader, and suggests FPS optimization mods.
 
 use crate::minecraft;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
@@ -38,7 +39,7 @@ impl HealthReport {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct JarMeta {
     pub version: String,
     pub ranges: Vec<(String,String,bool)>,
@@ -361,6 +362,10 @@ fn parse_forge_toml(text: &str, is_neoforge: bool, meta: &mut JarMeta) {
 }
 
 pub fn read_jar_meta(path: &Path) -> Option<JarMeta> {
+    crate::storage::jar_cache::get_or_parse(path, parse_jar_meta_uncached)
+}
+
+fn parse_jar_meta_uncached(path: &Path) -> Option<JarMeta> {
     let file = path.file_name()?.to_string_lossy().to_string();
     let f = std::fs::File::open(path).ok()?;
     let mut za = zip::ZipArchive::new(f).ok()?;
@@ -447,6 +452,7 @@ pub fn inspect_pack(game_dir:&Path,loader_hint:Option<&str>,parsed:&mut Vec<JarM
                 disabled_count += 1;
             }
         }
+        crate::storage::jar_cache::flush();
     }
 
     let fabric_n = jars.iter().filter(|j| j.has_fabric).count();

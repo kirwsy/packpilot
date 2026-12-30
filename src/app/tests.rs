@@ -123,7 +123,7 @@ pub(super) fn test_app() -> App {
         screenshot: None,
         frame: 0,
         shot_requested: false,
-        style_dark: None,
+        style_key: None,
         brand_tex: None,
         srv: server_page::ServerPage::default(),
         ex: extras::Extras::new(false),
@@ -546,4 +546,33 @@ fn pack_chat_binds_to_modpack_renders_and_preserves_home_chat() {
     // Fresh empty state renders cleanly too.
     app.shell.pack.fresh = true;
     run_frame(&mut app, vec![], &mut te_rect);
+}
+
+#[test]
+fn ui_scale_and_cache_limit_clamping_apply_cleanly() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+
+    app.settings.ui_scale_pct = 0;
+    assert_eq!(app.settings.clamped_ui_scale_pct(), 100);
+    app.settings.ui_scale_pct = 50;
+    assert_eq!(app.settings.clamped_ui_scale_pct(), 90);
+    app.settings.ui_scale_pct = 200;
+    assert_eq!(app.settings.clamped_ui_scale_pct(), 125);
+
+    app.settings.cache_limit_mb = 0;
+    assert_eq!(app.settings.clamped_cache_limit_mb(), 256);
+    app.settings.cache_limit_mb = 10;
+    assert_eq!(app.settings.clamped_cache_limit_mb(), 64);
+    app.settings.cache_limit_mb = 9999;
+    assert_eq!(app.settings.clamped_cache_limit_mb(), 1024);
+
+    app.settings.ui_scale_pct = 120;
+    app.settings.high_contrast = true;
+    let _ = ctx.run(Default::default(), |ctx| {
+        app.apply_style(ctx);
+    });
+    let _ = ctx.run(Default::default(), |_| {});
+    assert!((ctx.zoom_factor() - 1.2).abs() < 0.001);
+    assert_eq!(app.style_key, Some((app.settings.dark, true, 120)));
 }

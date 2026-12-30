@@ -21,6 +21,10 @@ enum Action {
     Chat(usize),
     Server(PathBuf),
     Theme,
+    HighContrast,
+    ScaleDelta(i16),
+    ScaleReset,
+    ClearCache,
     Language,
     NewPack,
     Collections,
@@ -96,6 +100,18 @@ impl App {
             Action::Theme,
         );
         c.add(
+            if self.settings.high_contrast {
+                tr("Desativar alto contraste", "Disable high contrast")
+            } else {
+                tr("Ativar alto contraste", "Enable high contrast")
+            },
+            Action::HighContrast,
+        );
+        c.add(tr("Aumentar escala da interface (Ctrl +)", "Zoom in interface (Ctrl +)"), Action::ScaleDelta(1));
+        c.add(tr("Diminuir escala da interface (Ctrl -)", "Zoom out interface (Ctrl -)"), Action::ScaleDelta(-1));
+        c.add(tr("Escala padrão 100% (Ctrl 0)", "Reset interface scale 100% (Ctrl 0)"), Action::ScaleReset);
+        c.add(tr("Limpar cache em disco", "Clear disk cache"), Action::ClearCache);
+        c.add(
             tr("Idioma · English", "Language · Português (Brasil)"),
             Action::Language,
         );
@@ -131,7 +147,7 @@ impl App {
     }
 
     fn dispatch_command(&mut self, action: Action) {
-        if !matches!(action, Action::Theme | Action::Language) {
+        if !matches!(action, Action::Theme | Action::HighContrast | Action::ScaleDelta(_) | Action::ScaleReset | Action::ClearCache | Action::Language) {
             self.ex.map_fullscreen = false;
             self.show_ai_switcher = false;
         }
@@ -157,6 +173,12 @@ impl App {
                 self.select_server(dir);
             }
             Action::Theme => self.settings.dark = !self.settings.dark,
+            Action::HighContrast => self.settings.high_contrast = !self.settings.high_contrast,
+            Action::ScaleDelta(d) => self.step_ui_scale(d),
+            Action::ScaleReset => self.settings.ui_scale_pct = 100,
+            Action::ClearCache => {
+                let _ = crate::storage::cache::clear();
+            }
             Action::Language => {
                 self.settings.language = match Lang::resolve(&self.settings.language) {
                     Lang::PtBr => "en",
@@ -236,6 +258,12 @@ impl App {
             self.dispatch_command(Action::Page(View::Chat));
         } else if key(Key::Comma) {
             self.dispatch_command(Action::Page(View::Settings));
+        } else if key(Key::Plus) || key(Key::Equals) {
+            self.step_ui_scale(1);
+        } else if key(Key::Minus) {
+            self.step_ui_scale(-1);
+        } else if key(Key::Num0) {
+            self.settings.ui_scale_pct = 100;
         } else {
             for (idx, k) in [
                 Key::Num1,
@@ -404,5 +432,48 @@ mod tests {
             c.entries[c.matches()[0]].action,
             Action::Pack(4, true)
         ));
+    }
+
+    #[test]
+    fn zoom_and_high_contrast_shortcuts_and_commands() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::test_app();
+        assert_eq!(app.settings.clamped_ui_scale_pct(), 100);
+        assert!(!app.settings.high_contrast);
+
+        press(&ctx, &mut app, Key::Equals, Modifiers::COMMAND);
+        assert_eq!(app.settings.ui_scale_pct, 110);
+        press(&ctx, &mut app, Key::Plus, Modifiers::COMMAND);
+        assert_eq!(app.settings.ui_scale_pct, 120);
+        press(&ctx, &mut app, Key::Plus, Modifiers::COMMAND);
+        assert_eq!(app.settings.ui_scale_pct, 125);
+        press(&ctx, &mut app, Key::Plus, Modifiers::COMMAND);
+        assert_eq!(app.settings.ui_scale_pct, 125);
+
+        press(&ctx, &mut app, Key::Minus, Modifiers::COMMAND);
+        assert_eq!(app.settings.ui_scale_pct, 120);
+        press(&ctx, &mut app, Key::Num0, Modifiers::COMMAND);
+        assert_eq!(app.settings.ui_scale_pct, 100);
+        press(&ctx, &mut app, Key::Minus, Modifiers::COMMAND);
+        assert_eq!(app.settings.ui_scale_pct, 90);
+        press(&ctx, &mut app, Key::Minus, Modifiers::COMMAND);
+        assert_eq!(app.settings.ui_scale_pct, 90);
+
+        app.dispatch_command(Action::HighContrast);
+        assert!(app.settings.high_contrast);
+        app.dispatch_command(Action::ScaleDelta(1));
+        assert_eq!(app.settings.ui_scale_pct, 100);
+        app.dispatch_command(Action::ScaleDelta(1));
+        assert_eq!(app.settings.ui_scale_pct, 110);
+        app.dispatch_command(Action::ScaleReset);
+        assert_eq!(app.settings.ui_scale_pct, 100);
+
+        app.toggle_commands();
+        let entries = &app.commands.as_ref().unwrap().entries;
+        assert!(entries.iter().any(|e| matches!(e.action, Action::HighContrast)));
+        assert!(entries.iter().any(|e| matches!(e.action, Action::ScaleDelta(1))));
+        assert!(entries.iter().any(|e| matches!(e.action, Action::ScaleDelta(-1))));
+        assert!(entries.iter().any(|e| matches!(e.action, Action::ScaleReset)));
+        assert!(entries.iter().any(|e| matches!(e.action, Action::ClearCache)));
     }
 }

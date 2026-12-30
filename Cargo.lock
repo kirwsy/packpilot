@@ -2223,7 +2223,7 @@ dependencies = [
 
 [[package]]
 name = "packpilot"
-version = "0.8.0"
+version = "0.8.5"
 dependencies = [
  "arboard",
  "crc32fast",

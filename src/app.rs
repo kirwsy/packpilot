@@ -310,7 +310,7 @@ pub struct App {
     screenshot: Option<PathBuf>,
     frame: u64,
     shot_requested: bool,
-    style_dark: Option<bool>,
+    style_key: Option<(bool, bool, u16)>,
     brand_tex: Option<egui::TextureHandle>,
     // "Servidor" page (hosting)
     srv: server_page::ServerPage,
@@ -440,6 +440,10 @@ impl App {
         if screenshot.is_none() {
             // Servers marked "turn on with the app", and Docker servers still running.
             crate::hosting::autostart_all();
+            let cache_mb = settings.clamped_cache_limit_mb();
+            std::thread::spawn(move || {
+                let _ = crate::storage::cache::enforce_limit(cache_mb);
+            });
         }
         let initial_picker_prov = crate::env_var("PICKER").unwrap_or_else(|| initial_cli_sel.clone());
         // Ask GitHub once per start for a newer Packpilot (never during a screenshot check).
@@ -578,7 +582,7 @@ impl App {
             screenshot,
             frame: 0,
             shot_requested: false,
-            style_dark: None,
+            style_key: None,
             brand_tex,
             srv: server_page::ServerPage::with_tab(match env_view.as_deref() {
                 Some("server-lan") => server_page::SrvTab::Lan,
@@ -618,7 +622,15 @@ impl App {
     }
 
     fn pal(&self) -> Palette {
-        Palette::new(self.settings.dark)
+        Palette::for_settings(self.settings.dark, self.settings.high_contrast)
+    }
+
+    pub(super) fn step_ui_scale(&mut self, delta: i16) {
+        const STEPS: [u16; 5] = [90, 100, 110, 120, 125];
+        let cur = self.settings.clamped_ui_scale_pct();
+        let idx = STEPS.iter().position(|&v| v >= cur).unwrap_or(STEPS.len() - 1);
+        let next = (idx as isize + delta as isize).clamp(0, (STEPS.len() - 1) as isize) as usize;
+        self.settings.ui_scale_pct = STEPS[next];
     }
 
     fn prefs(&self) -> LauncherPrefs {

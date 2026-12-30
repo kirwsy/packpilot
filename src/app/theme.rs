@@ -28,34 +28,51 @@ pub(super) fn hex(c: u32) -> Color32 {
 }
 
 impl Palette {
-    pub(super) fn new(dark: bool) -> Self {
-        if dark {
-            Palette {
+    pub(super) fn for_settings(dark: bool, high_contrast: bool) -> Self {
+        match (dark, high_contrast) {
+            (true, false) => Palette {
                 bg: hex(0x0e1118), bar: hex(0x12161e), soft: hex(0x191e29), subtle: hex(0x222a38),
                 border: hex(0x2b3444), border_soft: hex(0x242c3a), border_focus: hex(0x485970),
                 accent: hex(0x64e6b0), accent_bg: hex(0x18372f), on_accent: hex(0x092e25),
                 text: hex(0xf2f5fb), secondary: hex(0xc1cad8), muted: hex(0x94a1b7), danger: hex(0xff807c),
                 warning: hex(0xffbf57), info: hex(0x74c9ff), on_danger: hex(0x350b0b),
-            }
-        } else {
-            Palette {
+            },
+            (true, true) => Palette {
+                bg: hex(0x06080c), bar: hex(0x0a0d14), soft: hex(0x111620), subtle: hex(0x1a2232),
+                border: hex(0x5b6e8c), border_soft: hex(0x40506a), border_focus: hex(0x94b4e0),
+                accent: hex(0x7ef5c2), accent_bg: hex(0x113d30), on_accent: hex(0x041d16),
+                text: Color32::WHITE, secondary: hex(0xe3eaf5), muted: hex(0xb8c6dd), danger: hex(0xff9c99),
+                warning: hex(0xffd275), info: hex(0x99dbff), on_danger: hex(0x260404),
+            },
+            (false, false) => Palette {
                 bg: hex(0xf4f6fa), bar: hex(0xfafbfd), soft: Color32::WHITE, subtle: hex(0xeef2f8),
                 border: hex(0xbac7da), border_soft: hex(0xced8e6), border_focus: hex(0x657992),
                 accent: hex(0x007856), accent_bg: hex(0xdaf4e9), on_accent: Color32::WHITE,
                 text: hex(0x172031), secondary: hex(0x3c4c63), muted: hex(0x506078), danger: hex(0xb62b3e),
                 warning: hex(0x884500), info: hex(0x15588a), on_danger: Color32::WHITE,
-            }
+            },
+            (false, true) => Palette {
+                bg: Color32::WHITE, bar: hex(0xf4f7fc), soft: hex(0xf8fafe), subtle: hex(0xe3eaf4),
+                border: hex(0x52657f), border_soft: hex(0x72849d), border_focus: hex(0x1b2b44),
+                accent: hex(0x005b40), accent_bg: hex(0xc7eedf), on_accent: Color32::WHITE,
+                text: hex(0x0a101b), secondary: hex(0x1f2d42), muted: hex(0x334155), danger: hex(0x941628),
+                warning: hex(0x6e3500), info: hex(0x0c4470), on_danger: Color32::WHITE,
+            },
         }
     }
 }
 
 impl App {
     pub(super) fn apply_style(&mut self, ctx: &egui::Context) {
-        if self.style_dark == Some(self.settings.dark) {
+        let scale_pct = self.settings.clamped_ui_scale_pct();
+        let key = (self.settings.dark, self.settings.high_contrast, scale_pct);
+        if self.style_key == Some(key) {
             return;
         }
-        self.style_dark = Some(self.settings.dark);
+        self.style_key = Some(key);
+        ctx.set_zoom_factor(f32::from(scale_pct) / 100.0);
         let p = self.pal();
+        let stroke_w = if self.settings.high_contrast { 1.35_f32 } else { 1.0_f32 };
         let mut v = if self.settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
         v.panel_fill = p.bg;
         v.window_fill = p.soft;
@@ -64,9 +81,9 @@ impl App {
         v.override_text_color = Some(p.text);
         v.hyperlink_color = p.accent;
         v.selection.bg_fill = p.accent.gamma_multiply(0.27);
-        v.selection.stroke = Stroke::new(1.0_f32, p.accent);
+        v.selection.stroke = Stroke::new(stroke_w, p.accent);
         v.window_corner_radius = CornerRadius::same(12);
-        v.window_stroke = Stroke::new(1.0_f32, p.border_soft);
+        v.window_stroke = Stroke::new(stroke_w, p.border_soft);
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
             w.corner_radius = CornerRadius::same(8);
         }
@@ -75,19 +92,19 @@ impl App {
         v.widgets.hovered.fg_stroke.color = p.text;
         v.widgets.active.fg_stroke.color = p.text;
         v.widgets.open.fg_stroke.color = p.accent;
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border_soft);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(stroke_w, p.border_soft);
         v.widgets.inactive.weak_bg_fill = p.subtle;
         v.widgets.inactive.bg_fill = p.subtle;
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
+        v.widgets.inactive.bg_stroke = Stroke::new(stroke_w, p.border);
         v.widgets.hovered.weak_bg_fill = p.border;
         v.widgets.hovered.bg_fill = p.subtle;
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.border_focus);
+        v.widgets.hovered.bg_stroke = Stroke::new(stroke_w, p.border_focus);
         v.widgets.active.weak_bg_fill = p.border;
         v.widgets.active.bg_fill = p.border;
-        v.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
+        v.widgets.active.bg_stroke = Stroke::new(stroke_w, p.accent);
         v.widgets.open.weak_bg_fill = p.subtle;
         v.widgets.open.bg_fill = p.subtle;
-        v.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.accent);
+        v.widgets.open.bg_stroke = Stroke::new(stroke_w, p.accent);
         ctx.set_visuals(v);
         let heading_family = medium_font(ctx, 23.0).family;
         ctx.style_mut(|s| {
@@ -446,7 +463,7 @@ mod contrast_tests {
     #[test]
     fn both_themes_meet_wcag_aa() {
         for dark in [true, false] {
-            let p = Palette::new(dark);
+            let p = Palette::for_settings(dark, false);
             for (fg, bg) in [
                 (p.text, p.bg), (p.text, p.soft), (p.secondary, p.bg), (p.muted, p.bg),
                 (p.on_accent, p.accent), (p.warning, p.soft), (p.on_danger, p.danger),
@@ -455,6 +472,26 @@ mod contrast_tests {
                 let (a, b) = (luminance(fg), luminance(bg));
                 let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
                 assert!(ratio >= 4.5, "{fg:?} on {bg:?}: {ratio}");
+            }
+        }
+    }
+
+    #[test]
+    fn high_contrast_themes_meet_wcag_aaa() {
+        for dark in [true, false] {
+            let p = Palette::for_settings(dark, true);
+            for (fg, bg) in [
+                (p.text, p.bg), (p.text, p.soft), (p.secondary, p.bg), (p.secondary, p.soft),
+                (p.on_accent, p.accent), (p.on_danger, p.danger), (p.accent, p.bg), (p.info, p.bg),
+            ] {
+                let (a, b) = (luminance(fg), luminance(bg));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(ratio >= 7.0, "high contrast dark={dark} {fg:?} on {bg:?}: {ratio}");
+            }
+            for (fg, bg) in [(p.muted, p.bg), (p.warning, p.soft)] {
+                let (a, b) = (luminance(fg), luminance(bg));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(ratio >= 7.0, "high contrast muted/warn dark={dark} {fg:?} on {bg:?}: {ratio}");
             }
         }
     }

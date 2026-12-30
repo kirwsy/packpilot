@@ -370,13 +370,30 @@ impl Desk {
             Diagnose=>self.diagnostic(ui,p),
             Memory=>self.memory(ui,p),
             History=>{
-                if self.notes.events.is_empty(){ui.label(tr("As próximas alterações feitas no Packpilot aparecerão aqui.", "Future changes made in Packpilot will appear here."));}
-                for c in &self.notes.events{
-                    ui.horizontal_wrapped(|ui|{
-                        ui.small(crate::backup::format_age(c.at));
-                        ui.label(&c.title);
-                        if !c.new.is_empty() && ui.small_button(tr("Desfazer", "Undo")).clicked(){self.confirm=Some(Action::Undo(c.clone()));}
-                    });ui.separator();
+                if self.notes.events.is_empty(){
+                    ui.label(tr("As próximas alterações feitas no Packpilot aparecerão aqui.", "Future changes made in Packpilot will appear here."));
+                } else {
+                    let total = self.notes.events.len();
+                    let mut undo_event: Option<Change> = None;
+                    egui::ScrollArea::vertical()
+                        .id_salt("desk_history_rows")
+                        .max_height(460.0)
+                        .auto_shrink([false, false])
+                        .show_rows(ui, 30.0, total, |ui, range| {
+                            for c in &self.notes.events[range] {
+                                ui.horizontal(|ui| {
+                                    ui.small(crate::backup::format_age(c.at));
+                                    ui.add(egui::Label::new(&c.title).truncate()).on_hover_text(&c.title);
+                                    if !c.new.is_empty() && ui.small_button(tr("Desfazer", "Undo")).clicked() {
+                                        undo_event = Some(c.clone());
+                                    }
+                                });
+                                ui.separator();
+                            }
+                        });
+                    if let Some(c) = undo_event {
+                        self.confirm = Some(Action::Undo(c));
+                    }
                 }
             }
             Worlds=>{
@@ -454,7 +471,15 @@ impl Desk {
                         if d.local.is_none(){ui.small("A consulta envia ao Modrinth apenas os hashes dos mods faltantes.");}
                         if ui.button(tr("Sincronizar faltantes", "Sync missing mods")).clicked(){self.sync=Some(d.clone())}
                     }
-                    for s in lines{ui.label(s);}
+                    egui::ScrollArea::vertical()
+                        .id_salt("desk_compare_rows")
+                        .max_height(400.0)
+                        .auto_shrink([false, false])
+                        .show_rows(ui, 20.0, lines.len(), |ui, range| {
+                            for s in &lines[range] {
+                                ui.add(egui::Label::new(s).truncate()).on_hover_text(s);
+                            }
+                        });
                 }
             }
             Downloads=>{

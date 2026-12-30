@@ -821,7 +821,7 @@ mod tests {
                 Vec2::new(width, 510.0))), ..Default::default() };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
-                    c.draw(ui, &Palette::new(true), &[], &[]);
+                    c.draw(ui, &Palette::for_settings(true, false), &[], &[]);
                     assert!(ui.min_rect().right() <= width + 1.0, "{width} -> {:?}", ui.min_rect());
                 });
             });

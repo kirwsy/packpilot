@@ -69,6 +69,14 @@ pub struct AiFavorite {
     pub model: String,
 }
 
+fn default_ui_scale_pct() -> u16 {
+    100
+}
+
+fn default_cache_limit_mb() -> u32 {
+    256
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     /// Empty follows the operating system.
@@ -91,6 +99,15 @@ pub struct Settings {
     pub minecraft_dir: String,
     pub prism_dir: String,
     pub dark: bool,
+    /// Boost text and border contrast (WCAG AAA) in both Dark and Light themes.
+    #[serde(default)]
+    pub high_contrast: bool,
+    /// Interface/font scale percentage (`90..=125`, default `100`).
+    #[serde(default = "default_ui_scale_pct")]
+    pub ui_scale_pct: u16,
+    /// Maximum disk cache budget in MiB for icons and metadata caches (`64..=1024`, default `256`).
+    #[serde(default = "default_cache_limit_mb")]
+    pub cache_limit_mb: u32,
     pub mc_version: String,
     pub loader: String,
     /// The newest Packpilot release the person chose to ignore in the "nova versão" notice.
@@ -115,6 +132,9 @@ impl Default for Settings {
             minecraft_dir: String::new(),
             prism_dir: String::new(),
             dark: true,
+            high_contrast: false,
+            ui_scale_pct: default_ui_scale_pct(),
+            cache_limit_mb: default_cache_limit_mb(),
             mc_version: String::new(),
             loader: String::new(),
             dismissed_release: String::new(),
@@ -124,6 +144,21 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn clamped_ui_scale_pct(&self) -> u16 {
+        if self.ui_scale_pct == 0 {
+            default_ui_scale_pct()
+        } else {
+            self.ui_scale_pct.clamp(90, 125)
+        }
+    }
+
+    pub fn clamped_cache_limit_mb(&self) -> u32 {
+        if self.cache_limit_mb == 0 {
+            default_cache_limit_mb()
+        } else {
+            self.cache_limit_mb.clamp(64, 1024)
+        }
+    }
     pub fn current(&self) -> ProviderConfig {
         let p = preset(&self.provider);
         let mut c = self.providers.get(&self.provider).cloned().unwrap_or_default();
@@ -359,6 +394,8 @@ pub fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+pub mod cache;
+pub mod jar_cache;
 pub mod profile;
 
 pub fn data_dir() -> PathBuf {

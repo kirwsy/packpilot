@@ -856,32 +856,51 @@ impl App {
         }
         ui.add_space(8.0);
 
-        // Console
+        // Console (virtualized for smooth 60+ FPS even with 3,000 log lines)
         card(ui, p, |ui| {
+            let lines = h.tail(3000);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Console").strong().size(16.0));
-                ui.label(RichText::new(format!("{} linha(s)", h.log_len())).size(12.0).color(p.muted));
+                ui.label(RichText::new(format!("{} {}", h.log_len(), tr("linha(s)", "line(s)"))).size(12.0).color(p.muted));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !lines.is_empty() && ui.small_button(tr("Copiar log", "Copy log")).clicked() {
+                        ui.ctx().copy_text(lines.join("\n"));
+                    }
+                });
             });
             egui::Frame::new().fill(p.bg).stroke(Stroke::new(1.0_f32, p.border_soft)).corner_radius(8).inner_margin(8).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                egui::ScrollArea::vertical().id_salt("srv_console").max_height(340.0).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
-                    let lines = h.tail(400);
-                    if lines.is_empty() {
-                        ui.label(RichText::new("O console aparece aqui quando o servidor ligar.").monospace().size(12.0).color(p.muted));
-                    }
-                    for l in lines {
-                        let c = if l.starts_with("[Packpilot]") {
-                            p.accent
-                        } else if l.contains("ERROR") || l.contains("Exception") {
-                            p.danger
-                        } else if l.contains("WARN") {
-                            p.warning
-                        } else {
-                            p.secondary
-                        };
-                        ui.add(egui::Label::new(RichText::new(l).monospace().size(11.5).color(c)).wrap());
-                    }
-                });
+                if lines.is_empty() {
+                    ui.label(RichText::new(tr("O console aparece aqui quando o servidor ligar.", "The console appears here once the server starts.")).monospace().size(12.0).color(p.muted));
+                } else {
+                    let row_h = 16.5_f32;
+                    egui::ScrollArea::vertical()
+                        .id_salt("srv_console")
+                        .max_height(340.0)
+                        .stick_to_bottom(true)
+                        .auto_shrink([false, false])
+                        .show_rows(ui, row_h, lines.len(), |ui, range| {
+                            ui.spacing_mut().item_spacing.y = 1.5;
+                            for l in &lines[range] {
+                                let c = if l.starts_with("[Packpilot]") {
+                                    p.accent
+                                } else if l.contains("ERROR") || l.contains("Exception") {
+                                    p.danger
+                                } else if l.contains("WARN") {
+                                    p.warning
+                                } else {
+                                    p.secondary
+                                };
+                                let resp = ui.add(
+                                    egui::Label::new(RichText::new(l).monospace().size(11.5).color(c))
+                                        .truncate(),
+                                );
+                                if l.len() > 110 {
+                                    resp.on_hover_text(l);
+                                }
+                            }
+                        });
+                }
             });
             ui.add_space(4.0);
             let mut send: Option<String> = None;

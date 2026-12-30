@@ -354,9 +354,9 @@ pub fn download_with(version_id: &str, dest_dir: &str, expect_ext: &str, replace
     } else {Default::default()};
     if pins.iter().any(|p|p.eq_ignore_ascii_case(&name)) {return Err(format!("{name} está fixado."));}
     let bytes = http::download_to(&file.url, &path)?;
-    if expect_ext == ".zip" && (file.sha1.len()!=40 || sha1_file(&path).as_deref()!=Some(file.sha1.as_str())) {
+    if file.sha1.len()!=40 || sha1_file(&path).as_deref()!=Some(file.sha1.as_str()) {
         let _=std::fs::remove_file(&path);
-        return Err("O ZIP não confere com o hash publicado no Modrinth.".into());
+        return Err("O arquivo não confere com o hash publicado no Modrinth.".into());
     }
     // Safety check on every mod we add: a jar with malware signs is deleted right away.
     if expect_ext == ".jar" {

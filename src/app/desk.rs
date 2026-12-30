@@ -19,12 +19,14 @@ impl Target {
     fn path(&self) -> String { self.root.to_string_lossy().into() }
 }
 enum Reply {
-    Scan(Diagnosis), Worlds(Vec<World>), Diff(Vec<String>),
+    Scan(Diagnosis), Worlds(Vec<World>), Diff(packs::PackDiff),
     Done(String), Copy(PathBuf), Installed(String,Vec<String>),
 }
 #[derive(Clone)]
 enum Action {
-    Install(Build), Mark, Revert(String, super::RestorePreview), Tune(usize), Undo(Change), Repair, Copy(PathBuf,BTreeSet<String>), World(PathBuf,bool),
+    Install(Build), Mark, Revert(String, super::RestorePreview), Tune(usize), Undo(Change), Repair,
+    #[cfg_attr(not(any(windows,target_os="macos")), allow(dead_code))]
+    Copy(PathBuf,BTreeSet<String>), World(PathBuf,bool),
     Update(Vec<crate::updater::ModUpdate>),
 }
 impl Action {
@@ -82,7 +84,7 @@ pub(super) struct Desk {
     working: Option<Receiver<Result<Reply,String>>>, status:String, failure:bool,
     missing:Vec<String>,
     confirm:Option<Action>, retry:Option<Action>, copy:Option<PathBuf>, worlds:Option<Vec<World>>,
-    differences: Option<Vec<String>>, pin_filter:String, log:Option<PathBuf>,
+    differences: Option<packs::PackDiff>, sync:Option<packs::PackDiff>, compare_path:String, pin_filter:String, log:Option<PathBuf>,
     trial:Option<(Target,Vec<String>,BTreeSet<String>,PathBuf)>,
     pub pick_folder:bool, pub play: Option<String>, pub dropped: Option<PathBuf>, pub import: Option<PathBuf>,
     pub history_query:String, pub rename:Option<(usize,String)>, pub history_pack:bool,
@@ -95,6 +97,7 @@ impl Desk {
         self.go(target, Downloads, None);
         self.confirm = Some(Action::Install(build));
     }
+    pub(super) fn invalidate(&mut self){ self.differences=None; self.report=None; if !self.target.root.as_os_str().is_empty(){ self.reload(); } }
     pub(super) fn is_busy(&self)->bool{self.working.is_some()}
     fn start(&mut self,label:&str, f:impl FnOnce()->Result<Reply,String>+Send+'static) {
         if self.working.is_some() { return; }
@@ -408,7 +411,34 @@ impl Desk {
                         self.start("Comparando…",move||packs::compare(&t.root,&path,&t.loader).map(Reply::Diff));
                     }
                 });
-                if let Some(d)=&self.differences{ui.strong(format!("{} diferenças",d.len()));for s in d{ui.label(s);}}
+                ui.horizontal_wrapped(|ui|{
+                    ui.add(egui::TextEdit::singleline(&mut self.compare_path).hint_text("Pasta do pack ou inventário JSON"));
+                    if ui.button("Comparar").clicked()&&!self.compare_path.trim().is_empty(){
+                        let path=PathBuf::from(self.compare_path.trim());
+                        let t=self.target.clone();
+                        self.differences=None;
+                        self.start("Comparando…",move||packs::compare(&t.root,&path,&t.loader).map(Reply::Diff));
+                    }
+                    #[cfg(not(any(windows,target_os="macos")))]
+                    if ui.button("Exportar inventário na pasta do pack").clicked(){
+                        let t=self.target.clone();
+                        self.start("Gerando inventário…",move||{
+                            let data=packs::inventory(&t.root,&t.loader)?;
+                            let path=t.root.join(format!("mods-{}.json",storage::now_secs()));
+                            storage::atomic_write(&path,&serde_json::to_vec_pretty(&data).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+                            Ok(Reply::Done(format!("Inventário salvo em {}",path.display())))
+                        });
+                    }
+                });
+                if let Some(d)=&self.differences{
+                    let lines=d.lines();
+                    ui.strong(format!("{} diferenças",lines.len()));
+                    if !d.missing_here.is_empty(){
+                        if d.local.is_none(){ui.small("A consulta envia ao Modrinth apenas os hashes dos mods faltantes.");}
+                        if ui.button("Sincronizar faltantes").clicked(){self.sync=Some(d.clone())}
+                    }
+                    for s in lines{ui.label(s);}
+                }
             }
             Downloads=>{
                 if !self.missing.is_empty() {
@@ -644,6 +674,7 @@ impl App {
             });
             ui.add_space(24.0);
         });
+        if let Some(diff)=d.sync.take(){self.kits.sync(d.target.clone(),diff);}
         d.preview(ui,&p);
         let ask_ai = d.ask_ai.take();
         if launch {d.play=Some(t.path());open=Some(t);}

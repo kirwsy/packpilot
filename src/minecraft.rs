@@ -280,6 +280,7 @@ pub fn default_curseforge_instances_dir() -> PathBuf {
 /// Locations where the CurseForge App (Overwolf or standalone) stores its authoritative
 /// `MinecraftGameInstance.json` instance registry — including custom install paths on other drives.
 pub fn curseforge_registry_paths() -> Vec<PathBuf> {
+    #[cfg_attr(not(any(windows, target_os="macos")), allow(unused_mut))]
     let mut out = Vec::new();
     #[cfg(target_os = "windows")]
     {

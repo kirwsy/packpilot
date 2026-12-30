@@ -8,6 +8,7 @@ fn err(e: impl std::fmt::Display) -> String { e.to_string() }
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Entry {
+    #[serde(default)] pub sha1:String,
     pub name: String, pub ids: Vec<String>, pub version: String, pub hash: String,
     pub client: bool, pub needs: Vec<String>, pub provides: Vec<String>,
 }
@@ -57,7 +58,7 @@ pub fn context(root: &Path) -> String {
     format!("\n<pack_memory>Preferências do usuário para este pack. Não remova nem troque os arquivos fixados. Objetivo: {}\nPreferências: {}\nSoluções anteriores: {}\nFixados: {:?}\nÚltima configuração confirmada: {} {}\nAlterações recentes: {:?}</pack_memory>",
         n.goal, n.preferences, n.fixes, n.pins, n.good, n.loader, recent)
 }
-fn plain(p: &Path) -> Result<fs::Metadata> {
+pub(crate) fn plain(p: &Path) -> Result<fs::Metadata> {
     let m = fs::symlink_metadata(p).map_err(err)?;
     #[cfg(windows)]
     let link = std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0;
@@ -89,44 +90,20 @@ fn read_inventory(root:&Path, loader:&str, parsed:Option<Vec<health::JarMeta>>, 
     for path in children(&root.join("mods"))? {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         if !name.to_lowercase().ends_with(".jar") { continue; }
-        let hash = if hashes { hash(&path)? } else { String::new() };
+        let (sha1,hash) = if hashes { plain(&path)?; crate::security::hash_file(&path)? } else { Default::default() };
         let m = match &mut by_name {
             Some(map)=>map.remove(&name),
             None=>health::read_jar_meta(&path),
         }.unwrap_or_default();
         let needs = m.depends_for(loader).to_vec();
         let provides = m.provides.into_iter().chain(m.nested_ids).collect();
-        out.push(Entry { name, ids:m.mod_ids, version:m.version, client:m.client_only, hash, needs, provides });
+        out.push(Entry { sha1,name, ids:m.mod_ids, version:m.version, client:m.client_only, hash, needs, provides });
     }
     Ok(out)
 }
-pub fn diff(a: &[Entry], b: &[Entry]) -> Vec<String> {
-    let mut out = vec![];
-    let mut used = BTreeSet::new();
-    for f in a {
-        let other = b.iter().enumerate().filter(|(i,g)| !used.contains(i) &&
-            (f.ids.iter().any(|id| g.ids.contains(id)) || f.name == g.name || f.hash == g.hash))
-            .max_by_key(|(_,g)| (f.hash == g.hash, f.name == g.name));
-        let side = if f.client { " · cliente" } else { "" };
-        if let Some((i,g)) = other {
-            used.insert(i);
-            if f.hash != g.hash {
-                out.push(format!("Divergente · {} {} → {} {}{side}", f.name, f.version, g.name, g.version));
-            }
-        } else { out.push(format!("Só aqui · {}{side}", f.name)); }
-    }
-    for (_,g) in b.iter().enumerate().filter(|(i,_)| !used.contains(i)) {
-        out.push(format!("Falta aqui · {}{}", g.name, if g.client {" · cliente"} else {""}));
-    }
-    out
-}
-pub fn compare(root: &Path, other: &Path, loader: &str) -> Result<Vec<String>> {
-    let b = if other.is_dir() {
-        if !other.join("mods").is_dir() { return Err("Selecione a pasta que contém mods.".into()); }
-        inventory(other, loader)?
-    } else { serde_json::from_slice(&fs::read(other).map_err(err)?).map_err(err)? };
-    Ok(diff(&inventory(root, loader)?, &b))
-}
+mod batch;
+pub use batch::*;
+pub fn diff(a:&[Entry], b:&[Entry])->Vec<String>{ PackDiff::between(a,b).lines() }
 pub fn mark(root: &Path, loader: &str, version: &str) -> Result<String> {
     let stage = backup::Stage::new(root)?;
     let baseline = inventory(root, loader)?;
@@ -583,6 +560,54 @@ mod tests {
         let d=diff(&files,&[a]);
         assert_eq!(d.len(),3);
         assert!(d[0].contains("Divergente") && d[1].contains("cliente"));
+    }
+    #[test]
+    fn structured_diff_and_client_selection() {
+        let a=Entry{name:"a.jar".into(),hash:"1".into(),..Default::default()};
+        let b=Entry{name:"b.jar".into(),hash:"2".into(),client:true,..Default::default()};
+        let c=Entry{name:"c.jar".into(),hash:"3".into(),..Default::default()};
+        let changed=Entry{hash:"4".into(),..a.clone()};
+        let mut d=PackDiff::between(&[a.clone(),c.clone()],&[b.clone(),changed.clone()]);
+        assert_eq!(d.only_here,[c]);
+        assert_eq!(d.divergent,[(a,changed)]);
+        assert_eq!(d.missing_here,[b]);
+        let root=pack("clients");
+        d.local=Some(root.clone());
+        let mut plan=Plan::sync(&root,d).unwrap();
+        assert_eq!(plan.selected().count(),1);
+        plan.clients=false;
+        assert_eq!(plan.selected().count(),0);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn local_sync_checks_pins_and_rolls_back_changed_source() {
+        use std::io::Write;
+        let root=pack("target");
+        let other=pack("source");
+        for id in ["demo","zebra"] {
+            let mut zip=zip::ZipWriter::new(fs::File::create(other.join(format!("mods/{id}.jar"))).unwrap());
+            zip.start_file("fabric.mod.json",zip::write::SimpleFileOptions::default()).unwrap();
+            write!(zip,r#"{{"schemaVersion":1,"id":"{id}","version":"1.0.0"}}"#).unwrap();
+            zip.finish().unwrap();
+        }
+        let plan=Plan::sync(&root,compare(&root,&other,"fabric").unwrap()).unwrap();
+        assert_eq!(plan.items[0].entry.sha1.len(),40);
+        change(&root,|n|{n.pins.insert("zebra.jar".into());}).unwrap();
+        assert!(plan.apply(&root,"fabric").is_err());
+        assert!(!root.join("mods/demo.jar").exists());
+        change(&root,|n|n.pins.clear()).unwrap();
+        let src=other.join("mods/zebra.jar");
+        let bytes=fs::read(&src).unwrap();
+        fs::write(&src,b"changed").unwrap();
+        assert!(plan.apply(&root,"fabric").is_err());
+        assert!(!root.join("mods/demo.jar").exists());
+        fs::write(&src,bytes).unwrap();
+        plan.apply(&root,"fabric").unwrap();
+        assert!(compare(&root,&other,"fabric").unwrap().lines().is_empty());
+        assert_eq!(backup::list_snapshots(&root).len(),1);
+        assert_eq!(load(&root).unwrap().events.len(),1);
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(other).unwrap();
     }
     #[test]
     fn copies_isolate_saves_and_disabled_mods(){

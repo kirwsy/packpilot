@@ -42,16 +42,9 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Check build & run unit tests (Windows/macOS, no warnings)
-        if: runner.os != 'Linux'
+      - name: Check build & run unit tests (no warnings)
         env:
           RUSTFLAGS: "-D warnings"
-        run: |
-          cargo check --all-targets
-          cargo test
-
-      - name: Check build & run unit tests (Linux)
-        if: runner.os == 'Linux'
         run: |
           cargo check --all-targets
           cargo test

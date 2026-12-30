@@ -50,6 +50,9 @@ Descreva o que você quer em português (ou inglês) e o Packpilot executa as et
 </p>
 
 ### 2. Aba **Buscar** — Modrinth e CurseForge
+
+Abra os detalhes de um mod e clique em **+ Coleção** para guardá-lo em uma coleção existente ou criar uma nova. O Packpilot registra o projeto para buscar a versão compatível com cada pack.
+
 Escolha **Mods**, **Modpacks**, **Shaders** ou **Texturas**. No CurseForge, digite um nome, slug ou ID para consultar até 20 resultados sem precisar de chave de API. No Modrinth, combine categorias e ordene por popularidade, relevância ou data.
 
 - **Pack alvo** preenche a versão do Minecraft e o loader. Você pode mudar ou limpar os filtros. Shaders e texturas usam a versão do jogo, sem filtro de loader.
@@ -62,6 +65,9 @@ Escolha **Mods**, **Modpacks**, **Shaders** ou **Texturas**. No CurseForge, digi
 
 ### 3. Aba **Meus modpacks** — gerenciamento com um clique
 Detecta automaticamente suas instalações do **Launcher oficial do Minecraft**, **Prism Launcher**, **Modrinth App** e **CurseForge App** (ou qualquer pasta escolhida manualmente):
+- Em **Mods → Coleções**, edite kits, adicione observações ou identifique os mods do pack pelos hashes no Modrinth. A tela informa quais arquivos ficaram de fora. **Aplicar neste pack** separa os mods disponíveis para a versão e o loader do perfil dos já instalados, fixados ou indisponíveis. Revise e confirme para criar o backup e instalar.
+- Em **Configs**, abra `options.txt` ou arquivos de texto em `config/` e `defaultconfigs/`. A edição visual atende a chaves simples e campos de JSON. Para estruturas complexas, use **Texto completo**. **Restaurar backup** recupera a cópia anterior à primeira edição.
+- Em **Shaders → Configurar**, escolha **Leve / FPS**, **Equilibrado** ou **Cinematográfico** e ajuste as opções reconhecidas no ZIP. O perfil equilibrado usa os padrões declarados pelo shader para essas opções. As alterações ficam no arquivo de opções ao lado do ZIP.
 - **+ Novo modpack** cria uma instância isolada no launcher oficial ou no Prism. Escolha nome, versão do Minecraft, Fabric, Forge, NeoForge ou Vanilla e, se quiser, a quantidade de RAM. Depois, use **+ Adicionar mods** para abrir a busca com esse pack selecionado.
 - **Ativar / desativar mods sem apagar** (alternando `.jar` ↔ `.jar.disabled`) e remover arquivos com confirmação. O que você ou a IA remove fica guardado por pelo menos 7 dias e volta com 1 clique.
 - **Chat do modpack integrado**: converse com a IA sobre o modpack selecionado sem sair da aba — ela já conhece pasta, versão, loader, mods instalados e a memória do pack.
@@ -80,7 +86,7 @@ O cabeçalho mostra o ícone, a versão, o loader e a pasta da instância. Use o
 - **Memória e ajustes**: registre *Objetivo*, *Preferências* e *Soluções anteriores* (enviados automaticamente como contexto para a IA naquele pack), **fixe mods** para impedir remoções ou substituições acidentais e aplique **presets gráficos** em `options.txt` (*FPS*, *Equilíbrio* ou *Qualidade*) com backup prévio.
 - **Alterações e sessão funcional**: histórico local de mudanças (suas e da IA) com **desfazer individual** validado por hash SHA-256, além de marcar e restaurar a última sessão que funcionou.
 - **Mundos**: lista os mundos locais (`level.dat`) da instância para criar backups individuais e restaurá-los como um novo mundo sem sobrescrever o save atual.
-- **Comparar**: compara mods ativos entre duas instâncias (ou com um inventário exportado) por ID, versão e SHA-256, indicando mods exclusivos de cliente.
+- **Comparar** separa os mods exclusivos de cada pack e as versões divergentes. Exporte o inventário com SHA-1 e SHA-256 ou abra uma pasta ou um JSON recebido. **Sincronizar faltantes** copia os JARs locais ou consulta o Modrinth pelo SHA-1 e lista os arquivos sem correspondência. A instalação verifica os hashes, analisa os JARs e cria um backup. Os mods divergentes permanecem como estão.
 - **Downloads**: acompanha transferências da sessão em tempo real (tamanho, velocidade e barra de progresso) com opção de tentar novamente em caso de falha.
 
 <p align="center">
@@ -155,6 +161,13 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 
 ---
 
+## Novidades da versão 0.4.5
+
+- **Configs** reúne os arquivos do jogo e dos mods. Filtre por nome, edite campos ou use **Texto completo** e confira as linhas alteradas antes de salvar.
+- **Shaders** ganhou controles por pacote e três perfis de qualidade. Você pode conferir os valores atuais e os padrões do shader antes de aplicar.
+- **Sincronizar faltantes** permite selecionar mods de outra pasta ou de um inventário JSON, com opção de ignorar os mods só de cliente.
+- **Coleções** permite reutilizar uma seleção de mods em vários packs. Comece com os kits de FPS ou de qualidade de vida, ou monte o seu.
+
 ## Novidades da versão 0.4.0
 
 - **Buscar** reúne Modrinth e CurseForge em um catálogo de mods, modpacks, shaders e texturas. O **Pack alvo** preenche os filtros para a sua instância.
@@ -200,11 +213,11 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 ## Como usar
 
 ### Windows
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.4.0-windows-x64.exe`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.4.5-windows-x64.exe`** (ou o `.zip`).
 2. Abra o executável diretamente — não precisa instalar.
 
 ### macOS (Apple Silicon M1–M4 e Intel)
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.4.0-macos-universal.dmg`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.4.5-macos-universal.dmg`** (ou o `.zip`).
 2. Abra o `.dmg` e arraste o **Packpilot.app** para a pasta **Aplicativos** (*Applications*).
 3. Na primeira vez que abrir, se o macOS avisar sobre desenvolvedor não identificado, clique com o botão direito em **Packpilot.app** → **Abrir** → **Abrir** (ou em *Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim*).
 

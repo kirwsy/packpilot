@@ -531,6 +531,7 @@ enum Choice {
     Pack { id: String, label: String },
 }
 enum Action {
+    Collect(crate::storage::CollectionMod,Option<desk::Target>),
     InstallFile(desk::Target, packs::Build),
     InstallPack(installed_page::PackSource),
     Close,
@@ -613,6 +614,12 @@ impl Details {
                 }
             });
             ui.heading(&self.item.title);
+            if q.kind()=="mod" && ui.button("+ Coleção").clicked(){
+                action=Some(Action::Collect(crate::storage::CollectionMod{
+                    title:self.item.title.clone(),project:self.item.project_id.clone(),
+                    source:if q.cf{"curseforge"}else{"modrinth"}.into(),note:None
+                },self.target.clone()));
+            }
             ui.label(RichText::new(format!("{}  ·  {} downloads", self.item.author,
                 shell::fmt_int(self.item.downloads as usize))).color(p.muted));
             egui::ScrollArea::vertical().id_salt("catalog_dialog_scroll")
@@ -732,6 +739,7 @@ impl App {
                         self.desk.review_catalog_file(t, build);
                         self.view = View::Desk;
                     }
+                    Action::Collect(item,target)=>self.kits.open(target,Some(item)),
                     Action::Close => {}
                 }
             }

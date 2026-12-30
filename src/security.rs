@@ -173,7 +173,7 @@ const POPULAR_CLONE_TARGETS: &[(&str, &str)] = &[
     ("sophisticated backpacks", "p3pp3rf1y"),
 ];
 
-fn hash_file(path: &Path) -> Result<(String, String), String> {
+pub(crate) fn hash_file(path: &Path) -> Result<(String, String), String> {
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut sha1 = Sha1::new();
     let mut sha256 = Sha256::new();

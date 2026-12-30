@@ -1,6 +1,7 @@
 //! Read and edit Minecraft / mod config files (`options.txt`, `config/**`, `shaderpacks/*.txt`),
 //! plus read and set shader pack options directly from a shader pack's `.zip`.
 
+pub mod visual;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -61,7 +62,7 @@ fn resolve_config_file(game_dir: &Path, rel: &str) -> Result<PathBuf, String> {
     }
     let allowed = if parts.len() == 1 {
         has_ext(&parts[0], &["txt"])
-    } else if parts[0].eq_ignore_ascii_case("config") {
+    } else if parts[0].eq_ignore_ascii_case("config") || parts[0].eq_ignore_ascii_case("defaultconfigs") {
         let last = parts.last().unwrap();
         !last.starts_with('.') && has_ext(last, CONFIG_EXTS)
     } else if parts.len() == 2 && parts[0].eq_ignore_ascii_case("shaderpacks") {
@@ -74,7 +75,12 @@ fn resolve_config_file(game_dir: &Path, rel: &str) -> Result<PathBuf, String> {
             "\"{rel}\" isn't a supported text config path (allowed: options.txt, config/*.toml|json|properties|cfg|txt|..., or shaderpacks/*.txt)."
         ));
     }
-    Ok(game_dir.join(rel_path))
+    let mut path=game_dir.to_path_buf();
+    for part in parts {
+        path.push(part);
+        if path.symlink_metadata().is_ok() { crate::packs::plain(&path)?; }
+    }
+    Ok(path)
 }
 
 fn walk_config_dir(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<Value>, truncated: &mut bool) {
@@ -411,12 +417,12 @@ pub fn read_shader_options(args: &Value) -> Result<Value, String> {
         return Err("pack must be the shader pack's .zip filename from list_shaderpacks.".into());
     }
     let zip_path = game_dir.join("shaderpacks").join(pack);
-    let txt_path = game_dir.join("shaderpacks").join(format!("{pack}.txt"));
+    let txt_path = resolve_config_file(&game_dir, &format!("shaderpacks/{pack}.txt"))?;
     let all = parse_shader_pack(&zip_path)?;
     let overrides = read_shader_overrides(&txt_path);
     let query = args["query"].as_str().unwrap_or("").trim().to_lowercase();
 
-    if query.is_empty() {
+    if query.is_empty() && args["editor"] != true {
         return Ok(json!({
             "pack": pack,
             "totalOptions": all.len(),
@@ -434,7 +440,7 @@ pub fn read_shader_options(args: &Value) -> Result<Value, String> {
         })
         .collect();
 
-    if matched.len() > 60 {
+    if matched.len() > 60 && args["editor"] != true {
         let names: Vec<&str> = matched.iter().map(|o| o.name.as_str()).collect();
         return Ok(json!({
             "pack": pack,
@@ -475,8 +481,9 @@ pub fn set_shader_options(args: &Value) -> Result<Value, String> {
         return Err("pack must be the shader pack's .zip filename from list_shaderpacks.".into());
     }
     let zip_path = game_dir.join("shaderpacks").join(pack);
-    let txt_path = game_dir.join("shaderpacks").join(format!("{pack}.txt"));
+    let txt_path = resolve_config_file(&game_dir, &format!("shaderpacks/{pack}.txt"))?;
     let all = parse_shader_pack(&zip_path)?;
+    if txt_path.exists() { std::fs::read_to_string(&txt_path).map_err(|e|e.to_string())?; }
     let mut current = read_shader_overrides(&txt_path);
 
     let to_set = args["options"].as_object();
@@ -523,10 +530,12 @@ pub fn set_shader_options(args: &Value) -> Result<Value, String> {
     }
 
     let mut backup_created = false;
-    if txt_path.exists() {
+    if txt_path.exists() || args["editor"] == true {
         let bak = PathBuf::from(format!("{}.modbot-backup", txt_path.to_string_lossy()));
+        if bak.symlink_metadata().is_ok() { crate::packs::plain(&bak)?; }
         if !bak.exists() {
-            std::fs::copy(&txt_path, &bak).map_err(|e| format!("Could not save shader backup: {e}"))?;
+            let original=if txt_path.exists(){std::fs::read(&txt_path).map_err(|e|e.to_string())?}else{vec![]};
+            crate::storage::atomic_write(&bak,&original).map_err(|e|e.to_string())?;
             backup_created = true;
         }
     }
@@ -534,12 +543,7 @@ pub fn set_shader_options(args: &Value) -> Result<Value, String> {
     for (k, v) in &current {
         out.push_str(&format!("{k}={v}\n"));
     }
-    let tmp = PathBuf::from(format!("{}.modbot-tmp", txt_path.to_string_lossy()));
-    std::fs::write(&tmp, out.as_bytes()).map_err(|e| format!("Could not write shader options: {e}"))?;
-    if let Err(e) = std::fs::rename(&tmp, &txt_path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("Could not save shader options: {e}"));
-    }
+    crate::storage::atomic_write(&txt_path,out.as_bytes()).map_err(|e|e.to_string())?;
     Ok(json!({
         "success": true,
         "pack": pack,
@@ -606,6 +610,55 @@ mod tests {
     }
 
     #[test]
+    fn visual_fields_preserve_comments_quotes_and_line_endings() {
+        let mut text = "# início\r\n[a]\r\nok = true # opção\r\nx:12\r\nurl = \"a # b\"\r\n".to_owned();
+        let mut fields = visual::fields(&text, false);
+        assert_eq!(fields.len(), 3);
+        assert!(fields[0].toggle);
+        assert_eq!(fields[2].value, "\"a # b\"");
+        fields[1].value = "125".into();
+        fields[1].apply(&mut text);
+        assert!(text.contains("true # opção\r\nx:125\r\n"));
+        let mut json = r#"{"a":true, "b":"oi", "c":[1,2],"n":1}"#.to_owned();
+        let mut fields = visual::fields(&json, true);
+        assert_eq!(fields.len(), 3);
+        fields[1].value = "a\"b".into();
+        fields[1].apply(&mut json);
+        assert_eq!(json, r#"{"a":true, "b":"a\"b", "c":[1,2],"n":1}"#);
+    }
+
+    #[test]
+    fn visual_diff_aligns_insertions() {
+        assert_eq!(visual::diff("a\nb\nc\n","x\na\nb\nd\n"),["+ x","- c","+ d"]);
+        assert!(visual::diff("a","a").is_empty());
+    }
+
+    #[test]
+    fn visual_save_preserves_first_backup_and_rejects_stale_edits() {
+        let root = tmp_dir("visual");
+        let file = "defaultconfigs/sub/a.toml";
+        std::fs::create_dir_all(root.join("defaultconfigs/sub")).unwrap();
+        std::fs::write(root.join(file),"x=1").unwrap();
+        assert_eq!(visual::files(&root).unwrap(),[file]);
+        visual::save(&root,file,"x=1",Some("x=2")).unwrap();
+        assert!(visual::save(&root,file,"x=1",Some("x=3")).is_err());
+        visual::save(&root,file,"x=2",Some("x=3")).unwrap();
+        assert_eq!(visual::save(&root,file,"x=3",None).unwrap(),"x=1");
+        assert_eq!(crate::packs::load(&root).unwrap().events.len(),3);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shader_presets_only_choose_declared_values() {
+        let o=json!({"name":"SHADOW_MAP_RESOLUTION","default":"1024","allowed":["2048","512","1024"]});
+        assert_eq!(visual::preset(&o,0).unwrap(),"512");
+        assert_eq!(visual::preset(&o,1).unwrap(),"1024");
+        assert_eq!(visual::preset(&o,2).unwrap(),"2048");
+        assert!(visual::preset(&json!({"name":"SHADOW_BIAS"}),0).is_none());
+        assert_eq!(visual::preset(&json!({"name":"BLOOM","kind":"toggle"}),0).unwrap(),"false");
+    }
+
+    #[test]
     fn shader_options_read_and_write() {
         let root = tmp_dir("shader");
         std::fs::create_dir_all(root.join("shaderpacks")).unwrap();
@@ -642,6 +695,16 @@ mod tests {
         let txt = std::fs::read_to_string(root.join("shaderpacks/TestShader.zip.txt")).unwrap();
         assert!(txt.contains("FOG_DENSITY=1.5"));
         assert!(txt.contains("VIGNETTE=true"));
+        let file="shaderpacks/TestShader.zip.txt";
+        let mut request=json!({"game_dir":root,"pack":"TestShader.zip","editor":true,
+            "options":{"FOG_DENSITY":"2.0","UNKNOWN":true}});
+        assert_eq!(read_shader_options(&request).unwrap()["matchCount"],2);
+        assert!(set_shader_options(&request).is_err());
+        assert_eq!(visual::read(&root,file).unwrap(),txt);
+        request["options"]=json!({"VIGNETTE":false});
+        set_shader_options(&request).unwrap();
+        let changed=visual::read(&root,file).unwrap();
+        assert_eq!(visual::save(&root,file,&changed,None).unwrap(),txt);
 
         let _ = std::fs::remove_dir_all(&root);
     }

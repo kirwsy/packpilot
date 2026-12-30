@@ -8,6 +8,8 @@ mod calendar_page;
 mod catalog;
 mod chat;
 mod desk;
+mod editors;
+mod kits;
 mod extras;
 mod home;
 mod installed_page;
@@ -293,6 +295,7 @@ enum InstalledTab {
     #[default]
     Mods,
     Shaders,
+    Configs,
     ResourcePacks,
     Quests,
     Map,
@@ -385,6 +388,8 @@ impl<T> PackTask<T> {
 }
 
 pub struct App {
+    editor: editors::Editor,
+    kits: kits::Kits,
     desk: desk::Desk,
     settings: Settings,
     saved_settings: Settings,
@@ -622,6 +627,8 @@ impl App {
         // Ask GitHub once per start for a newer Packpilot (never during a screenshot check).
         let check_release = screenshot.is_none() && std::env::var("MBL_NO_UPDATE_CHECK").is_err();
         App {
+            editor: Default::default(),
+            kits: Default::default(),
             desk: Default::default(),
             saved_settings: settings.clone(),
             settings_readonly: settings_error.is_some(),
@@ -5522,6 +5529,7 @@ impl eframe::App for App {
             }
         }
         self.history_window(ctx);
+        if self.kits.show(ctx){ self.installed=None;self.invalidate_pack_checks();self.desk.invalidate(); }
         self.ai_confirm_dialog(ctx, &p);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(24, 6))).show(ctx, |ui| match self.view {
             View::Desk => self.desk_view(ui),
@@ -5756,6 +5764,8 @@ mod tests {
         let chats = vec![Chat::new()];
         let (chat_image_tx, chat_image_rx) = channel();
         App {
+            editor: Default::default(),
+            kits: Default::default(),
             desk: Default::default(),
             saved_settings: settings.clone(),
             settings_readonly: false,

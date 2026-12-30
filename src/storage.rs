@@ -622,3 +622,6 @@ pub fn encode_image_for_ai(path: &std::path::Path) -> Option<(String, String)> {
     img.write_to(&mut buf, image::ImageFormat::Jpeg).ok()?;
     Some(("image/jpeg".into(), base64_encode(&buf.into_inner())))
 }
+
+mod collections;
+pub use collections::*;

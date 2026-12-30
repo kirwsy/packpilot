@@ -16,6 +16,7 @@ use std::sync::mpsc::channel;
 pub(super) struct InstalledCtx<'a> {
     pub p: Palette,
     pub options: &'a [(String, String, String, String, Option<String>, Option<String>)],
+    #[cfg_attr(not(any(windows, target_os="macos")), allow(dead_code))]
     pub profiles_count: usize,
     pub pack_name: String,
     pub cur_game_dir: String,
@@ -41,6 +42,7 @@ pub(super) struct InstalledOutcome {
 }
 
 pub(super) enum PackSource {
+    #[cfg_attr(not(any(windows, target_os="macos")), allow(dead_code))]
     Local(std::path::PathBuf),
     Modrinth(String),
     CurseForge(crate::packs::Build),
@@ -269,6 +271,8 @@ impl App {
                                            port_tab: &mut PortTab,
                                            view: &mut View,
                                            running_idle: bool| {
+                    #[cfg(not(any(windows,target_os="macos")))]
+                    let _ = (start_import,pick_folder);
                     ui.spacing_mut().item_spacing.x = 7.0;
 
                     // Primary green Play CTA
@@ -442,12 +446,13 @@ impl App {
                     .map(|(_, rep)| format!("{}", rep.score))
                     .or_else(|| (snaps_count > 0).then(|| format!("{snaps_count}")));
 
-                let tabs: [(InstalledTab, &str, Option<String>); 6] = [
+                let tabs: [(InstalledTab, &str, Option<String>); 7] = [
                     (InstalledTab::Mods, "Mods", Some(fmt_int(mods_n))),
                     (InstalledTab::Shaders, "Shaders", Some(fmt_int(shaders_n))),
                     (InstalledTab::ResourcePacks, "Texturas", Some(fmt_int(packs_n))),
                     (InstalledTab::Quests, "Missões", quests_count.map(fmt_int)),
                     (InstalledTab::Map, "Mapa", None),
+                    (InstalledTab::Configs, "Configs", None),
                     (InstalledTab::HealthAndTools, "Saúde & RAM", health_badge),
                 ];
 
@@ -513,7 +518,7 @@ impl App {
                 };
 
                 let show_quest_sys = self.installed_tab == InstalledTab::Quests && quests_system.is_some();
-                let wide_tab_row = width >= if show_quest_sys { 720.0 } else { 640.0 };
+                let wide_tab_row = width >= if show_quest_sys { 810.0 } else { 730.0 };
                 if wide_tab_row {
                     ui.horizontal(|ui| {
                         ui.set_width(width);
@@ -590,7 +595,11 @@ impl App {
                 let mut toggle_mod: Option<(String, String)> = None;
 
                 match self.installed_tab {
+                    InstalledTab::Configs => self.editor.configs(ui, std::path::Path::new(&ic.cur_game_dir)),
                     InstalledTab::Mods => {
+                        if ui.button("Coleções").clicked() {
+                            self.kits.open(Some(super::desk::Target{name:ic.pack_name.clone(),root:ic.cur_game_dir.clone().into(),mc:ic.cur_mc.clone().unwrap_or_default(),loader:ic.cur_loader.clone().unwrap_or_default(),..Default::default()}),None);
+                        }
                         self.draw_installed_mods_tab(
                             ui,
                             &p,
@@ -606,6 +615,7 @@ impl App {
                         );
                     }
                     InstalledTab::Shaders => {
+                        self.editor.shader(ui,std::path::Path::new(&ic.cur_game_dir));
                         self.draw_installed_shaders_tab(ui, &p, width, &ic, &mut remove, &mut out);
                     }
                     InstalledTab::ResourcePacks => {
@@ -764,6 +774,7 @@ impl App {
             self.start_security_scan(&ic.mods_dir);
         }
         if do_refresh {
+            self.editor.refresh();
             self.detection = None;
             self.installed_launchers = None;
             self.mod_visuals.clear();
@@ -806,6 +817,8 @@ impl App {
         out: &mut InstalledOutcome,
     ) {
         let Some(cache) = self.installed.as_ref() else { return };
+        #[cfg(not(any(windows,target_os="macos")))]
+        let _ = (start_import,pick_folder);
         let mods_all = cache.mods.clone();
         let all_empty = ic.options.len() == 1 && cache.mods.is_empty() && cache.shaders.is_empty() && cache.packs.is_empty();
 
@@ -1354,6 +1367,13 @@ impl App {
                                 ui.add_space(6.0);
                                 let sz = ui.add_sized([56.0, 20.0], egui::Label::new(RichText::new(format_size(f.size)).size(11.5).color(p.muted)));
                                 right_left_x = sz.rect.min.x;
+                                if self.installed_tab == InstalledTab::Shaders && f.name.to_lowercase().ends_with(".zip") {
+                                    let response=ui.button("Configurar");
+                                    right_left_x=response.rect.min.x;
+                                    if response.clicked() {
+                                        if let Some(root)=std::path::Path::new(dir).parent(){self.editor.open_shader(root,&f.name);}
+                                    }
+                                }
                                 if allow_toggle {
                                     ui.add_space(6.0);
                                     let pill_lbl = if disabled { "Desligado" } else { "Ativo" };

@@ -3,6 +3,9 @@
 //! - Odyssey Quests / Heracles (`write_quests`, `list_quests`): JSON files in `config/heracles/`.
 //! - FTB Quests (`write_ftb_quests`, `list_ftb_quests`): SNBT files in `config/ftbquests/quests/`.
 
+pub mod edit;
+pub mod translate;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1198,7 +1201,7 @@ pub fn list_quests(args: &Value) -> Result<Value, String> {
     for (id, path) in &on_disk {
         let Ok(text) = std::fs::read_to_string(path) else { continue };
         let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-        let title = v["display"]["title"]["text"].as_str().unwrap_or("(untitled)").to_string();
+        let title = v["display"]["title"]["text"].as_str().or_else(||v["display"]["title"].as_str()).unwrap_or("(untitled)").to_string();
         let deps: Vec<String> = v["dependencies"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
         let tasks: Vec<String> = v["tasks"]
             .as_object()
@@ -2702,10 +2705,7 @@ fn parse_ftb_chapter_for_view(path: &Path, lang: &BTreeMap<String, Snbt>) -> Opt
                     } else if lt == "description: [" {
                         sub_section = "desc";
                     } else if let Some(rest) = lt.strip_prefix("description: [") {
-                        let inner = strip_ftb_codes(&unquote_snbt(rest.trim_end_matches(']')));
-                        if !inner.is_empty() {
-                            qdesc.push(inner);
-                        }
+                        qdesc.extend(snbt_strings(rest).iter().map(|s|strip_ftb_codes(s)));
                     } else if lt == "tasks: [" {
                         sub_section = "tasks";
                         single_block_array = false;
@@ -2984,8 +2984,8 @@ pub fn load_quest_tree(game_dir: &Path) -> QuestTreeView {
     for (id, path) in &on_disk {
         let Ok(text) = std::fs::read_to_string(path) else { continue };
         let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-        let title = v["display"]["title"]["text"].as_str().unwrap_or("(sem título)").to_string();
-        let subtitle = v["display"]["subtitle"]["text"].as_str().unwrap_or("").to_string();
+        let title = v["display"]["title"]["text"].as_str().or_else(||v["display"]["title"].as_str()).unwrap_or("(sem título)").to_string();
+        let subtitle = v["display"]["subtitle"]["text"].as_str().or_else(||v["display"]["subtitle"].as_str()).unwrap_or("").to_string();
         let description: Vec<String> = v["description"]
             .as_array()
             .or_else(|| v["display"]["description"].as_array())

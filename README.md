@@ -36,6 +36,8 @@ O **Packpilot** é um aplicativo desktop nativo feito em Rust (`eframe`/`egui` +
 ## Funcionalidades
 
 ### 1. Início e Chat inteligente
+Para guardar uma preferência entre modpacks, diga “Lembra que eu sempre prefiro Fabric e Sodium”. Em **Configurações → Memória global da IA**, consulte, edite ou limpe essas informações. Quando houver conflito, vale a preferência específica do modpack.
+
 No chat principal e no chat do modpack, acompanhe a resposta enquanto a IA escreve. Use **Parar** para interromper, **Editar** para corrigir uma pergunta ou **Regenerar** para pedir outra resposta. Reenviar substitui a sequência da conversa a partir daquela pergunta, preserva anexos e mantém as alterações já feitas no jogo.
 
 Em **Configurações** ou na estrela do seletor de IA, escolha um modelo do **Ollama** ou do **LM Studio**. Clique em **Atualizar** depois de baixar ou carregar outro modelo.
@@ -72,6 +74,7 @@ Escolha **Mods**, **Modpacks**, **Shaders** ou **Texturas**. No CurseForge, digi
 ### 3. Aba **Meus modpacks** — gerenciamento com um clique
 Detecta automaticamente suas instalações do **Launcher oficial do Minecraft**, **Prism Launcher**, **Modrinth App** e **CurseForge App** (ou qualquer pasta escolhida manualmente):
 - Em **Mods → Coleções**, edite kits, adicione observações ou identifique os mods do pack pelos hashes no Modrinth. A tela informa quais arquivos ficaram de fora. **Aplicar neste pack** separa os mods disponíveis para a versão e o loader do perfil dos já instalados, fixados ou indisponíveis. Revise e confirme para criar o backup e instalar.
+- Em **Configs → Datapacks & KubeJS**, confira os pacotes globais e de cada mundo. Ative ou desative arquivos ZIP e leia os scripts. No chat do modpack, peça a instalação de um datapack do Modrinth e informe o mundo ou a pasta global. Para receitas e saques, peça um ajuste no KubeJS. Revise o código antes de aprovar. O app verifica delimitadores e guarda a versão anterior em `.modbot-backup`. Essa verificação não garante que o script funcione no jogo.
 - Em **Configs**, abra `options.txt` ou arquivos de texto em `config/` e `defaultconfigs/`. A edição visual atende a chaves simples e campos de JSON. Para estruturas complexas, use **Texto completo**. **Restaurar backup** recupera a cópia anterior à primeira edição.
 - Em **Shaders → Configurar**, escolha **Leve / FPS**, **Equilibrado** ou **Cinematográfico** e ajuste as opções reconhecidas no ZIP. O perfil equilibrado usa os padrões declarados pelo shader para essas opções. As alterações ficam no arquivo de opções ao lado do ZIP.
 - **+ Novo modpack** cria uma instância isolada no launcher oficial ou no Prism. Escolha nome, versão do Minecraft, Fabric, Forge, NeoForge ou Vanilla e, se quiser, a quantidade de RAM. Depois, use **+ Adicionar mods** para abrir a busca com esse pack selecionado.
@@ -106,6 +109,9 @@ Acompanhe lançamentos e atualizações recentes de mods em visão de **Semana**
 Crie progressões completas para o seu modpack apenas descrevendo o tema ou o ritmo que você quer:
 - **Odyssey Quests (Heracles)** — suporte completo com instalação automática em packs 1.20.1.
 - **FTB Quests (SNBT)** — gera capítulos e missões para 1.20.x e 1.21.x validando os itens e entidades reais dos mods instalados no seu pack.
+- Para corrigir uma missão, selecione o nó, clique em **Mudar missão…** e edite título, subtítulo, descrição e ícone. No FTB, ajuste também o tamanho. Arraste os nós e escolha **Salvar posições** ou **Descartar posições**.
+- **Traduzir missões para PT-BR** mostra a contagem antes de começar. Escolha o capítulo atual ou todos. O app valida os códigos e marcadores de cada lote e só grava após concluir a tradução e criar um backup. Cancele durante a tradução para manter os textos originais.
+- No FTB com arquivos de idioma, a tradução vai para `pt_br`, inclusive quando há um arquivo por capítulo. No FTB com textos embutidos e no Heracles, a tradução altera os arquivos de missão.
 - **Visualizador gráfico interativo**: navegue pela árvore de missões, capítulos e dependências visualmente dentro do próprio app.
 
 ### 7. Aba **Migrar e compartilhar** — portar, exportar e compartilhar
@@ -138,6 +144,8 @@ Crie progressões completas para o seu modpack apenas descrevendo o tema ou o ri
 
 ## IAs suportadas
 
+A tradução usa a mesma IA configurada para o chat, via API ou CLI. Os textos das missões são enviados ao provedor escolhido. A memória global fica em `player_memory.json` na pasta de dados do aplicativo e, quando preenchida, acompanha os pedidos do chat.
+
 Você escolhe o provedor e o modelo direto no seletor do chat ou em **Configurações**:
 
 | Modo | Provedores | Como funciona |
@@ -166,6 +174,13 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 | `.jar.disabled` | Mod desativado (não apagado) |
 
 ---
+
+## Novidades da versão 0.5.5
+
+- **Missões** ganhou edição de ícone, tamanho no FTB e posições com backup automático.
+- **Tradução para PT-BR** por capítulo ou livro inteiro, com progresso e cancelamento.
+- **Datapacks & KubeJS** em Meus modpacks, com instalação e edição assistidas pelo chat.
+- **Memória global da IA** para loader, versão do Minecraft, mods favoritos, estilo de jogo e hardware.
 
 ## Novidades da versão 0.5.0
 
@@ -227,11 +242,11 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 ## Como usar
 
 ### Windows
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.5.0-windows-x64.exe`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.5.5-windows-x64.exe`** (ou o `.zip`).
 2. Abra o executável diretamente — não precisa instalar.
 
 ### macOS (Apple Silicon M1–M4 e Intel)
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.5.0-macos-universal.dmg`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.5.5-macos-universal.dmg`** (ou o `.zip`).
 2. Abra o `.dmg` e arraste o **Packpilot.app** para a pasta **Aplicativos** (*Applications*).
 3. Na primeira vez que abrir, se o macOS avisar sobre desenvolvedor não identificado, clique com o botão direito em **Packpilot.app** → **Abrir** → **Abrir** (ou em *Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim*).
 

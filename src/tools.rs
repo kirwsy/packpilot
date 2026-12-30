@@ -40,11 +40,17 @@ fn obj(props: Value, required: &[&str]) -> Value {
 }
 
 const LOADER_ENUM: [&str; 3] = ["fabric", "forge", "neoforge"];
-const TYPE_ENUM: [&str; 4] = ["mod", "shader", "resourcepack", "modpack"];
+const TYPE_ENUM: [&str; 5] = ["datapack", "mod", "shader", "resourcepack", "modpack"];
 
 pub fn definitions() -> Vec<ToolDef> {
     let d = |name: &'static str, description: &str, schema: Value| ToolDef { name, description: description.to_string(), schema };
     vec![
+        d("read_player_memory","Read global player preferences.",obj(json!({}),&[])),
+        d("update_player_memory","Replace only supplied global preferences, on explicit request.",obj(json!({"preferred_loader":{"type":"string"},"preferred_mc_version":{"type":"string"},"favorite_mods":{"type":"array","items":{"type":"string"}},"playstyle_and_rules":{"type":"string"},"hardware_notes":{"type":"string"}}),&[])),
+        d("list_datapacks","List world and global datapacks.",obj(json!({"game_dir":{"type":"string"}}),&["game_dir"])),
+        d("install_datapack","Install a Modrinth datapack version in an existing world (folder name) or global folder.",obj(json!({"game_dir":{"type":"string"},"version_id":{"type":"string"},"world":{"type":"string"},"global":{"type":"string","enum":["datapacks","openloader/data","config/paxi/datapacks"]}}),&["game_dir","version_id"])),
+        d("list_kubejs_scripts","List KubeJS scripts or read one by relative path.",obj(json!({"game_dir":{"type":"string"},"path":{"type":"string"}}),&["game_dir"])),
+        d("write_kubejs_script","Save complete script, e.g. kubejs/server_scripts/recipes.js. Backs up prior content.",obj(json!({"game_dir":{"type":"string"},"path":{"type":"string"},"content":{"type":"string"}}),&["game_dir","path","content"])),
         d("read_pack_memory","Read pack goal, preferences, fixes, pinned mods, last working session and recent events.",obj(json!({"game_dir":{"type":"string"}}),&["game_dir"])),
         d("update_pack_memory","Replace only supplied notes. Pin/unpin exact .jar filenames.",obj(json!({"game_dir":{"type":"string"},"goal":{"type":"string"},"preferences":{"type":"string"},"fixes":{"type":"string"},"pin_mods":{"type":"array","items":{"type":"string"}},"unpin_mods":{"type":"array","items":{"type":"string"}}}),&["game_dir"])),
         d("run_pack_diagnosis","Check pack health, changes, crash hints, suspects and errors. Optional log_path under logs or crash-reports.",obj(json!({"game_dir":{"type":"string"},"loader":{"type":"string"},"log_path":{"type":"string"}}),&["game_dir"])),
@@ -520,7 +526,7 @@ pub fn confirmation_for(name: &str, args: &Value, ctx: &ToolCtx) -> Option<Confi
 pub fn changes_pack(name:&str,args:&Value)->bool {
     match name {
         "delete_modpack"|"update_mods"|"import_mrpack"|"install_curseforge_modpack" => args["confirmed"]==true,
-        "update_pack_memory"|"apply_graphics_preset"=>true,
+        "update_player_memory"|"install_datapack"|"write_kubejs_script"|"update_pack_memory"|"apply_graphics_preset"=>true,
         "undo_pack_change"=>args["list_only"]!=true && (args["event_index"].is_u64() || !arg(args,"title").is_empty()),
         "restore_removed_files"=>!arg(args,"removal_id").is_empty(),
         "remove_mods"|"remove_shaderpack"|"remove_resourcepack"|"download_mod"|"download_shaderpack"|
@@ -597,6 +603,7 @@ pub fn call_with_preview(
     review_update: &dyn Fn(Confirmation)->bool,
 ) -> Result<Value, String> {
     match name {
+        "read_player_memory"|"update_player_memory"|"list_datapacks"|"install_datapack"|"list_kubejs_scripts"|"write_kubejs_script"|
         "read_pack_memory"|"update_pack_memory"|"run_pack_diagnosis"|"undo_pack_change"|"apply_graphics_preset"=>pack::call(name,args,ctx),
         "detect_minecraft_path" => Ok(minecraft::detect_minecraft_path(&ctx.env())),
         "detect_mod_loaders" => Ok(minecraft::detect_profiles(&ctx.env_for(Some(arg(args, "minecraft_path")))).to_json()),
@@ -924,6 +931,12 @@ pub fn label(name: &str, args: &Value) -> String {
     let n = arg(args, "name");
     let what = if n.is_empty() { None } else { Some(n) };
     match name {
+        "read_player_memory"=>"Lendo a memória global".into(),
+        "update_player_memory"=>"Atualizando a memória global".into(),
+        "list_datapacks"=>"Listando datapacks".into(),
+        "install_datapack"=>"Instalando datapack".into(),
+        "list_kubejs_scripts"=>"Consultando scripts do KubeJS".into(),
+        "write_kubejs_script"=>"Salvando script do KubeJS".into(),
         "read_pack_memory"=>"Lendo a memória do modpack".into(),
         "update_pack_memory"=>"Atualizando a memória do modpack".into(),
         "run_pack_diagnosis"=>"Verificando a saúde do modpack".into(),
@@ -1054,6 +1067,12 @@ pub fn summarize(name: &str, ok: bool, result: &str) -> String {
         return e.chars().take(160).collect();
     }
     match name {
+        "read_player_memory"=>"Memória global carregada".into(),
+        "update_player_memory"=>"Memória global atualizada".into(),
+        "list_datapacks"=>"Datapacks encontrados".into(),
+        "install_datapack"=>"Datapack instalado".into(),
+        "list_kubejs_scripts"=>"Scripts consultados".into(),
+        "write_kubejs_script"=>"Script salvo".into(),
         "read_pack_memory"=>"Memória carregada".into(),
         "update_pack_memory"=>"Memória atualizada".into(),
         "run_pack_diagnosis"=>format!("{} problemas e {} avisos",v["issues"].as_array().map_or(0,Vec::len),v["warnings"].as_array().map_or(0,Vec::len)),

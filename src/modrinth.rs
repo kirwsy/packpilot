@@ -210,6 +210,18 @@ struct VersionFile {
     required: Vec<String>,
 }
 
+pub(crate) fn stage_datapack(id:&str, destination:impl FnOnce(&str)->Result<PathBuf,String>)->Result<String,String>{
+    let file=resolve_version_file(id)?;
+    let project=http::get_json(&format!("{API}/project/{}",url_encode(&file.project_id))).map_err(|e|e.to_string())?;
+    if project["project_type"]!="datapack" {return Err("Essa versão não é de um datapack do Modrinth.".into())}
+    let path=destination(&file.filename)?;
+    http::download_to(&file.url,&path)?;
+    if file.sha1.len()!=40 || sha1_file(&path).as_deref()!=Some(file.sha1.as_str()){
+        return Err("O arquivo não confere com o hash do Modrinth.".into())
+    }
+    Ok(file.filename)
+}
+
 fn resolve_version_file(version_id: &str) -> Result<VersionFile, String> {
     let id = version_id.trim();
     if id.is_empty() || id.contains('/') || id.contains(':') {

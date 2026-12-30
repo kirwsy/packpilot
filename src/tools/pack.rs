@@ -25,12 +25,25 @@ fn pins(args: &Value, key: &str) -> Result<Vec<String>, String> {
 }
 
 pub(super) fn call(name: &str, args: &Value, ctx: &ToolCtx) -> Result<Value, String> {
+    use crate::{datapacks,storage::profile};
+    match name {
+        "read_player_memory"=>return profile::tool(None),
+        "update_player_memory"=>return profile::tool(Some(args)),
+        _=>{}
+    }
     let dir = need_dir(args, "game_dir")?;
     let root = Path::new(&dir);
     if !minecraft::is_game_folder(&ctx.env(), root) {
         return Err("Escolha uma pasta de jogo válida.".into());
     }
     match name {
+        "list_datapacks"=>Ok(json!({"success":true,"datapacks":datapacks::list(root)})),
+        "install_datapack"=>datapacks::install(root,arg(args,"version_id"),arg(args,"world"),arg(args,"global")),
+        "list_kubejs_scripts"=>match arg(args,"path"){
+            ""=>Ok(json!({"success":true,"scripts":datapacks::scripts(root)})),
+            path=>Ok(json!({"success":true,"content":datapacks::read(root,path)?})),
+        },
+        "write_kubejs_script"=>datapacks::write(root,arg(args,"path"),args["content"].as_str().ok_or("Falta o conteúdo do script.")?),
         "read_pack_memory" => {
             let n = packs::load(root)?;
             Ok(

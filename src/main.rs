@@ -23,6 +23,7 @@ mod nbt;
 mod net;
 mod port;
 mod quests;
+mod datapacks;
 mod security;
 mod server;
 mod share;

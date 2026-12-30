@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 #[derive(Default)]
 pub(super) struct Editor {
+    data: super::preferences::DataPanel,
     root: PathBuf,
     paths: Vec<String>,
     filter: String,
@@ -80,6 +81,7 @@ impl Editor {
             return;
         }
         self.bind(root);
+        if self.data.show(ui,root) {return;}
         let h = ui.available_height().max(280.);
         ui.columns(2, |cols| {
             let ui = &mut cols[0];

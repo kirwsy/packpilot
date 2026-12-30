@@ -11,6 +11,8 @@ mod local_models;
 mod replay;
 mod desk;
 mod editors;
+mod quests_editor;
+mod preferences;
 mod kits;
 mod extras;
 mod home;
@@ -204,13 +206,10 @@ impl Default for PortForm {
 }
 
 struct EditQuestModal {
-    quest_id: String,
-    source_file: String,
-    system: String,
-    chapter_name: String,
-    title: String,
-    subtitle: String,
-    desc: String,
+    root: String,
+    chapter: crate::quests::QuestChapterView,
+    quest: crate::quests::QuestNodeView,
+    fields: crate::quests::edit::Fields,
     ai_note: String,
 }
 
@@ -244,6 +243,7 @@ struct QuestViewer {
     add_chapter_open: bool,
     add_chapter_name: String,
     add_chapter_prompt: String,
+    translator: quests_editor::Translator,
     edit_quest: Option<EditQuestModal>,
     edit_chapter: Option<EditChapterModal>,
     /// Show every chapter tab instead of the first two rows.
@@ -273,6 +273,7 @@ impl Default for QuestViewer {
             add_chapter_open: false,
             add_chapter_name: String::new(),
             add_chapter_prompt: String::new(),
+            translator: Default::default(),
             edit_quest: None,
             edit_chapter: None,
             chapters_expanded: false,
@@ -2634,6 +2635,8 @@ impl App {
             self.quests.fit_needed = true;
             self.quests.drag_offsets.clear();
             self.quests.notice = None;
+            self.quests.translator.plan = None;
+            self.quests.edit_quest = None;
             self.quests.tree = Some(crate::quests::load_quest_tree(std::path::Path::new(game_dir)));
         }
         self.sync_quest_icons(ui.ctx(), game_dir);
@@ -2675,6 +2678,8 @@ impl App {
             self.quests.fit_needed = true;
             self.quests.drag_offsets.clear();
             self.quests.notice = None;
+            self.quests.translator.plan = None;
+            self.quests.edit_quest = None;
             self.quests.tree = if chosen_dir.is_empty() {
                 None
             } else {
@@ -2820,7 +2825,7 @@ impl App {
                             .fill(if sel { p.accent_bg } else { Color32::TRANSPARENT })
                             .stroke(Stroke::new(1.0_f32, if sel { p.accent.gamma_multiply(0.65) } else { Color32::TRANSPARENT }))
                             .corner_radius(CornerRadius::same(14));
-                        if ui.add(b).clicked() {
+                        if ui.add_enabled(self.quests.drag_offsets.is_empty(),b).clicked() {
                             self.quests.chapter_idx = i;
                             self.quests.selected_id = None;
                             self.quests.pan = Vec2::ZERO;
@@ -2847,6 +2852,7 @@ impl App {
         ui.add_space(6.0);
 
         let ch = &tree.chapters[self.quests.chapter_idx];
+        self.book_actions(ui,chosen_dir,&tree.chapters);
         let total_chapters = tree.chapters.len();
         let ch_idx_display = self.quests.chapter_idx + 1;
 
@@ -2896,7 +2902,6 @@ impl App {
         }
         if resp.double_clicked() {
             self.quests.fit_needed = true;
-            self.quests.drag_offsets.clear();
         }
 
         let quest_pos = |offsets: &std::collections::HashMap<String, Vec2>, zoom: f32, pan: Vec2, id: &str, qx: f32, qy: f32| -> egui::Pos2 {
@@ -3048,7 +3053,6 @@ impl App {
         ctrl_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.small_button("Centralizar").clicked() {
                 self.quests.fit_needed = true;
-                self.quests.drag_offsets.clear();
             }
             if ui.small_button("+").clicked() {
                 self.quests.zoom = (self.quests.zoom * 1.18).min(2.5);
@@ -3218,16 +3222,7 @@ impl App {
                         });
                         if let Some(qidx) = open_edit_q {
                             let q = &ch.quests[qidx];
-                            quests.edit_quest = Some(EditQuestModal {
-                                quest_id: q.id.clone(),
-                                source_file: ch.source_file.clone(),
-                                system: ch.system.clone(),
-                                chapter_name: ch.name.clone(),
-                                title: q.title.clone(),
-                                subtitle: q.subtitle.clone(),
-                                desc: q.description.join("\n"),
-                                ai_note: String::new(),
-                            });
+                            quests.inspect(chosen_dir, ch, q);
                         }
                     });
                 });
@@ -3317,16 +3312,7 @@ impl App {
                                 ui.add_space(12.0);
                                 ui.horizontal_wrapped(|ui| {
                                     if ui.add(egui::Button::new(RichText::new("Mudar missão…").color(p.text)).fill(p.subtle).stroke(Stroke::new(1.0_f32, p.border))).clicked() {
-                                        quests.edit_quest = Some(EditQuestModal {
-                                            quest_id: q.id.clone(),
-                                            source_file: ch.source_file.clone(),
-                                            system: ch.system.clone(),
-                                            chapter_name: ch.name.clone(),
-                                            title: q.title.clone(),
-                                            subtitle: q.subtitle.clone(),
-                                            desc: q.description.join("\n"),
-                                            ai_note: String::new(),
-                                        });
+                                        quests.inspect(chosen_dir, ch, q);
                                     }
                                     if ui.add(egui::Button::new(RichText::new("★ Melhorar com IA").color(p.on_accent)).fill(p.accent)).clicked() {
                                         *ask_ai = Some(format!(
@@ -3444,39 +3430,40 @@ impl App {
         }
 
         if let Some(mut eq) = self.quests.edit_quest.take() {
+            if eq.root != game_dir { return; }
             let mut keep = true;
-            egui::Window::new(format!("Editar missão · {}", eq.chapter_name))
+            egui::Window::new(format!("Editar missão · {}", eq.chapter.name))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     ui.set_min_width(420.0);
                     ui.label(RichText::new("Título").size(12.0).color(p.muted));
-                    ui.add(egui::TextEdit::singleline(&mut eq.title).desired_width(400.0));
+                    ui.add(egui::TextEdit::singleline(&mut eq.fields.title).desired_width(400.0));
                     ui.add_space(6.0);
                     ui.label(RichText::new("Subtítulo").size(12.0).color(p.muted));
-                    ui.add(egui::TextEdit::singleline(&mut eq.subtitle).desired_width(400.0));
+                    ui.add(egui::TextEdit::singleline(&mut eq.fields.subtitle).desired_width(400.0));
                     ui.add_space(6.0);
                     ui.label(RichText::new("Descrição").size(12.0).color(p.muted));
-                    ui.add(egui::TextEdit::multiline(&mut eq.desc).desired_rows(3).desired_width(400.0));
+                    ui.add(egui::TextEdit::multiline(&mut eq.fields.desc).desired_rows(3).desired_width(400.0));
                     ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Ícone");
+                        ui.add(egui::TextEdit::singleline(&mut eq.fields.icon).hint_text("minecraft:diamond").desired_width(200.0));
+                        if eq.chapter.system=="FTB Quests" {
+                            ui.label("Tamanho");
+                            ui.add(egui::DragValue::new(&mut eq.fields.size).speed(0.05).range(0.25..=8.0));
+                        }
+                    });
                     ui.label(RichText::new("Ou peça para a IA mudar tarefas/recompensas:").size(12.0).color(p.muted));
                     ui.add(egui::TextEdit::singleline(&mut eq.ai_note).hint_text("ex.: trocar recompensa para diamante, traduzir…").desired_width(400.0));
                     ui.add_space(10.0);
                     ui.horizontal_wrapped(|ui| {
                         if ui.add(egui::Button::new(RichText::new("Salvar alterações").color(p.on_accent)).fill(p.accent)).clicked() {
-                            match crate::quests::update_quest_text(
-                                std::path::Path::new(game_dir),
-                                &eq.system,
-                                &eq.source_file,
-                                &eq.quest_id,
-                                &eq.title,
-                                &eq.subtitle,
-                                &eq.desc,
-                            ) {
+                            match eq.fields.save(std::path::Path::new(game_dir), &eq.chapter, &eq.quest) {
                                 Ok(()) => {
-                                    self.quests.notice = Some((true, format!("Missão \"{}\" atualizada!", eq.title.trim())));
-                                    self.quests.scanned.clear();
+                                    self.quests.notice = Some((true, format!("Missão \"{}\" atualizada!", eq.fields.title.trim())));
+                                    self.quests.reload_book(std::path::Path::new(game_dir));
                                     keep = false;
                                 }
                                 Err(e) => self.quests.notice = Some((false, e)),
@@ -3490,7 +3477,7 @@ impl App {
                             };
                             *ask_ai = Some(format!(
                                 "No capítulo \"{}\" do modpack em {game_dir}, altere a missão \"{}\" (id {}): {instr}.",
-                                eq.chapter_name, eq.title, eq.quest_id
+                                eq.chapter.name, eq.fields.title, eq.quest.id
                             ));
                             keep = false;
                         }
@@ -3566,6 +3553,7 @@ impl App {
                     ui.set_width(width);
                     ui.add_space(12.0);
                     ui.heading(RichText::new("Configurações").strong());
+                    preferences::memory(ui);
                     ui.add_space(6.0);
                     card(ui, &p, |ui| {
                         ui.label(RichText::new("Sua IA").strong().size(17.0));

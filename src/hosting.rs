@@ -127,7 +127,7 @@ impl ServerCfg {
 
 /// Test switch: keep servers, their list and the downloaded Java in one scratch folder.
 fn test_home() -> Option<PathBuf> {
-    std::env::var_os("MBL_HOSTING_HOME").map(PathBuf::from)
+    crate::env_os("HOSTING_HOME").map(PathBuf::from)
 }
 
 /// Where new servers are created: Documents/Packpilot Servidores.

@@ -184,6 +184,14 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 
 ---
 
+## Novidades da versão 0.7.0
+
+- A interface, a integração com os quatro launchers e o suporte a missões foram divididos em módulos menores. Seus perfis, backups e missões continuam nos mesmos locais.
+- As variáveis de ambiente agora usam `PACKPILOT_*`. Scripts com `MBL_*` continuam funcionando. Se as duas versões estiverem definidas, `PACKPILOT_*` tem prioridade.
+- O [guia de arquitetura](docs/ARCHITECTURE.md) mostra onde ficam as telas, o agente de IA, os servidores e a recuperação de arquivos.
+
+---
+
 ## Novidades da versão 0.6.5
 
 - **Central de Mundos** reúne os saves com miniaturas, seed e backups. Abra **Novo servidor** com o modpack e o mundo já selecionados ou gere um ZIP para os amigos.
@@ -267,11 +275,11 @@ Mods, shaders, pacotes de textura e modpacks vêm do **Modrinth** e do **CurseFo
 ## Como usar
 
 ### Windows
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.6.5-windows-x64.exe`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.7.0-windows-x64.exe`** (ou o `.zip`).
 2. Abra o executável diretamente — não precisa instalar.
 
 ### macOS (Apple Silicon M1–M4 e Intel)
-1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.6.5-macos-universal.dmg`** (ou o `.zip`).
+1. Acesse a página de [**Releases**](https://github.com/kirwsy/packpilot/releases/latest) e baixe **`Packpilot-v0.7.0-macos-universal.dmg`** (ou o `.zip`).
 2. Abra o `.dmg` e arraste o **Packpilot.app** para a pasta **Aplicativos** (*Applications*).
 3. Na primeira vez que abrir, se o macOS avisar sobre desenvolvedor não identificado, clique com o botão direito em **Packpilot.app** → **Abrir** → **Abrir** (ou em *Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim*).
 

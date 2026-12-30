@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod environment;
+use environment::{env_os, env_var};
+
 mod agent;
 mod ai;
 mod app;
@@ -50,11 +53,11 @@ fn main() -> eframe::Result<()> {
         let json: serde_json::Value = args.get(i + 2).and_then(|s| serde_json::from_str(s).ok()).unwrap_or(serde_json::json!({}));
         let mut s = storage::load_settings();
         // Test switches: point the tool at a scratch Minecraft (official) or Prism folder.
-        if let Ok(d) = std::env::var("MBL_MCDIR") {
+        if let Some(d) = crate::env_var("MCDIR") {
             s.launcher = "official".into();
             s.minecraft_dir = d;
         }
-        if let Ok(d) = std::env::var("MBL_PRISMDIR") {
+        if let Some(d) = crate::env_var("PRISMDIR") {
             s.launcher = "prism".into();
             s.prism_dir = d;
         }
@@ -139,14 +142,14 @@ fn main() -> eframe::Result<()> {
         let message = args.get(i + 1).cloned().unwrap_or_default();
         let s = storage::load_settings();
         let c = s.current();
-        let env = |k: &str, d: String| std::env::var(k).unwrap_or(d);
-        let format = match std::env::var("MBL_FORMAT").as_deref() {
-            Ok("anthropic") => storage::ApiFormat::Anthropic,
-            Ok("openai") => storage::ApiFormat::OpenAi,
+        let env = |k: &str, d: String| env_var(k).unwrap_or(d);
+        let format = match crate::env_var("FORMAT").as_deref() {
+            Some("anthropic") => storage::ApiFormat::Anthropic,
+            Some("openai") => storage::ApiFormat::OpenAi,
             _ => s.format(),
         };
         let input = agent::RunInput {
-            cfg: ai::AiConfig { format, base_url: env("MBL_BASE", c.base_url), api_key: env("MBL_KEY", c.api_key), model: env("MBL_MODEL", c.model), effort: c.effort, max_tokens: s.max_tokens, cli_id: s.provider.clone() },
+            cfg: ai::AiConfig { format, base_url: env("BASE", c.base_url), api_key: env("KEY", c.api_key), model: env("MODEL", c.model), effort: c.effort, max_tokens: s.max_tokens, cli_id: s.provider.clone() },
             history: vec![],
             user_message: message,
             images: vec![],

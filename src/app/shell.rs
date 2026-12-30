@@ -7,7 +7,7 @@ use super::{brand_width, clipped, draw_brand, draw_cli_icon, format_size, hex, A
 use crate::minecraft::{self, Profile};
 use crate::storage;
 use egui::{pos2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
-use std::sync::Arc;
+pub(super) use super::theme::{bold, draw_pack_icon, initials};
 use std::time::{Duration, Instant};
 
 const SIDEBAR_W: f32 = 236.0;
@@ -216,124 +216,6 @@ pub(super) fn instance_name(pr: &Profile) -> String {
     }
 }
 
-pub(super) fn initials(name: &str) -> String {
-    let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let s: String = match words.as_slice() {
-        [] => "?".into(),
-        [one] => one.chars().take(2).collect(),
-        [a, b, ..] => a.chars().take(1).chain(b.chars().take(1)).collect(),
-    };
-    s.to_uppercase()
-}
-
-/// Draw a Modrinth/CurseForge-style rounded-square modpack icon: real pack artwork when available,
-/// or a crisp vector loader emblem (NeoForge fox, Fabric scroll, Forge anvil, Quilt tiles, Minecraft block).
-pub(super) fn draw_pack_icon(
-    ui: &egui::Ui,
-    rect: Rect,
-    name: &str,
-    loader: &str,
-    tex: Option<&egui::TextureHandle>,
-    radius: u8,
-    p: &Palette,
-) {
-    let painter = ui.painter();
-    let cr = CornerRadius::same(radius);
-    if let Some(t) = tex {
-        painter.rect_filled(rect, cr, p.subtle);
-        egui::Image::new(egui::load::SizedTexture::new(t.id(), rect.size()))
-            .corner_radius(cr)
-            .paint_at(ui, rect);
-        painter.rect_stroke(rect, cr, Stroke::new(1.0_f32, p.border_focus.gamma_multiply(0.75)), StrokeKind::Inside);
-        return;
-    }
-
-    let ld = loader.trim().to_ascii_lowercase();
-    let (bg, border, fg) = match ld.as_str() {
-        "neoforge" => (hex(0x2a180d), hex(0xf97316).gamma_multiply(0.62), hex(0xfb923c)),
-        "fabric" => (hex(0x262118), hex(0xdfd3b9).gamma_multiply(0.55), hex(0xe7dcc6)),
-        "forge" => (hex(0x162231), hex(0x60a5fa).gamma_multiply(0.55), hex(0x93c5fd)),
-        "quilt" => (hex(0x221730), hex(0xc084fc).gamma_multiply(0.58), hex(0xd8b4fe)),
-        _ => (hex(0x142417), p.accent.gamma_multiply(0.6), p.accent),
-    };
-    painter.rect(rect, cr, bg, Stroke::new(1.0_f32, border), StrokeKind::Inside);
-
-    let c = rect.center();
-    let s = rect.width().min(rect.height()) * 0.34;
-    let pt = |x: f32, y: f32| pos2(c.x + x * s, c.y + y * s);
-
-    match ld.as_str() {
-        "neoforge" => {
-            // Crisp geometric NeoForge fox head emblem (all strictly convex polygons)
-            let ear_l = vec![pt(-0.84, -0.88), pt(-0.18, -0.34), pt(-0.84, 0.14)];
-            let ear_r = vec![pt(0.84, -0.88), pt(0.84, 0.14), pt(0.18, -0.34)];
-            let head = vec![
-                pt(-0.84, -0.18),
-                pt(-0.24, -0.44),
-                pt(0.24, -0.44),
-                pt(0.84, -0.18),
-                pt(0.86, 0.20),
-                pt(0.0, 0.90),
-                pt(-0.86, 0.20),
-            ];
-            painter.add(egui::Shape::convex_polygon(ear_l, fg, Stroke::NONE));
-            painter.add(egui::Shape::convex_polygon(ear_r, fg, Stroke::NONE));
-            painter.add(egui::Shape::convex_polygon(head, fg, Stroke::NONE));
-            let cheek_l = vec![pt(-0.62, 0.14), pt(-0.12, 0.28), pt(-0.04, 0.72)];
-            let cheek_r = vec![pt(0.62, 0.14), pt(0.12, 0.28), pt(0.04, 0.72)];
-            painter.add(egui::Shape::convex_polygon(cheek_l, hex(0xfff1e0), Stroke::NONE));
-            painter.add(egui::Shape::convex_polygon(cheek_r, hex(0xfff1e0), Stroke::NONE));
-            painter.circle_filled(pt(-0.34, -0.02), (s * 0.13).max(1.2), bg);
-            painter.circle_filled(pt(0.34, -0.02), (s * 0.13).max(1.2), bg);
-            painter.circle_filled(pt(0.0, 0.62), (s * 0.14).max(1.3), bg);
-        }
-        "fabric" => {
-            // Crisp Fabric parchment scroll emblem
-            let body = Rect::from_min_max(pt(-0.68, -0.62), pt(0.68, 0.62));
-            painter.rect_filled(body, CornerRadius::same(2), fg);
-            let top_roll = Rect::from_min_max(pt(-0.82, -0.78), pt(0.82, -0.42));
-            let bot_roll = Rect::from_min_max(pt(-0.82, 0.42), pt(0.82, 0.78));
-            painter.rect_filled(top_roll, CornerRadius::same(2), hex(0xc7b697));
-            painter.rect_filled(bot_roll, CornerRadius::same(2), hex(0xc7b697));
-            let st = Stroke::new((s * 0.16).max(1.2), bg.gamma_multiply(0.85));
-            painter.line_segment([pt(-0.42, -0.14), pt(0.42, -0.14)], st);
-            painter.line_segment([pt(-0.42, 0.16), pt(0.24, 0.16)], st);
-        }
-        "forge" => {
-            // Crisp Forge anvil emblem
-            let top = Rect::from_min_max(pt(-0.88, -0.58), pt(0.88, -0.12));
-            let waist = Rect::from_min_max(pt(-0.34, -0.14), pt(0.34, 0.36));
-            let base = Rect::from_min_max(pt(-0.72, 0.32), pt(0.72, 0.68));
-            painter.rect_filled(top, CornerRadius::same(2), fg);
-            painter.rect_filled(waist, CornerRadius::ZERO, fg.gamma_multiply(0.88));
-            painter.rect_filled(base, CornerRadius::same(2), fg);
-        }
-        "quilt" => {
-            // Crisp 2x2 Quilt patchwork emblem
-            let g = 0.09;
-            let tl = Rect::from_min_max(pt(-0.76, -0.76), pt(-g, -g));
-            let tr = Rect::from_min_max(pt(g, -0.76), pt(0.76, -g));
-            let bl = Rect::from_min_max(pt(-0.76, g), pt(-g, 0.76));
-            let br = Rect::from_min_max(pt(g, g), pt(0.76, 0.76));
-            painter.rect_filled(tl, CornerRadius::same(2), fg);
-            painter.rect_filled(tr, CornerRadius::same(2), hex(0xf472b6));
-            painter.rect_filled(bl, CornerRadius::same(2), hex(0x818cf8));
-            painter.rect_filled(br, CornerRadius::same(2), fg.gamma_multiply(0.82));
-        }
-        _ => {
-            if name.trim().is_empty() || crate::mod_icons::is_generic_loader_name(name) {
-                // Crisp Minecraft grass block tile
-                let dirt = Rect::from_min_max(pt(-0.74, -0.20), pt(0.74, 0.74));
-                let grass = Rect::from_min_max(pt(-0.74, -0.74), pt(0.74, -0.12));
-                painter.rect_filled(dirt, CornerRadius::same(2), hex(0x8b5a2b));
-                painter.rect_filled(grass, CornerRadius::same(2), fg);
-            } else {
-                painter.text(c, Align2::CENTER_CENTER, initials(name), FontId::proportional(rect.height() * 0.38), fg);
-            }
-        }
-    }
-}
-
 pub(super) fn fmt_int(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
@@ -354,24 +236,6 @@ fn fmt_gb(bytes: u64) -> String {
         format!("{gb:.1} GB").replace('.', ",")
     }
 }
-
-/// Draws `galley` again in IBM Plex Sans Medium, the interface's one heavier weight.
-/// Callers lay text out in the regular family; it is set again here with the same job.
-/// Bare contexts without the app's fonts (tests) fall back to a doubled regular draw.
-pub(super) fn bold(painter: &egui::Painter, pos: Pos2, galley: Arc<egui::Galley>, color: Color32) {
-    if super::has_medium(painter.ctx()) {
-        let medium = egui::FontFamily::Name(super::MEDIUM.into());
-        let mut job = (*galley.job).clone();
-        for section in &mut job.sections {
-            section.format.font_id.family = medium.clone();
-        }
-        painter.galley(pos, painter.layout_job(job), color);
-    } else {
-        painter.galley(pos, galley.clone(), color);
-        painter.galley(pos + Vec2::new(0.45, 0.0), galley, color);
-    }
-}
-
 /// Small line icons drawn with the painter (no icon font needed), about 16 px wide.
 pub(super) fn draw_icon(painter: &egui::Painter, c: Pos2, icon: Icon, col: Color32) {
     let s = Stroke::new(1.6_f32, col);

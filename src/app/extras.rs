@@ -15,7 +15,7 @@ pub(super) struct Extras {
     sec_rx: Option<Receiver<(String, PackSecurityReport)>>,
     sec_report: Option<(String, PackSecurityReport)>,
     sec_show_safe: bool,
-    /// MBL_VIEW=security starts the check when the Installed page opens (for screenshots).
+    /// PACKPILOT_VIEW=security starts the check when the Installed page opens (for screenshots).
     auto_scan: bool,
     // mod map
     pub show_map: bool,
@@ -52,8 +52,8 @@ impl Extras {
             });
             rx
         });
-        // MBL_FAKE_UPDATE=v9.9.9 shows the notice without asking GitHub (for screenshots).
-        let fake = std::env::var("MBL_FAKE_UPDATE").ok().map(|latest| AppReleaseInfo {
+        // PACKPILOT_FAKE_UPDATE=v9.9.9 shows the notice without asking GitHub (for screenshots).
+        let fake = crate::env_var("FAKE_UPDATE").map(|latest| AppReleaseInfo {
             current: env!("CARGO_PKG_VERSION").into(),
             has_update: true,
             release_url: app_update::REPO_RELEASES_PAGE.into(),
@@ -65,8 +65,8 @@ impl Extras {
             sec_rx: None,
             sec_report: None,
             sec_show_safe: false,
-            auto_scan: std::env::var("MBL_VIEW").ok().as_deref() == Some("security"),
-            show_map: std::env::var("MBL_VIEW").ok().as_deref() == Some("modmap"),
+            auto_scan: crate::env_var("VIEW").as_deref() == Some("security"),
+            show_map: crate::env_var("VIEW").as_deref() == Some("modmap"),
             map_fullscreen: false,
             map_rx: None,
             map: None,
@@ -84,7 +84,7 @@ impl Extras {
             map_last_rect: None,
             map_share_pending: false,
             map_share_notice: None,
-            show_quests: std::env::var("MBL_VIEW").ok().as_deref() == Some("installed-quests"),
+            show_quests: crate::env_var("VIEW").as_deref() == Some("installed-quests"),
             upd_rx: if fake.is_some() { None } else { upd_rx },
             upd_info: fake,
         }
